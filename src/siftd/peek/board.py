@@ -578,13 +578,13 @@ class _Whole:
 def _signature(harness: Harness, path: Path) -> tuple[int, ...] | None:
     """What changes when a source is written or replaced: ``(mtime_ns, inode, size, ...)``, None when it is gone.
 
-    A harness that opens its own source (SQLite) commits to a write-ahead log beside it first.
+    A harness whose source is a database (SQLite) commits to a write-ahead log beside it first.
     """
     try:
         st = path.stat()
     except OSError:
         return None
-    if not harness.lines:
+    if harness.journal or not harness.lines:
         try:
             wal = path.with_name(path.name + "-wal").stat()
             return max(st.st_mtime_ns, wal.st_mtime_ns), st.st_ino, st.st_size, wal.st_size

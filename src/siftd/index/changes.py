@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref
+from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref, session_with_agents
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
 
@@ -325,7 +325,7 @@ def expand_erasures(
     *,
     newly_erased_sources: AbstractSet[str] = frozenset(),
 ) -> ErasureExpansion:
-    """Decode ``sources`` and propagate whole-source erasures across same-named peer sources on other devices."""
+    """Decode ``sources`` and propagate whole-source erasures to the peers of each (:func:`refs_of_peers`)."""
     decoded: dict[str, SourceEntry] = {}
     erased_sources: set[str] = set()
     erased_refs: set[str] = set()
@@ -336,20 +336,35 @@ def expand_erasures(
         if info.erased and not beside_a_log(src):
             erased_sources.add(src)
             erased_refs.update(info.refs)
-    newly_erased_peer_refs: set[str] = set()
-    if erased_sources:
-        for key, info in decoded.items():
-            _, src = split_source_key(key)
-            if not info.erased and src in erased_sources:
-                erased_refs.update(info.refs)
-                if src in newly_erased_sources:
-                    newly_erased_peer_refs.update(info.refs)
+    newly = erased_sources & newly_erased_sources
     return ErasureExpansion(
         decoded=decoded,
         erased_sources=frozenset(erased_sources),
-        erased_refs=frozenset(erased_refs),
-        newly_erased_peer_refs=frozenset(newly_erased_peer_refs),
+        erased_refs=frozenset(erased_refs | refs_of_peers(decoded, erased_sources, erased_refs)),
+        newly_erased_peer_refs=frozenset(refs_of_peers(decoded, newly, _refs_of_erased(decoded, newly))),
     )
+
+
+def _refs_of_erased(decoded: Mapping[str, SourceEntry], sources: AbstractSet[str]) -> set[str]:
+    return {
+        ref for key, info in decoded.items() if info.erased and split_source_key(key)[1] in sources for ref in info.refs
+    }
+
+
+def refs_of_peers(decoded: Mapping[str, SourceEntry], sources: AbstractSet[str], refs: AbstractSet[str]) -> set[str]:
+    """The conversations that others say something of which are kept out with ``sources``, erased ones that were of
+    ``refs``: those of a source with the same name; and where a log is of a session with its agents, which its name
+    does not tell, all of the session, whatever the other log is called."""
+    if not sources:
+        return set()
+    sessions = {session for ref in refs if (session := session_with_agents(ref)) is not None}
+    return {
+        ref
+        for key, info in decoded.items()
+        if not info.erased
+        and (split_source_key(key)[1] in sources or not sessions.isdisjoint(map(session_with_agents, info.refs)))
+        for ref in info.refs
+    }
 
 
 def old_texts_erased(decoded: Mapping[str, SourceEntry]) -> set[str]:

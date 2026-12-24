@@ -23,9 +23,9 @@ classifiers = [
 dependencies = [
     "faceplate>=0.2.0",
     "ftsvec>=0.2.0",
-    "harnesslog>=0.2.0",
+    "harnesslog>=0.3.0",
     "platmap>=0.2.0,<0.3",
-    "rawcask>=0.2.0",
+    "rawcask>=0.2.1",
     "painted>=0.15.0",
     "tomlkit",
     "httpx",

@@ -1,4 +1,4 @@
-"""Comprehensive capture envelope tests: 8/8 harness headless parity, erasure, tails, sync_lock."""
+"""Comprehensive capture envelope tests: 9/9 harness headless parity, erasure, tails, sync_lock."""
 
 from __future__ import annotations
 
@@ -16,11 +16,23 @@ import tracemalloc
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 import rawcask._zstd as rawcask_zstd
-from harnesslog import Bundle, Harness, Line, NotCacheable, SideCache, assemble, cache_key, open_file, records
+from harnesslog import (
+    AdapterParseError,
+    Bundle,
+    Harness,
+    Line,
+    NotCacheable,
+    SideCache,
+    assemble,
+    cache_key,
+    open_file,
+    records,
+)
 from harnesslog.decoders import (
     HARNESSES,
     aider,
@@ -28,9 +40,11 @@ from harnesslog.decoders import (
     claude_code,
     copilot_cli,
     opencode,
+    pi_roam,
     vscode,
 )
 from rawcask import Address, Erased, Reader, Span, Vault, VaultError
+from verify.helpers import RoamSession
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import (
@@ -42,6 +56,7 @@ from siftd.capture import (
     collect_host_facts,
     encode_segment,
     erase_source,
+    erase_sources,
     primary_source_name,
     reconstruct_bundle,
     scan_vault_sources,
@@ -225,8 +240,8 @@ def _make_opencode_v2_db(db_path: Path) -> None:
     conn.close()
 
 
-def _build_all_8_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
-    """Create realistic source files for all 8 harnesses in ``harnesslog.decoders.HARNESSES``."""
+def _build_all_9_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
+    """Create realistic source files for all 9 harnesses in ``harnesslog.decoders.HARNESSES``."""
     entries: dict[str, tuple[Path, dict]] = {}
 
     # 1. claude_code (subagent with meta.json sidecar)
@@ -369,18 +384,27 @@ def _build_all_8_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
     shutil.copy2(FIXTURES / "copilot_cli_minimal.jsonl", cp_file)
     entries["copilot_cli"] = (cp_file, {})
 
+    # 9. pi_roam (a database, captured as a journal)
+    roam = RoamSession(src_root / "roam" / "default" / "workers", "99999999-0000-4000-8000-000000000001")
+    roam.ask(1, "Count the trays")
+    agent = roam.send_agent(1)
+    roam.ask(agent, "Count them again")
+    roam.answer(agent, "Twelve")
+    roam.answer(1, "Twelve trays")
+    entries["pi_roam"] = (roam.path, {})
+
     return entries
 
 
 # ---------------------------------------------------------------------------
-# 1. 8/8 Harness Headless Decode Parity (Origin Deleted!)
+# 1. 9/9 Harness Headless Decode Parity (Origin Deleted!)
 # ---------------------------------------------------------------------------
 
 
-def test_all_eight_harnesses_headless_decode_parity_after_deleting_origin(tmp_path: Path) -> None:
+def test_all_nine_harnesses_headless_decode_parity_after_deleting_origin(tmp_path: Path) -> None:
     """Every harness in HARNESSES decodes bit-identically headlessly AFTER deleting all origin files."""
     src_root = tmp_path / "origins"
-    corpus = _build_all_8_harness_corpus(src_root)
+    corpus = _build_all_9_harness_corpus(src_root)
     assert set(corpus) == {h.name for h in HARNESSES}, "test must cover every harness in HARNESSES"
 
     vault_a = Vault(tmp_path / "vault_a", device="laptop")
@@ -764,7 +788,7 @@ def test_mid_session_line_erase_tombstones_offsets_and_cache_keys(tmp_path: Path
 
 def test_whole_source_erase_sweeps_envelope_children_and_blobs(tmp_path: Path) -> None:
     src_root = tmp_path / "origins"
-    corpus = _build_all_8_harness_corpus(src_root)
+    corpus = _build_all_9_harness_corpus(src_root)
     vault = Vault(tmp_path / "vault", device="laptop")
 
     ag_path = corpus["antigravity_cli"][0]
@@ -906,9 +930,9 @@ def test_unsealed_open_tail_live_vs_headless(tmp_path: Path) -> None:
     assert env_headless.bundle.lines == ()
 
 
-def test_capture_all_discovers_all_eight_harnesses_and_respects_empty_roots(tmp_path: Path) -> None:
+def test_capture_all_discovers_all_nine_harnesses_and_respects_empty_roots(tmp_path: Path) -> None:
     src_root = tmp_path / "origins"
-    _build_all_8_harness_corpus(src_root)
+    _build_all_9_harness_corpus(src_root)
     roots: dict[str, list[Path]] = {
         "claude_code": [src_root / "claude"],
         "codex_cli": [src_root / "codex"],
@@ -918,10 +942,11 @@ def test_capture_all_discovers_all_eight_harnesses_and_respects_empty_roots(tmp_
         "opencode": [src_root / "opencode"],
         "vscode": [src_root / "vscode" / "workspaceStorage"],
         "copilot_cli": [src_root / "copilot"],
+        "pi_roam": [src_root / "roam"],
     }
     vault = Vault(tmp_path / "vault", device="laptop")
     results = capture_all(vault, harnesses=HARNESSES, roots=roots, tz=ZoneInfo("UTC"), force=True)
-    assert len(results) == len(HARNESSES) == 8
+    assert len(results) == len(HARNESSES) == 9
 
     # Passing an explicit empty root list skips the harness instead of scanning default user home
     empty_res = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": []}, force=True)
@@ -1124,6 +1149,149 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("a", facts)) == homelab.read(Address("b", facts))
     erase_source(homelab, Address("a", facts), reason="facts")
     assert homelab.read(Address("b", facts))
+
+
+def test_a_journal_loses_what_was_said_and_never_what_names_it(tmp_path: Path) -> None:
+    """By the lines that name what was captured, a later capture knows what not to bring back. In another machine's
+    journal, what goes is what says the same, wherever it stands."""
+    roam = RoamSession(tmp_path / "workers", "roam")
+    vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    other = capture_source(bench, pi_roam.HARNESS, roam.path, force=True).address
+    roam.ask(1, "TOP_SECRET")
+    capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
+    at = capture_source(vault, pi_roam.HARNESS, roam.path, force=True).address
+    refused = 0
+    for line in list(vault.lines(at)):
+        try:
+            erase_source(vault, line.address, reason="line by line")
+        except ValueError as exc:
+            assert "only names what was captured" in str(exc) and b"TOP_SECRET" not in (line.data or b"")
+            refused += 1
+    assert refused == 2  # the conversation, and what was captured
+    assert not any(b"TOP_SECRET" in (line.data or b"") for line in bench.lines(other))
+    assert sum(line.data is None for line in bench.lines(other)) == sum(line.data is None for line in vault.lines(at))
+    erase_source(vault, at, reason="whole")
+    assert capture_source(vault, pi_roam.HARNESS, roam.path, force=True).primary.reason == "unchanged"
+    assert vault.generation(at).address == at
+
+
+def test_sources_of_every_kind_are_erased_at_once_and_a_journal_by_conversation(tmp_path: Path) -> None:
+    roam = RoamSession(tmp_path / "workers", "roam")
+    roam.ask(1, "TOP_SECRET of main")
+    agent = roam.send_agent(1)
+    roam.ask(agent, "TOP_SECRET of the agent")
+    log = tmp_path / "s1.jsonl"
+    log.write_bytes(b'{"type":"user","message":{"content":"TOP_SECRET of a log"}}\n')
+    vault, ref = Vault(tmp_path / "vault", device="laptop"), f"session:pi_roam/roam.{agent}"
+    journal = capture_source(vault, pi_roam.HARNESS, roam.path, force=True).address
+    lines = capture_source(vault, claude_code.HARNESS, log, force=True).address
+    vault.put(imported_source(ref), b"TOP_SECRET of siftd.db")
+    whole = [Address("laptop", at) for at in (journal.source, lines.source, imported_source(ref))]
+
+    def secrets() -> list[bytes]:
+        texts = b"".join(rawcask_zstd.decompress(p.read_bytes()) for p in (tmp_path / "vault").rglob("*.zst"))
+        return re.findall(rb"TOP_SECRET of (main|the agent|a log|siftd.db)", texts)
+
+    assert len(secrets()) == 4
+    with pytest.raises(VaultError):
+        erase_sources(vault, [*whole, Address("laptop", "claude_code/not-there")], refs={ref})
+    assert len(secrets()) == 4
+    erase_sources(vault, whole, refs={ref})
+    assert secrets() == [b"main"]
+    assert spread_erasures(vault).removed == ()
+
+
+@pytest.mark.parametrize("ails", ["a chunk is gone", "it is too large"])
+def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ails: str
+) -> None:
+    """The one that can be read loses the conversation, and the other is named. Of a journal that itself cannot be read
+    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and nothing is added to it again."""
+    roam = RoamSession(tmp_path / "workers", "roam")
+    agent = roam.send_agent(1)
+    roam.ask(agent, "TOP_SECRET")
+    laptop, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    here = capture_source(laptop, pi_roam.HARNESS, roam.path, force=True).address
+    roam.ask(1, "more")
+    there = capture_source(bench, pi_roam.HARNESS, roam.path, force=True).address
+    if ails == "it is too large":
+        monkeypatch.setattr("siftd.capture.vault.MAX_LINES", laptop.generation(here).through_line)
+    else:
+        [chunk] = bench.generation(there).chunks
+        (tmp_path / "vault" / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst").unlink()
+    refs = {f"session:pi_roam/roam.{agent}"}
+
+    assert there in erase_sources(laptop, [here], refs=refs).held_by
+    assert not any(b"TOP_SECRET" in (line.data or b"") for line in laptop.lines(here))
+    records = [tmp_path / "vault" / "devices" / device / "erasures.jsonl" for device in ("laptop", "bench")]
+    before = records[0].read_bytes()
+    with pytest.raises((VaultError, LogTooLarge)):
+        erase_sources(bench, [there], refs=refs)
+    assert records[0].read_bytes() == before and not records[1].exists()
+
+    erase_source(bench, Address("bench", there.source), reason="nobody can read it")
+    gen = bench.generation(there)
+    assert sum(size for _, size in gen.erased) == gen.through_byte
+    with pytest.raises(AdapterParseError, match="the last line of its journal is erased"):
+        capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
+    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
+    held = {at: bench.generation(at).through_byte for at in bench.sources(device="bench")}
+    failed: list[NotCaptured] = []
+    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
+    assert not capture_all(bench, harnesses=[pi_roam.HARNESS], force=True, failed=failed)
+    assert {each.path for each in failed} == {roam.path, copy}
+    assert {at: bench.generation(at).through_byte for at in bench.sources(device="bench")} == held
+    assert here in spread_erasures(laptop).held_by  # what bench's named, nobody knows
+
+
+def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:
+    roam = RoamSession(tmp_path / "workers", "roam")
+    vault = Vault(tmp_path / "vault", device="laptop")
+
+    def capture(**how: Any) -> str:
+        return capture_source(vault, pi_roam.HARNESS, roam.path, **how).primary.reason
+
+    assert capture() == "held" and not list(vault.sources())
+    assert capture(target=100) == "new"
+    roam.ask(1, "more")
+    assert capture() == "held"
+    assert capture(idle_after=0) == "appended"
+    roam.ask(1, "and more")
+    os.utime(roam.path, (1796637600, 1796637600))
+    assert capture() == "appended"
+    with contextlib.closing(sqlite3.connect(roam.path)) as reader:  # so that what follows stays in the log beside it
+        reader.execute("SELECT count(*) FROM chord_tables").fetchone()
+        roam.ask(1, "just now")
+        os.utime(roam.path, (1796637600, 1796637600))
+        assert capture() == "held"
+
+
+def test_a_journal_that_lost_other_text_at_the_same_place_is_searched_all_the_same(tmp_path: Path) -> None:
+    """What ``bench`` erased took as many bytes, at the same place, as what ``laptop`` erases later."""
+    roam = RoamSession(tmp_path / "workers", "roam")
+    laptop, bench, hub = (Store(tmp_path / n / "vault", tmp_path / n / "tags", n) for n in ("laptop", "bench", "hub"))
+    row = roam.ask(1, "TOP_SECRET")
+
+    def capture(store: Store, says: str) -> None:
+        roam.ask(1, says, int(row.partition("/")[2]))
+        capture_source(Vault(store.vault, store.device), pi_roam.HARNESS, roam.path, force=True)
+        push(store, hub)
+
+    def erase(store: Store) -> None:
+        erase_source(Vault(store.vault, store.device), Address(store.device, "pi_roam/roam"), reason="all of it")
+        push(store, hub)
+
+    def secret() -> bool:
+        return any(b"TOP_SECRET" in rawcask_zstd.decompress(p.read_bytes()) for p in hub.vault.rglob("*.zst"))
+
+    capture(laptop, "TOP_SECRET")
+    capture(bench, "no secret.")
+    erase(bench)
+    capture(bench, "TOP_SECRET")
+    erase(laptop)
+    assert secret()
+    spread_erasures(Vault(hub.vault, "hub"))
+    assert not secret()
 
 
 @pytest.mark.parametrize(
@@ -1839,11 +2007,11 @@ def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> No
     side sources, missing facts, erasures, and multiple devices. What it cannot tell how to read, a source of the wrong
     shape or of a harness nobody here knows, comes with that said."""
     src_root = tmp_path / "origins"
-    corpus = _build_all_8_harness_corpus(src_root)
+    corpus = _build_all_9_harness_corpus(src_root)
     vault_laptop = Vault(tmp_path / "vault", device="laptop")
     vault_bench = Vault(tmp_path / "vault", device="bench")
 
-    # Capture all 8 harnesses on laptop + a peer claude_code copy on bench.
+    # Capture all 9 harnesses on laptop + a peer claude_code copy on bench.
     captured: dict[str, Address] = {}
     for harness in HARNESSES:
         path, opts = corpus[harness.name]

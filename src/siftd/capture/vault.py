@@ -1,6 +1,7 @@
 """Collector envelope bridging ``rawcask`` and ``harnesslog``.
 
-Layout: ``<harness>/<source_id>`` (lines or blob), ``.../side/<role>[/<name>]`` (blobs),
+Layout: ``<harness>/<source_id>`` (lines, a :mod:`~siftd.capture.journal`, or a blob),
+``.../side/<role>[/<name>]`` (blobs),
 and ``.../facts.json`` (harness facts, host facts, identity_path, side_manifest, source_path).
 What ``siftd db import`` took out of ``siftd.db`` lies beside them, a blob for each conversation
 (:func:`siftd.ids.imported_source`).
@@ -30,11 +31,22 @@ from types import MappingProxyType
 from typing import Any, Literal
 from urllib.parse import quote, unquote
 
-from harnesslog import Bundle, Harness, Line, SideCache, discover, parse_zone, read_facts, zone
+from harnesslog import (
+    Bundle,
+    Harness,
+    Line,
+    SideCache,
+    discover,
+    parse_zone,
+    read_facts,
+    said_again,
+    zone,
+)
 from harnesslog.decoders import HARNESSES
 from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
 from rawcask import Line as VaultLine
 
+from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
 from siftd.ids import (
     OLD_KINDS,
     OLD_MORE,
@@ -330,7 +342,7 @@ def _bound_path(vault: Vault, source: str) -> str | None:
         if exc.code == "source-unknown":
             return None
         raise
-    if gen.path is not None:
+    if gen.path is not None and not journaled(source):
         return gen.path
     try:
         doc = json.loads(vault.read(Address(vault.device, f"{source}/facts.json")).decode("utf-8"))
@@ -355,6 +367,10 @@ def _resolve_source_name(vault: Vault, harness: Harness, path: Path, *, force_su
     base = primary_source_name(harness, path)
     hashed = f"{base}-{hashlib.sha256(where.encode('utf-8')).hexdigest()[:12]}"
     base_bound = _bound_path(vault, base)
+    if base_bound == "" and journaled(base) and _bound_path(vault, hashed) is None:
+        # Nobody can say any more which file this journal is of. If it is this one's, all that was erased from it would
+        # be captured again under another name.
+        return base
     if base_bound is not None:
         return base if _matches_path(base_bound, where, path) else hashed
     if force_suffix or _bound_path(vault, hashed) is not None:
@@ -375,12 +391,13 @@ def _capture_named(
     idle_after: float,
     force: bool,
 ) -> CaptureResult:
-    primary_pass = (
-        vault.capture(source, path, target=target, idle_after=idle_after, force=force)
-        if harness.lines
-        else vault.put_file(source, path, target=target)
-    )
-    if primary_pass.reason == "missing":
+    if harness.journal:
+        primary_pass = capture_journal(vault, harness, source, path, target=target, idle_after=idle_after, force=force)
+    elif harness.lines:
+        primary_pass = vault.capture(source, path, target=target, idle_after=idle_after, force=force)
+    else:
+        primary_pass = vault.put_file(source, path, target=target)
+    if primary_pass.reason == "missing" or primary_pass.address.generation is None:
         facts_pass = Pass(Address(vault.device, f"{source}/facts.json"), "missing", 0, 0, 0, ())
         return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass)
 
@@ -815,7 +832,8 @@ def reconstruct_bundle(
         raise ValueError(f"{at} has shape {gen.shape!r}, expected 'lines'")
     if why := too_large(str(gen.address), gen.through_byte, gen.through_line):
         raise LogTooLarge(why)
-    raw_path = gen.path or source_path_str
+    # A journal is captured from a file made for it, so its manifest does not name the database.
+    raw_path = (source_path_str or gen.path) if harness.journal else (gen.path or source_path_str)
     if raw_path is None:
         raise ValueError(f"{at} has no bound path in generation metadata")
     source_path = PurePath(raw_path)
@@ -1013,6 +1031,13 @@ def _erased_lines_in(
     """
     if erased.shape == "blob":
         return _same_blob(erased, copy), False
+    if journaled(erased.address.source):
+        # Its rows stand elsewhere in another journal, and it names those that are erased. One that says something else
+        # there is another text. Where the end of it is erased, which names what was captured, nobody can tell.
+        again = set(said_again(read_lines(vault, erased.address), read_lines(vault, copy.address)))
+        unnamed = any(first + size == erased.through_byte for first, size in erased.erased)
+        spans = _spans(line for line in vault.lines(copy.address) if line.address.line in again)
+        return spans, unnamed and sum(size for _, size in copy.erased) < copy.through_byte
     spans: list[Span] = []
     unsure = False
     gone_lines, copy_lines = vault.lines(erased.address), vault.lines(copy.address)
@@ -1120,7 +1145,7 @@ def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
     unsure: set[Address] = set()
 
     def still_there(vault: Reader, gen: Generation, copy: Generation) -> list[Span]:
-        if _is_covered(gen, copy):
+        if not journaled(gen.address.source) and _is_covered(gen, copy):
             return []
         found, more = _erased_lines_in(vault, gen, copy, erasures.stand_ins)
         if more:
@@ -1190,15 +1215,36 @@ def erase_source(
 
     A copy is another capture of the same log. What it says at the same line, word for word, is erased with it. Where
     one of the two cannot be read nobody can tell, and ``held_by`` names the copy.
+    Of a journal, the lines stay that only name something: by them the next capture knows what was erased, and adds a
+    row again only when it says something else.
     """
     return erase_sources(vault, [address], reason=reason, settle=settle, gc=gc)
 
 
 def erase_sources(
-    vault: Vault, addresses: Iterable[Address], *, reason: str = "", settle: bool = True, gc: bool = False
+    vault: Vault,
+    addresses: Iterable[Address],
+    *,
+    refs: Collection[str] | None = None,
+    reason: str = "",
+    settle: bool = True,
+    gc: bool = False,
 ) -> Erased:
-    """:func:`erase_source` of several, all of them or none, going over the vault once for all."""
+    """:func:`erase_source` of several, all of them or none, going over the vault once for all.
+
+    With ``refs``, a journal loses what those conversations say and keeps the others. No other log can.
+    """
     addresses = list(dict.fromkeys(addresses))
+    unsure: set[Address] = set()
+    spans: list[Span] = []
+    for at in [at for at in addresses if journaled(at.source) and _is_primary(at)]:
+        try:
+            spans += _said_in_journal(vault, at, refs, unsure)
+        except Exception as exc:
+            if refs is not None or at.line is not None or _is_of_the_store(vault, exc):
+                raise
+            continue  # Nobody can tell its lines apart, so it goes as any other log does, with those that name things.
+        addresses.remove(at)
     whole = {(at.device, at.source) for at in addresses if at.generation is None and at.line is None}
     below = [at for at in vault.sources() if any((at.device, up) in whole for up in _folders(at.source))]
     erasing = [*addresses, *below]
@@ -1209,13 +1255,57 @@ def erase_sources(
             gens[gen.address] = gen
             lines.setdefault(gen.address, []).append(at.line)
     own = whole | {(at.device, at.source) for at in below}
-    unsure: set[Address] = set()
 
     def said_there_too(vault: Reader, gen: Generation, copy: Generation) -> list[Span]:
         if (copy.address.device, copy.address.source) in own:
             return []
         return [span for line in lines[gen.address] for span in _same_lines(vault, gen, line, copy)]
 
-    copies = [*_compared(vault, gens.values(), said_there_too, unsure)]
-    done = _erase_all(vault, [*map(Span, erasing), *copies], reason=reason, settle=settle, gc=gc)
+    spans += [*map(Span, erasing), *_compared(vault, gens.values(), said_there_too, unsure)]
+    done = _erase_all(vault, spans, reason=reason, settle=settle, gc=gc)
     return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
+
+
+def _is_primary(at: Address) -> bool:
+    cls = classify_vault_source(at.source)
+    return cls is not None and cls.kind == "primary"
+
+
+def _is_of_the_store(vault: Reader, exc: Exception) -> bool:
+    return isinstance(exc, (VaultError, OSError)) and not _is_of_one_source(vault, exc)
+
+
+def _said_in_journal(vault: Vault, at: Address, refs: Collection[str] | None, unsure: set[Address]) -> list[Span]:
+    """What there is to erase of a journal and of every copy of it, where the same rows are other lines: the line that
+    ``at`` names, or what the conversations ``refs`` say, or with None any. A copy that nobody can read is put with
+    those ``unsure``; ``at`` itself has to be read."""
+    harness = journaled(at.source)
+    assert harness is not None
+    text: bytes | None = None
+
+    def said_in(vault: Reader, gen: Generation) -> list[Span]:
+        if text is not None:
+            return _spans(line for line in vault.lines(gen.address) if line.data == text)
+        bundle = reconstruct_bundle(vault, harness, _generation_of(gen.address), generation=gen).bundle
+        said = set(said_lines(bundle, refs))
+        return _spans(line for line in vault.lines(gen.address) if line.address.line in said)
+
+    def said_there_too(vault: Reader, _gen: Generation, copy: Generation) -> list[Span]:
+        try:
+            return said_in(vault, copy)
+        except Exception as exc:
+            if _is_of_the_store(vault, exc):
+                raise
+            unsure.add(copy.address)
+            return []
+
+    gens = _generations(vault, _generation_of(at))
+    if at.line is not None:
+        bundle = reconstruct_bundle(vault, harness, _generation_of(at), generation=gens[0]).bundle
+        text = next((line.data for line in bundle.lines if line.n == at.line), None)
+        if text is None:
+            return [Span(at)]
+        if at.line not in said_lines(bundle, None):
+            raise ValueError(f"{at} only names what was captured, by which siftd knows what is erased")
+    own = [span for gen in gens for span in said_in(vault, gen)]
+    return list(dict.fromkeys([*own, *_compared(vault, gens, said_there_too, unsure)]))

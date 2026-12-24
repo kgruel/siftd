@@ -176,7 +176,7 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     if choice and choice.mixed:
         said.append(
             f"{choice.mixed:,} log{'' if choice.mixed == 1 else 's'} not sent, with sessions of these projects and "
-            "room for those of others: OpenCode keeps all of a person's in one file, and siftd sends a file whole"
+            "of others, or room for them (OpenCode keeps all of a person's in one file): siftd sends a log whole"
         )
     return said
 
@@ -205,7 +205,8 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
         for log in done.erased:
             why = f": {log.reason}" if log.reason else ""
-            lines.append(f"  {log.by} erased {log.source} on {done.remote}, and it is gone here too{why}")
+            what = f"some of {log.source}" if log.part else log.source
+            lines.append(f"  {log.by} erased {what} on {done.remote}, and it is gone here too{why}")
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:

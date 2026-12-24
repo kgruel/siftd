@@ -64,6 +64,7 @@ from siftd.index.changes import (
     plan_peer_keys,
     rank_from_catalog,
     raw_inc_states,
+    refs_of_peers,
     select_vault_winners,
     should_replace_existing,
     source_fingerprints_from_state,
@@ -399,6 +400,7 @@ def _plan_incremental_vault(
     }
     affected_refs: set[str] = set()
     unerased_src_names: set[str] = set()
+    unerased_refs: set[str] = set()
     newly_erased_src_names: set[str] = set()
     prev_erased_cleared = False
     live_by_key: dict[str, list[FoldedSession]] = {}
@@ -411,6 +413,7 @@ def _plan_incremental_vault(
         if prev_entry.erased:
             prev_erased_cleared = True
             unerased_src_names.add(split_source_key(key)[1])
+            unerased_refs.update(prev_entry.refs)
 
     changed = [key for key in logs if key in changed_keys]
     reads = reader.read((logs[key] for key in changed), pricing, account=account.name)
@@ -431,19 +434,17 @@ def _plan_incremental_vault(
             affected_refs.update(read.erased_refs)
             newly_erased_src_names.add(source)
             continue
-        if prev_erased:
+        if prev_entry is not None and prev_erased:
             prev_erased_cleared = True
             unerased_src_names.add(source)
+            unerased_refs.update(prev_entry.refs)
         if read.status == "live":
             affected_refs.update(refs)
             live_by_key[key] = sessions
 
     expansion = expand_erasures(new_sources, newly_erased_sources=newly_erased_src_names)
     affected_refs.update(expansion.newly_erased_peer_refs)
-    if unerased_src_names:
-        for key, info in expansion.decoded.items():
-            if not info.erased and split_source_key(key)[1] in unerased_src_names:
-                affected_refs.update(info.refs)
+    affected_refs.update(refs_of_peers(expansion.decoded, unerased_src_names, unerased_refs))
 
     # A conversation with nothing in it comes in when a person's tag is put on it, and goes when the last one is taken
     # off. To go, it need not be read again: nothing else about it changed.

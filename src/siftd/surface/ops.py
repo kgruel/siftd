@@ -27,7 +27,7 @@ from faceplate import (
     query,
 )
 from ftsvec import Embedder, EmbedderUnavailable
-from harnesslog import Harness
+from harnesslog import AdapterParseError, Harness
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Vault, VaultError
 
@@ -340,7 +340,7 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(": ".join(str(said) for said in (exc.strerror, exc.filename) if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
-    if isinstance(exc, ValueError):
+    if isinstance(exc, (ValueError, AdapterParseError)):
         return BadInput(str(exc))
     return None
 

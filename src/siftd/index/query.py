@@ -18,6 +18,7 @@ from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent
+from siftd.capture.journal import journaled
 from siftd.capture.vault import erased_from
 from siftd.ids import canonical_sid, imported_ref, normalize_workspace_path, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
@@ -868,9 +869,10 @@ class Logged:
     """A conversation, and what is kept of it where."""
 
     id: str
+    ref: str
     owner: str | None
     logs: tuple[tuple[str, str], ...]  # every copy of its log in its owner's vault, by device and source
-    shares: frozenset[str]  # the other conversations that these logs hold
+    shares: frozenset[str]  # the other conversations that go with it, but for a journal, which can lose one alone
     only_in_old_database: bool  # the index has it from siftd.db, and no vault has what was said in it
     old_ids: tuple[str, ...]  # those it had in a siftd.db: this machine's, or one it was imported from
     kept_by: frozenset[str | None]  # who else has the conversation; None is the server's own store
@@ -924,10 +926,14 @@ def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | Non
         return [
             Logged(
                 id=sid,
+                ref=str(row["canonical_ref"]),
                 owner=row["owner"],
                 logs=tuple(sorted(logs.get(str(row["canonical_ref"]), ()))),
                 shares=frozenset(
-                    ids.get(ref, ref) for at in logs.get(str(row["canonical_ref"]), ()) for ref in holds[at]
+                    ids.get(ref, ref)
+                    for at in logs.get(str(row["canonical_ref"]), ())
+                    if not journaled(at[1])
+                    for ref in holds[at]
                 )
                 - {sid},
                 only_in_old_database=row["source_kind"] == "legacy",

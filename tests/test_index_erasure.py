@@ -20,12 +20,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harnesslog.decoders import HARNESSES, aider
+from harnesslog.decoders import HARNESSES, aider, pi_roam
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Span, Vault, VaultError
 from rawcask.address import disk_name
 from test_index_oracle import OPENS, assert_indexes_equal
-from verify.helpers import build_rich_v16_db
+from verify.helpers import RoamSession, build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
@@ -528,6 +528,50 @@ def test_what_was_erased_is_not_shown_from_elsewhere_while_its_log_cannot_be_rea
     assert not kept.current  # so a push of some projects holds it back, and says so
     now = laptop.generation(Address("laptop", source))
     laptop.erase(replace(now.address, line=now.through_line), reason="the line that nobody can read")
+    assert listed() and not get_index_state(index).unread
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("steps", [("erased", "breaks"), ("breaks", "erased")], ids=", ".join)
+@pytest.mark.parametrize("whose", ["the main agent's", "an agent's", "a line"])
+def test_a_journal_that_cannot_be_read_keeps_its_whole_session_out(
+    tmp_path: Path, whose: str, steps: tuple[str, ...], moved: bool
+) -> None:
+    """Something was erased from it, and nobody can tell of which conversation. So no other journal of the session
+    stands in, whatever it is called, with any of them."""
+    vault_dir, index = tmp_path / "vault", tmp_path / "index.db"
+    laptop, bench = (Vault(vault_dir, device) for device in ("laptop", "bench"))
+    roam = RoamSession(tmp_path / "pis" / "one" / "workers", "roam")
+    agent = roam.send_agent(1)
+    said = {1: "roam", agent: f"roam.{agent}"}
+    other = agent if whose == "the main agent's" else 1
+    for conversation, sid in said.items():
+        roam.ask(conversation, f"words of {sid}")
+    source_id = "roam-0123456789ab" if moved else None  # as a second file of the name is called
+    capture_source(bench, pi_roam.HARNESS, roam.path, source_id=source_id, force=True)
+    at = capture_source(laptop, pi_roam.HARNESS, roam.path, force=True).address
+
+    def listed() -> set[str]:
+        update_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
+        rebuild_index(index_path=tmp_path / "full.db", vault_dir=vault_dir, build_atlas=False)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        with contextlib.closing(open_index_ro(index)) as conn:
+            return {sid for (sid,) in conn.execute("SELECT sid FROM sessions")}
+
+    rebuild_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
+    for step in steps:
+        assert listed() == {*said.values()}
+        if step == "breaks":
+            broken = roam.ask(other, "half \ud800")
+            capture_source(laptop, pi_roam.HARNESS, roam.path, force=True)
+        else:
+            says = f'"conversation":{agent if whose == "an agent's" else 1},'.encode()
+            gone = [line.address for line in laptop.lines(at) if line.data and says in line.data[:60]]
+            gone = gone[:1] if whose == "a line" else gone
+            laptop.erase_many([Span(line) for line in gone], reason="here alone, as before bench's copy came in")
+    assert listed() == set() and [log.kind for log in get_index_state(index).unread] == ["UnicodeEncodeError"]
+    roam.ask(other, "whole again", int(broken.partition("/")[2]))
+    capture_source(laptop, pi_roam.HARNESS, roam.path, force=True)
     assert listed() and not get_index_state(index).unread
 
 

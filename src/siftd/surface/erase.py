@@ -1,8 +1,10 @@
 """Erasing whole conversations: from the store of whoever's they are, for good, with who did it and why.
 
-A conversation is erased with every copy of its log that the store holds. The record stays, in the erasure log of the
-machine or server it was erased on: that is how the other machines hear of it, and how a copy that arrives later is
-erased as well. What is captured of the conversation after that is new, and is kept as anything else is.
+A conversation is erased with every copy of its log that the store holds. Where a harness keeps several in one file, a
+log is erased whole or not at all, but for a journal (:mod:`siftd.capture.journal`), which can lose one of them. The
+record stays, in the erasure log of the machine or server it was erased on: that is how the other machines hear of it,
+and how a copy that arrives later is erased as well. What is captured of the conversation after that is new, and is kept
+as anything else is.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ class ErasedLog:
     source: str
     by: str
     reason: str
+    part: bool  # it lost some of what it holds: conversations of a journal, which may hold others
 
 
 def plan_erasure(
@@ -127,7 +130,8 @@ def erase_conversation(
     vault = Vault(
         account_dirs(accounts_dir, owner)[0] if owner and accounts_dir else vault_dir, normalize_device(device)
     )
-    erase_sources(vault, [Address(*log) for one in plan.erasing for log in one.logs], reason=_said(by, reason))
+    logs = [Address(*log) for one in plan.erasing for log in one.logs]
+    erase_sources(vault, logs, refs={one.ref for one in plan.erasing}, reason=_said(by, reason))
     return plan
 
 
@@ -157,11 +161,12 @@ def _said(by: str | None, reason: str) -> str:
     return f"by {json.dumps(by, ensure_ascii=False)}{f': {reason}' if reason else ''}"
 
 
-def erased_logs(vault_dir: Path, device: str) -> Iterator[ErasedLog]:
-    """The conversations erased on ``device`` by somebody it names, in the order they were."""
-    log = vault_dir / "devices" / normalize_device(device) / "erasures.jsonl"
+def erased_logs(vault_dir: Path, device: str, *, after: int = 0) -> Iterator[ErasedLog]:
+    """The conversations erased on ``device`` by somebody it names, in the order they were: what its record of them
+    says ``after`` so many bytes (:func:`erasures_known`)."""
+    log = _record_of(vault_dir, device)
     seen: set[ErasedLog] = set()
-    for raw in log.read_bytes().split(b"\n")[:-1] if log.is_file() else ():
+    for raw in log.read_bytes()[after:].split(b"\n")[:-1] if log.is_file() else ():
         record = json.loads(raw)
         if "erase" not in record or not (said := _BY.match(str(record.get("reason") or ""))):
             continue
@@ -170,7 +175,17 @@ def erased_logs(vault_dir: Path, device: str) -> Iterator[ErasedLog]:
         if (ref := imported_ref(source)) is not None:
             harness, sid = parse_session_ref(ref)
             source = f"{harness}/{encode_segment(sid)}"
-        found = ErasedLog(at.device, source, json.loads(said[1]), said[2] or "")
+        found = ErasedLog(at.device, source, json.loads(said[1]), said[2] or "", part=at.line is not None)
         if layout is not None and layout.holds_conversation and found not in seen:
             seen.add(found)
             yield found
+
+
+def erasures_known(vault_dir: Path, device: str) -> int:
+    """How far the record of ``device``'s erasures goes here, in bytes. It only grows."""
+    log = _record_of(vault_dir, device)
+    return log.stat().st_size if log.is_file() else 0
+
+
+def _record_of(vault_dir: Path, device: str) -> Path:
+    return vault_dir / "devices" / normalize_device(device) / "erasures.jsonl"

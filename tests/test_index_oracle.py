@@ -29,19 +29,27 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
-from harnesslog.decoders import aider, claude_code, codex_cli
+from harnesslog.decoders import aider, claude_code, codex_cli, pi_roam
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCall, Usage
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
-from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, damage_account, damage_store
+from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_account, damage_store
 
 from siftd.annotations import append_annotation
-from siftd.capture import HostFacts, capture_source, erase_source
+from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
 from siftd.capture.vault import spread_erasures
-from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, imported_source, session_id, session_ref
+from siftd.ids import (
+    OLD_ROWS,
+    canonical_sid,
+    imported_ref,
+    imported_source,
+    session_id,
+    session_ref,
+    session_with_agents,
+)
 from siftd.index import StoresGoneError
 from siftd.index.changes import erased_refs_for
 from siftd.index.ledger import UNNAMED
@@ -638,6 +646,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.oracle_path = self.root / "oracle.db"
         self.pricing_path = self.root / "xdg_config" / "siftd" / "pricing.toml"
         self.shared_aider_path = self.root / "shared_aider" / "proj" / ".aider.chat.history.md"
+
+        self.roam = RoamSession(self.root / "pis" / "default" / "workers", "roam", folder="/work/alpha")
+        self.roam_agents = [1]
 
         self.synced = False
         self._inc_state_dropped = False
@@ -1650,7 +1661,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions WHERE owner IS ?", (self.here.name,))
             }
         if (at.device, at.source) in cut:
-            assert listed.isdisjoint(erased_refs_for(at.source.partition("/")[0], at.source))
+            gone = erased_refs_for(at.source.partition("/")[0], at.source)
+            assert not {ref for ref in listed if ref in gone or session_with_agents(ref) in gone}
         if self.legacy_db is not None:
             meanwhile = said_of_everything(self.index_path)
             done = self._import()
@@ -1869,6 +1881,56 @@ class NukeIndexMachine(RuleBasedStateMachine):
         vault = Vault(self.here.vault_dir, dev)
         erase_source(vault, Address(dev, src), reason="oracle: whole erase", gc=True)
         obj.erased_whole = True
+        self._finish_durable_change(sync_now)
+
+    @in_a_store(
+        how=st.sampled_from(["ask", "answer", "change", "send an agent"]),
+        pick=st.integers(0, 9),
+        device=st.sampled_from(DEVICES),
+        moved=st.booleans(),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def roam_goes_on(self, how: str, pick: int, device: str, moved: bool, sync_now: bool) -> None:
+        """Pi Roam's one file of many conversations is captured on a device as it is by now; other devices lag. A copy
+        of it that lies in another place is captured under another name where the first one was before."""
+        agent, text = self.roam_agents[pick % len(self.roam_agents)], f"roam sqlite {self._bump_seq()}"
+        if how == "send an agent":
+            self.roam_agents.append(agent := self.roam.send_agent(agent))
+        if how == "answer":
+            self.roam.answer(agent, text)
+        else:
+            row = self.roam.ask(agent, text)
+            if how == "change":
+                self.roam.ask(agent, f"{text} said better", int(row.partition("/")[2]))
+        path = self.roam.path
+        if moved:
+            path = self.root / "pis" / "other" / "workers" / "roam" / path.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.roam.path, path)
+        capture_source(Vault(self.here.vault_dir, device), pi_roam.HARNESS, path, force=True)
+        self.known_refs = list(dict.fromkeys([*self.known_refs, *map(self._roam_ref, self.roam_agents)]))
+        self._finish_durable_change(sync_now)
+
+    def _roam_ref(self, agent: int) -> str:
+        return session_ref("pi_roam", canonical_sid("pi_roam", "roam" if agent == 1 else f"roam::agent::{agent}"))
+
+    @in_a_store(
+        pick=st.none() | st.integers(0, 9),
+        device=st.sampled_from(DEVICES),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def erase_from_roam(self, pick: int | None, device: str, sync_now: bool) -> None:
+        """One conversation of it, or all of them."""
+        vault = Vault(self.here.vault_dir, device)
+        there = [at for at in vault.sources(device=device, prefix="pi_roam/") if at.source.count("/") == 1]
+        if not there:
+            return
+        at = there[len(self.roam_agents) % len(there)]
+        if pick is None:
+            erase_source(vault, at, reason="oracle: erase roam")
+        else:
+            refs = {self._roam_ref(self.roam_agents[pick % len(self.roam_agents)])}
+            erase_sources(vault, [at], refs=refs, reason="oracle: erase one of roam")
         self._finish_durable_change(sync_now)
 
     @precondition(lambda self: bool(self._erased_sources()))

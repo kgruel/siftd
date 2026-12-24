@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ import shutil
 import socket
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -925,3 +926,77 @@ def asks_of_every_data_route(
 def is_read(ask: Mapping[str, Any]) -> bool:
     """Whether everybody who may read gets the same answer. What an erasure would meet is told to who may erase."""
     return ask["method"] == "GET" and not ask["url"].endswith("/erase")
+
+
+class RoamSession:
+    """A session of Pi Roam as its worker writes one: the database, and what harnesslog reads of it. A name it gives a
+    row is the row's in the journal. Agents are the numbers of their conversations; the main one is 1."""
+
+    TABLES = ("conversations", "entries", "tasks", "submissions")
+
+    def __init__(self, workers: Path, sid: str, *, folder: str = "/work/roam") -> None:
+        self.path = workers / sid / "store.sqlite"
+        self.path.parent.mkdir(parents=True)
+        self.folder, self._next = folder, 1
+        with self._commit() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE chord_store_schema (singleton INTEGER PRIMARY KEY, version INTEGER)")
+            conn.execute("INSERT INTO chord_store_schema VALUES (1, 4)")
+            conn.execute("CREATE TABLE chord_tables (name TEXT PRIMARY KEY, definition TEXT)")
+            conn.execute("CREATE TABLE chord_documents (id INTEGER PRIMARY KEY, owner, namespace, kind)")
+            conn.execute("CREATE TABLE chord_revisions (document_id INTEGER, seq INTEGER, kind, content)")
+            for table in self.TABLES:
+                conn.execute(
+                    f'CREATE TABLE "pi.harness.durable:{table}" (id INTEGER PRIMARY KEY, conversation_id, record)'
+                )
+        self.send_agent(None)
+
+    @contextlib.contextmanager
+    def _commit(self) -> Iterator[sqlite3.Connection]:
+        with contextlib.closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute("PRAGMA synchronous=OFF")
+            yield conn
+
+    def _put(self, table: str, conversation: int | None, record: dict[str, Any], row: int | None = None) -> int:
+        row, self._next = (self._next, self._next + 1) if row is None else (row, self._next)
+        with self._commit() as conn:
+            conn.execute(
+                f'INSERT OR REPLACE INTO "pi.harness.durable:{table}" VALUES (?, ?, ?)',
+                (row, conversation, json.dumps(record)),
+            )
+        return row
+
+    def _at(self, row: int) -> int:
+        return 1796637600000 + 1000 * row
+
+    def send_agent(self, by: int | None) -> int:
+        """Begin a conversation: the main one, or an agent's that ``by`` sent."""
+        number = self._next
+        self._put("conversations", None, {"id": number, **({"owner": {"conversationId": by}} if by else {})})
+        where = f"<machine>\nTools run on shed, in {self.folder}.\n</machine>"
+        message = {"role": "system", "content": "", "sections": {"machine": where}, "timestamp": self._at(self._next)}
+        self._put("entries", number, {"kind": "pi.system", "model": [message]})
+        return number
+
+    def ask(self, conversation: int, text: str, row: int | None = None) -> str:
+        """What a person says, anew or in place of what they said in ``row``."""
+        author = {"kind": "person", "person": "p", "name": "Ada"}
+        parts = [{"type": "text", "text": part} for part in ("<sender>…</sender>", text)]
+        message = {"role": "user", "content": parts, "timestamp": self._at(row or self._next)}
+        record = {"kind": "pi.harness.input", "data": {"author": author}, "model": [message]}
+        return f"entries/{self._put('entries', conversation, record, row)}"
+
+    def answer(self, conversation: int, text: str) -> str:
+        """What the agent says, and what the conversation has cost by now."""
+        spent = {"input": 5, "output": 7, "cacheRead": 0, "cacheWrite": 0}
+        message = {"role": "assistant", "content": [{"type": "text", "text": text}], "model": "claude-sonnet-4-5"}
+        message |= {"usage": spent, "stopReason": "stop", "timestamp": self._at(self._next)}
+        row = self._put("entries", conversation, {"kind": "pi.assistant", "model": [message]})
+        with self._commit() as conn:
+            said = json.dumps({"models": {"p/claude-sonnet-4-5": {part: n * row for part, n in spent.items()}}})
+            number = 1000 + conversation
+            conn.execute("DELETE FROM chord_revisions WHERE document_id = ?", (number,))
+            conn.execute("INSERT INTO chord_revisions VALUES (?, ?, 'base', ?)", (number, row, said))
+            document = (number, "pi.harness.durable", f"conversation:{conversation}", "pi.usage")
+            conn.execute("INSERT OR IGNORE INTO chord_documents VALUES (?, ?, ?, ?)", document)
+        return f"entries/{row}"

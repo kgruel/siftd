@@ -1,7 +1,7 @@
 # siftd (clean rebuild)
 
 Personal LLM session capture and analytics built on 6 standalone libraries:
-`rawcask` (raw capture vault), `harnesslog` (8 log decoders + `Follower`),
+`rawcask` (raw capture vault), `harnesslog` (9 log decoders + `Follower`),
 `ftsvec` (SQLite FTS5 + CAS vectors), `platmap` (2-D atlas + incremental neighbours),
 `faceplate` (typed CLI/HTTP/MCP surface), and `archpin` (architecture tests).
 

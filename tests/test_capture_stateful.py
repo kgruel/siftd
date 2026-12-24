@@ -22,11 +22,12 @@ from urllib.parse import unquote
 import pytest
 import rawcask._zstd as rawcask_zstd
 from harnesslog import Line, assemble, cache_key, open_file
-from harnesslog.decoders import claude_code, vscode
+from harnesslog.decoders import claude_code, pi_roam, vscode
 from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Generation, Reader, Vault, VaultError
+from verify.helpers import RoamSession
 
 from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
 from siftd.capture import (
@@ -330,6 +331,11 @@ def _manifest(store: Store, at: Address) -> list[dict[str, Any]]:
     return [json.loads(line) for line in log.read_bytes().splitlines()]
 
 
+def _chunks(vault: Path) -> bytes:
+    """All the text there is in the chunks of a vault."""
+    return b"".join(rawcask_zstd.decompress(zst.read_bytes()) for zst in vault.glob("chunks/*/*.zst"))
+
+
 def _claude_line(idx: int, secret: str) -> bytes:
     role = "user" if idx % 2 == 0 else "assistant"
     if role == "user":
@@ -465,6 +471,17 @@ class _GenModel:
         return [*self.complete_lines, *([self.partial_tail] if self.partial_tail else [])]
 
 
+@dataclass
+class _RowModel:
+    """What a row of a Pi Roam session said first and says now, and each text of it that was captured, by the line that
+    has it: whether that is erased."""
+
+    conversation: int
+    first: bytes
+    now: bytes
+    lines: list[tuple[bytes, bool]] = field(default_factory=list)
+
+
 def _said(vault: Reader) -> dict[Address, tuple[Generation, list[Line] | bytes | None]]:
     """Every generation of every source and all it says; what a log names and nothing explains the lack of raises."""
     said = {}
@@ -569,6 +586,12 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self.vs_ws_present: bool = False
         self.vs_ws_erased: bool = False
         self.vs_whole_erased: bool = False
+
+        # A Pi Roam session (a database, kept as a journal): the main agent and one it sent
+        self.roam = RoamSession(self.origin / "pis" / "default" / "workers", "roam-sf")
+        self.roam_agent = self.roam.send_agent(1)
+        self.roam_rows: dict[str, _RowModel] = {}
+        self.roam_source: str | None = None
 
     def teardown(self) -> None:
         self._tmp.cleanup()
@@ -763,10 +786,74 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
     def _erased_texts(self) -> set[bytes]:
         """What was said in lines that are erased in every generation that has them."""
         lines = [(sec, n in gm.erased) for gm in self.cc_gens.values() for n, sec in gm.line_secrets.items()]
+        lines += [line for row in self.roam_rows.values() for line in row.lines]
         return {sec for sec, _ in lines} - {sec for sec, erased in lines if not erased}
 
+    @rule(by_agent=st.booleans(), answered=st.booleans())
+    def say_in_roam(self, by_agent: bool, answered: bool) -> None:
+        self.seq += 1
+        text, conversation = f"ROAM_SF_{self.seq:04d}", self.roam_agent if by_agent else 1
+        name = (self.roam.answer if answered else self.roam.ask)(conversation, text)
+        self.roam_rows[name] = _RowModel(conversation, text.encode(), text.encode())
+
+    @rule(data=st.data(), as_at_first=st.booleans())
+    @precondition(lambda self: self.roam_rows)
+    def change_a_row_in_roam(self, data: st.DataObject, as_at_first: bool) -> None:
+        self.seq += 1
+        name = data.draw(st.sampled_from(sorted(self.roam_rows)))
+        row = self.roam_rows[name]
+        row.now = row.first if as_at_first else f"ROAM_SF_{self.seq:04d}".encode()
+        self.roam.ask(row.conversation, row.now.decode(), int(name.partition("/")[2]))
+
+    @rule()
+    def capture_roam(self) -> None:
+        """A row gets a line where it says something else than when it was last captured, erased or not."""
+        had = len(self._roam_lines())
+        self.roam_source = capture_source(self.vault, pi_roam.HARNESS, self.roam.path, target=256, force=True).source
+        new = [json.loads(line.data) for line in self._roam_lines()[had:] if line.data]
+        for name, row in self.roam_rows.items():
+            written = [json.dumps(said).encode() for said in new if said.get("row") == name]
+            assert len(written) == 1 if not row.lines or row.lines[-1][0] != row.now else len(written) <= 1
+            for line in written:
+                assert row.now in line
+                row.lines.append((row.now, False))
+        again = capture_source(self.vault, pi_roam.HARNESS, self.roam.path, force=True)
+        assert again.primary.reason == "unchanged"
+
+    def _roam_lines(self) -> list[Any]:
+        return list(self.vault.lines(Address("laptop", self.roam_source))) if self.roam_source else []
+
+    @rule(whose=st.sampled_from(["the main agent", "the agent it sent", "both"]))
+    @precondition(lambda self: self.roam_source is not None)
+    def erase_from_roam(self, whose: str) -> None:
+        assert self.roam_source is not None
+        at = Address("laptop", self.roam_source)
+        erased = {"the main agent": {1}, "the agent it sent": {self.roam_agent}}.get(whose, {1, self.roam_agent})
+        if whose == "both":
+            erase_source(self.vault, at, reason="wipe roam")
+        else:
+            refs = {f"session:pi_roam/roam-sf{'' if number == 1 else f'.{number}'}" for number in erased}
+            erase_sources(self.vault, [at], refs=refs, reason="wipe one of roam")
+        for row in self.roam_rows.values():
+            if row.conversation in erased:
+                row.lines = [(text, True) for text, _ in row.lines]
+        gone = self._erased_texts()
+        for zst in (self.vault_root / "chunks").glob("*/*.zst"):
+            data = rawcask_zstd.decompress(zst.read_bytes())
+            assert not any(secret in data for secret in gone)
+
+    @invariant()
+    def roam_reads_as_captured_but_for_what_is_erased(self) -> None:
+        if self.roam_source is None:
+            return
+        env = reconstruct_bundle(self.analyzer, pi_roam.HARNESS, Address("laptop", self.roam_source))
+        shown = repr(assemble(env.bundle).conversations).encode()
+        said = {row.lines[-1][0] for row in self.roam_rows.values() if row.lines and not row.lines[-1][1]}
+        every = {text for row in self.roam_rows.values() for text, _ in row.lines}
+        assert {text for text in every if text in shown} == said
+
     @rule(name=st.sampled_from(PEOPLE))
-    @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
+    @precondition(lambda self: self.cc_source or self.vs_source or self.roam_source)
     def push_to_an_account(self, name: str) -> None:
         """This machine is a server too, and somebody pushes what the vault holds by now to their account on it: two
         people come to hold one session, each as far as they pushed it, with the erasures that were made by then."""
@@ -865,7 +952,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         cut_off=st.booleans(),
         pushing=st.none() | st.tuples(st.sampled_from(PEOPLE), st.integers(1, 6)),
     )
-    @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
+    @precondition(lambda self: self.cc_source or self.vs_source or self.roam_source)
     def back_up_everything(
         self,
         taken_back: bool,
@@ -1290,3 +1377,74 @@ class ExchangeMachine(RuleBasedStateMachine):
 
 TestExchange = ExchangeMachine.TestCase
 TestExchange.settings = settings(max_examples=60, stateful_step_count=25, deadline=None)
+
+
+_ROAM_STEPS = st.one_of(
+    st.tuples(st.just("say"), st.integers(0, 2)),
+    st.tuples(st.just("change"), st.integers(0, 9)),
+    st.tuples(st.just("capture"), st.sampled_from(_SPOKES)),
+    st.tuples(st.just("erase"), st.sampled_from([*_SPOKES, "hub"]), st.integers(0, 2)),
+    st.tuples(st.just("exchange"), st.sampled_from(_SPOKES)),
+)
+
+
+_BOTH_THERE = [step for device in _SPOKES for step in (("capture", device), ("exchange", device))]
+
+
+@given(steps=st.lists(_ROAM_STEPS, min_size=4, max_size=20))
+@example(steps=[("say", 0), *_BOTH_THERE, ("erase", "hub", 0)])
+@settings(max_examples=40, deadline=None)
+def test_what_is_erased_of_one_journal_goes_from_every_other_of_the_session(steps: list[tuple[Any, ...]]) -> None:
+    """Two machines capture one session of Pi Roam at different times, so the same rows are other lines on each. What a
+    conversation said on one, and nothing else, goes from both and from the server, also where it was captured later."""
+    with tempfile.TemporaryDirectory(prefix="siftd_journals_") as tmp:
+        root = Path(tmp)
+        roam = RoamSession(root / "workers", "roam")
+        agents = [1, roam.send_agent(1), roam.send_agent(1)]
+        stores = {name: Store(root / name / "vault", root / name / "tags", name) for name in (*_SPOKES, "hub")}
+        vaults = {name: Vault(store.vault, name) for name, store in stores.items()}
+        rows: list[tuple[int, str, str]] = []  # the conversation, the row, and what it says now
+        held: dict[str, dict[str, int]] = {name: {} for name in stores}  # each text a store has, and whose it is
+        erased: set[str] = set()
+
+        def capture(device: str) -> None:
+            capture_source(vaults[device], pi_roam.HARNESS, roam.path, target=200, force=True)
+            held[device] |= {text: agent for agent, _, text in rows}
+
+        def exchange(device: str) -> None:
+            push(stores[device], stores["hub"])
+            pull(stores[device], stores["hub"])
+            both = held[device] | held["hub"]
+            held[device], held["hub"] = dict(both), dict(both)
+            for name in (device, "hub"):
+                spread_erasures(vaults[name])
+
+        for number, (step, *args) in enumerate([*steps, *(("capture", device) for device in _SPOKES)]):
+            text = f"ROAM_{number:03d}."
+            if step == "say":
+                rows.append((agents[args[0]], roam.ask(agents[args[0]], text), text))
+            elif step == "change" and rows:
+                agent, name, _ = rows.pop(args[0] % len(rows))
+                rows.append((agent, roam.ask(agent, text, int(name.partition("/")[2])), text))
+            elif step == "capture":
+                capture(args[0])
+            elif step == "exchange":
+                exchange(args[0])
+            elif step == "erase":
+                agent, vault = agents[args[1]], vaults[args[0]]
+                ref = f"session:pi_roam/roam{'' if agent == 1 else f'.{agent}'}"
+                for at in [at for at in vault.sources() if at.source == "pi_roam/roam"][:1]:
+                    erase_sources(vault, [at], refs={ref}, reason="journals")
+                gone = {text for text, whose in held[args[0]].items() if whose == agent}
+                assert not any(text.encode() in _chunks(stores[args[0]].vault) for text in gone)
+                erased |= gone
+        for device in _SPOKES * 3:
+            exchange(device)
+
+        for name, store in stores.items():
+            chunks = _chunks(store.vault)
+            assert {text for text in held["hub"] if text.encode() in chunks} == held["hub"].keys() - erased
+            for device in _SPOKES:
+                env = reconstruct_bundle(vaults[name], pi_roam.HARNESS, Address(device, "pi_roam/roam"))
+                shown = repr(assemble(env.bundle).conversations)
+                assert {text for _, _, text in rows if text in shown} == {text for _, _, text in rows} - erased

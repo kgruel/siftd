@@ -25,6 +25,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import parse_qsl
 
 import anyio
@@ -41,6 +42,7 @@ from verify.helpers import (
     LOG_DAMAGES,
     SAID,
     ConceptStubEmbedder,
+    RoamSession,
     build_rich_v16_db,
     damage_account,
     damage_store,
@@ -1321,6 +1323,69 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     assert "a new day" in shown and "words of s-one" not in shown
 
 
+def test_siftd_erase_takes_one_conversation_out_of_a_session_kept_in_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pi Roam's agents are in one database with their session. Erasing one leaves the others, and it stays erased."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    paths = [f"{flag}={tmp_path / name}" for flag, name in {**named, "--vectors": "v", "--legacy-db": "old"}.items()]
+    roam = RoamSession(tmp_path / "data" / "pi" / "pis" / "default" / "workers", "s-one")
+    agents = {1: "s-one", **{(sent := roam.send_agent(1)): f"s-one.{sent}" for _ in range(2)}}
+    for agent, sid in agents.items():
+        roam.ask(agent, f"words of {sid}")
+    ingest = ("ingest", "--harness", "pi_roam", "--no-atlas", "--force", "--quiet")
+    ids = {session_id(session_ref("pi_roam", sid)): sid for sid in agents.values()}
+
+    def listed() -> dict[str, bool]:
+        """What is listed, and whether it still says what it did."""
+        assert _siftd(*paths, *ingest) == (0, "", "")
+        rows = json.loads(_siftd(*paths, "query", "--set-aside", "--json")[1])["conversations"]
+        shown = {row["id"]: _siftd(*paths, "show", row["id"], "--md")[1] for row in rows}
+        return {ids[at]: f"words of {ids[at]}\n" in text for at, text in shown.items()}
+
+    main, one, two = agents.values()
+    assert listed() == {main: True, one: True, two: True}
+    by_sid = {sid: at for at, sid in ids.items()}
+    rc, out, _err = _siftd(*paths, "erase", by_sid[one], "--json")
+    assert rc == 0 and json.loads(out)["erased"] == [by_sid[one]] and listed() == {main: True, two: True}
+    assert "--agents or --no-agents" in _siftd(*paths, "erase", by_sid[main])[2]
+    assert _siftd(*paths, "erase", by_sid[main], "--no-agents", "--quiet")[0] == 0 and listed() == {two: True}
+
+    # It goes on: what is new is kept, and what was erased stays so
+    roam.ask(1, "a new day")
+    assert listed() == {main: False, two: True}
+    assert _siftd(*paths, "erase", by_sid[main], "--agents", "--quiet")[0] == 0 and listed() == {}
+    roam.answer(1, "and another")
+    assert listed() == {main: False}
+
+
+def test_a_database_that_cannot_be_read_is_named_and_stops_no_other_capture(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    workers = tmp_path / "pi" / "pis" / "default" / "workers"
+    sessions = {sid: RoamSession(workers, sid) for sid in ("later", "sound", "torn")}
+    for roam in sessions.values():
+        roam.ask(1, "hello")
+    sessions["torn"].path.write_bytes(b"no database")
+    with contextlib.closing(sqlite3.connect(sessions["later"].path)) as conn, conn:
+        conn.execute("UPDATE chord_store_schema SET version = 99")
+    catalog, ingest = _op("ingest", ctx)
+    asked = {"harness": "pi_roam", "force": True, "atlas": False}
+    with patch.dict(os.environ, {"XDG_DATA_HOME": str(tmp_path)}):
+        out = to_json(faceplate_call(catalog, ingest, asked, source="json", caller=Caller("python", context=ctx)))
+    listed = [row["id"] for row in idx_query.list_conversations(ctx.index_path)["conversations"]]
+    assert listed == [session_id(session_ref("pi_roam", "sound"))]
+    [told] = out["remainder"]
+    assert (told["kind"], told["count"], out["capture"]["captured"]) == ("log-not-captured", 2, 1)
+    catalog, capture = _op("capture", ctx)
+    for sid, why in (("later", "version 99"), ("torn", "not a")):
+        assert f"{sessions[sid].path} (AdapterParseError)" in told["note"]
+        asked = {"harness": "pi_roam", "path": str(sessions[sid].path)}
+        with pytest.raises(BadInput, match=why):
+            faceplate_call(catalog, capture, asked, source="json", caller=Caller("python", context=ctx))
+
+
 def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2383,6 +2448,7 @@ _RUNNING = {
     ),
     "copilot_cli": ("cop-sess-1/events.jsonl", "copilot_cli_minimal.jsonl"),
     "aider": ("proj/.aider.chat.history.md", ".aider.chat.history.md"),
+    "pi_roam": ("default/workers/roam/store.sqlite", ""),
 }
 
 
@@ -2390,8 +2456,13 @@ def _running(tmp_path: Path, name: str) -> tuple[Path, LiveDesk]:
     """One harness's fixture as a log that is running now, and a desk that watches it."""
     where, fixture = _RUNNING[name]
     log = tmp_path / "session-state" / where
-    log.parent.mkdir(parents=True)
-    shutil.copyfile(FIXTURES / fixture, log)
+    if fixture:
+        log.parent.mkdir(parents=True)
+        shutil.copyfile(FIXTURES / fixture, log)
+    else:
+        roam = RoamSession(log.parents[1], log.parent.name)
+        roam.ask(1, "How many trays are there?")
+        roam.answer(1, "Twelve.")
     board = LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0)
     return log, LiveDesk(board)
 
