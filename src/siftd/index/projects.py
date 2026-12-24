@@ -384,7 +384,9 @@ class _Placing:
         if one.remote is not None and (one.old or one.folder is None):
             address = repository_address(one.remote)
             name, at = remote_name(one.remote), repository_ref(address) if address else None
-            return self._said.of_repository(one.remote) or (Placed(name, "repository", at) if name else None)
+            rule = self._said.of_folder(one.folder) if one.folder is not None else None
+            rule = rule or self._said.of_repository(one.remote)
+            return rule or (Placed(name, "repository", at) if name else None)
         if one.folder is None:
             return None
         found = self._folders[one.device].repository_of(
