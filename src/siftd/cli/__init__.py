@@ -32,6 +32,7 @@ from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.paths import config_file
 from siftd.peek import (
+    LAST_TURNS,
     RECENT,
     AmbiguousSessionError,
     FollowTurn,
@@ -49,7 +50,6 @@ from siftd.surface.render import (
     print_rendered,
     render_follow_turn,
     render_json,
-    render_live_sessions_block,
     resolve_ansi,
 )
 
@@ -144,7 +144,9 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_peek.add_argument(
         "--all", dest="include_all", action="store_true", help="Include inactive sessions (no time window)"
     )
-    p_peek.add_argument("--exchanges", type=int, default=5, metavar="N", help="Number of recent turns to display")
+    p_peek.add_argument(
+        "--exchanges", type=int, default=LAST_TURNS, metavar="N", help="Number of recent turns to display"
+    )
     p_peek.add_argument("-f", "--follow", action="store_true", help="Follow a live session in real time")
     p_peek.add_argument("--from-end", action="store_true", help="Attach --follow at current end of file")
     p_peek.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop --follow after SECONDS")
@@ -308,12 +310,7 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
         return 0
 
     sess, turns = read_live_session(harness, session.path, last_n=ns.exchanges, target_session_id=session.session_id)
-    if fmt == "terminal":
-        print_rendered(render_live_sessions_block([sess]), stream=stdout, use_ansi=use_ansi)
-        for turn in turns:
-            print_rendered(render_follow_turn(turn), stream=stdout, use_ansi=use_ansi)
-    else:
-        emit({"session": sess, "turns": turns}, fmt=fmt, stream=stdout, use_ansi=use_ansi)
+    emit({"session": sess, "turns": turns}, fmt=fmt, stream=stdout, use_ansi=use_ansi)
     return 0
 
 
@@ -572,7 +569,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         out.write(answer.data["content"] + "\n")
         out.flush()
         return 0
-    if op.name == "show" and fmt == "terminal":
+    if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
         part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
         print_rendered(
             render_show(answer.data["conversation"], part=part, full=ns.full, tools=raw.get("tools", False)),

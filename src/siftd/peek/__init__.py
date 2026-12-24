@@ -20,6 +20,7 @@ from siftd.ids import canonical_sid, parse_session_ref, session_id, session_ref
 from siftd.paths import local_tz
 
 RECENT = 7200.0  # seconds since a session went on, up to which it counts as one that runs now
+LAST_TURNS = 5  # of a session that are read, where nobody says how many
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class LiveSession:
     model: str | None = None
     branch: str | None = None
     turns: int = 0
+    last_at: str | None = None  # when the last prompt or reply was, as the log says it
 
 
 @dataclass(frozen=True)
@@ -182,6 +184,7 @@ def decode_file(
             sid_hash = session_id(ref)
         except ValueError:
             continue
+        said_at = [at for p in conv.prompts for at in (p.timestamp, *(r.timestamp for r in p.responses)) if at]
         models = [r.model for r in (*conv.preamble, *(r for p in conv.prompts for r in p.responses)) if r.model]
         out.append(
             (
@@ -195,6 +198,7 @@ def decode_file(
                     model=models[-1] if models else None,
                     branch=conv.branch,
                     turns=conv.turn_count,
+                    last_at=said_at[-1] if said_at else None,
                 ),
                 conv,
             )
@@ -331,6 +335,7 @@ def follow_live_session(
 
 
 __all__ = [
+    "LAST_TURNS",
     "RECENT",
     "AmbiguousSessionError",
     "FollowTurn",

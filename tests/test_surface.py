@@ -55,6 +55,7 @@ from verify.helpers import (
     seed_topic_vault,
 )
 
+from siftd.annotations import append_annotation
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
 from siftd.config import device_name
@@ -3447,34 +3448,45 @@ def tidepool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str]
 def test_a_hit_says_when_and_where_and_the_command_that_reads_on(tidepool: tuple[list[str], dict[str, str]]) -> None:
     """What `search` prints can be typed as it stands: the ID, and the turn by the number `show` heads it with."""
     store, ids = tidepool
-    code, out, _ = _siftd("search", "queue", "postgres", *store)
+    asked = ("queue", "postgres")
+    code, out, _ = _siftd("search", *asked, *store)
     lines = out.splitlines()
     assert (code, lines[0]) == (0, f"{ids['decided']}  2026-12-01  tidepool  turn 6")
     assert "Do we stand up Postgres for the queue" in lines[1] and ">>>" not in out
     assert lines[2] == "  > Is a second machine planned?"
-    assert lines[-1] == f"Read on: siftd show {ids['decided']} --at-turn 6"
-    _, shown, _ = _siftd(*shlex.split(lines[-1].partition("siftd ")[2]), *store)
+    read_on = next(line for line in lines if line.startswith("Read on: "))
+    assert read_on == f"Read on: siftd show {ids['decided']} --at-turn 6"
+    _, shown, _ = _siftd(*shlex.split(read_on.partition("siftd ")[2]), *store)
     assert [line for line in shown.splitlines() if line.startswith("## ")] == ["## Turn 5", "## Turn 6", "## Turn 7"]
     assert _DECIDED in shown and "Started: 2026-12-01 09:00" in shown and "Turns: 5 to 7, of 0 to 11" in shown
     marked = _siftd("search", "queue", "postgres", "--md", *store)[1]
     assert f"1. `{ids['decided']}` 2026-12-01  tidepool  turn 6" in marked and "**Postgres**" in marked
-    with_both = [line[:12] for line in lines if line.startswith("s_") and not line.endswith("not all of the words")]
-    assert with_both == [ids["decided"], ids["looked"]] and ids["long"] in out
+    heads = [line for line in lines if line.startswith("s_")]
+    assert [head[:12] for head in heads] == [ids["decided"], ids["looked"]] and "-n 20 shows them too" in out
+    heads = [line for line in _siftd("search", "-n", "20", *asked, *store)[1].splitlines() if line.startswith("s_")]
+    assert ids["long"] in [head[:12] for head in heads if head.endswith("not all of the words")]
+    alone = _siftd("search", "heartbeat", "postgres", *store)[1]
+    assert ids["late"] in alone and ids["decided"] in alone, "where none has all of the words, some are something"
 
 
 def test_nothing_found_says_first_what_is_not_taken_in(tidepool: tuple[list[str], dict[str, str]]) -> None:
     """ "Not here yet" is not "never": what may still be in a log on this machine is said before any other words are
-    asked for, and a session that has just gone on can be read by the ID that `peek` lists it with."""
+    asked for, and a session that has just gone on is read by the ID that `peek` lists it with."""
     store, _ = tidepool
     assert "Every log on this machine is taken in. Only what was asked" in _siftd("search", "zebra", *store)[1]
     log = Path("~/.claude/projects/larder/live.jsonl").expanduser()
     log.parent.mkdir(parents=True)
-    _worked(log, "live", datetime(2026, 12, 20), [("Look for a zebra.", [("There is none.", None)])])
+    five_minutes_ago = datetime.now(UTC) - timedelta(minutes=5)
+    _worked(log, "live", five_minutes_ago, [("Look for a zebra.", [("There is none.", None)])])
     assert "taken in but 1 that is still being written (`siftd peek`)" in _siftd("search", "zebra", *store)[1]
     listed = _siftd("peek")[1].splitlines()[1]
-    assert "just now" in listed
-    code, _, err = _siftd("show", listed[:12], *store)
-    assert code == 1 and f"`siftd peek {listed[:12]}`" in err
+    assert re.search(r" [45] min ago ", listed), "by its last message, and not by its file, which is written to now"
+    code, shown, _ = _siftd("show", listed[:12], *store)
+    assert code == 0 and shown.startswith(_siftd("peek", listed[:12])[1]) and "There is none." in shown
+    assert "not in the index yet" in shown.splitlines()[-1]
+    for command in ("peek", "show"):
+        assert "There is none." in _siftd(command, listed[:12], "--md", *(store if command == "show" else []))[1]
+    assert _siftd("show", "s_nobody", *store) == (1, "", "error: conversation not found: s_nobody\n")
 
     an_hour_ago = time.time() - 3600
     os.utime(log, (an_hour_ago, an_hour_ago))
@@ -3582,6 +3594,29 @@ def test_tags_are_put_on_by_id_and_name_and_listed(tidepool: tuple[list[str], di
     assert ids["decided"] in _siftd("query", "-t", "decision:queue", *store)[1]
     code, _, err = _siftd("tag", ids["late"], *store)
     assert code == 2 and "siftd tag ID review" in err
+
+
+def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
+    tidepool: tuple[list[str], dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that has just tagged the conversation it is in looks whether that worked. A tag of long ago whose
+    conversation is not there is of one that was erased."""
+    store, _ = tidepool
+    append_annotation(
+        tmp_path / "annotations",
+        "old",
+        target="session:claude_code/gone",
+        tag="barcode",
+        state="present",
+        by="me",
+        at="2026-01-05T10:00:00Z",
+    )
+    assert "tagged" not in _siftd("tag", *store)[1]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "this-one")
+    assert _siftd("tag", "--current", "barcode", *store)[0] == 0
+    for asked in (("tag",), ("query", "-t", "barcode"), ("query", "-t", "bar:"), ("query", "-t", "other")):
+        waits = "1 more tagged conversation is not in the index yet" in _siftd(*asked, *store)[1]
+        assert waits is ("bar:" not in asked and "other" not in asked), asked
 
 
 _ZONES = st.sampled_from(["UTC", "America/Chicago", "Asia/Kolkata", "Pacific/Apia", "America/Sao_Paulo", "Asia/Beirut"])

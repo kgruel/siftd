@@ -9,7 +9,8 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -56,7 +57,7 @@ from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
 from siftd.index.stamp import WholeReason
 from siftd.paths import local_tz
-from siftd.peek import RECENT, find_live_session
+from siftd.peek import LAST_TURNS, RECENT, find_live_session, read_live_session
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -77,6 +78,7 @@ from siftd.surface.when import bound
 
 _SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
 _BEFORE = "Active before this day or time, written as for since"
+_TAKES_IN = "`siftd ingest` takes a session in once it has been quiet for 15 minutes"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -156,6 +158,21 @@ def _not_taken_in(ctx: CallContext) -> dict[str, Any]:
         return {}
     waiting, running = capture_vault.logs_since_capture(ctx.vault_dir, _vault_device(ctx.device), now=time.time())
     return {"not_taken_in": {"logs": waiting, "still_written": running}}
+
+
+def _tags_that_wait(ctx: CallContext, tag: str | None = None) -> tuple[Remainder, ...]:
+    """What a list of tags, or of what has ``tag``, leaves out: a conversation can be tagged before it is indexed."""
+    try:
+        count = idx_tagmut.tagged_and_not_indexed(
+            ctx.index_path, ctx.annotations_dir, ctx.device, tag=tag, since=datetime.now(UTC) - timedelta(days=1)
+        )
+    except UnreadableAccount:  # which `siftd doctor` tells of
+        return ()
+    if not count:
+        return ()
+    more = "1 more tagged conversation is" if count == 1 else f"{count:,} more tagged conversations are"
+    note = f"{more} not in the index yet: {_TAKES_IN}"
+    return (Remainder(kind="not-indexed", note=note, count=count),)
 
 
 def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
@@ -417,6 +434,20 @@ def _turns_alone(turns: str) -> dict[str, Any]:
     return {"anchor": "from_start", "window_start": first, "window_end": last}
 
 
+def _show_running(session_id: str) -> Answer[dict[str, Any]]:
+    """How the log of a session ends that is not in the index, as `siftd peek` reads it."""
+    if (found := find_live_session(session_id, since_seconds=RECENT)) is None:
+        raise NotFound(f"conversation not found: {session_id}")
+    harness, session = found
+    session, turns = read_live_session(harness, session.path, last_n=LAST_TURNS, target_session_id=session.session_id)
+    more = f"`siftd peek {session.session_id[:12]} --exchanges {4 * LAST_TURNS}` prints more"
+    note = f"this is how its log ends now, as it is not in the index yet: {more}, and {_TAKES_IN}"
+    return Answer(
+        data={"session": {**asdict(session), "path": str(session.path)}, "turns": [asdict(turn) for turn in turns]},
+        remainder=(Remainder("not-indexed", note),),
+    )
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
@@ -661,11 +692,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
 
         # A tag filter that one of theirs answers to asks for them.
         if set_aside or (tag and any(t.startswith(tag) if tag.endswith(":") else t == tag for t in ASIDE_TAGS)):
-            return answer(titled())
+            return answer(titled(), *_tags_that_wait(ctx, tag))
         hidden = len(listed(n=0, aside=True, fields=frozenset({"id"}))["conversations"])
         note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
         aside = (Remainder(kind="set-aside", note=note, count=hidden),) if hidden else ()
-        return answer(titled(aside=False), *aside)
+        return answer(titled(aside=False), *aside, *(_tags_that_wait(ctx, tag) if tag else ()))
 
     def show_op(
         session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
@@ -698,12 +729,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             **window,
         )
         if data is None:
-            if (running := find_live_session(session_id, since_seconds=RECENT)) is None:
-                raise NotFound(f"conversation not found: {session_id}")
-            raise NotFound(
-                f"{session_id} is not taken in yet: `siftd peek {running[1].session_id[:12]}` reads it as it is now. "
-                "`siftd ingest` takes it in once it has been quiet for 15 minutes"
-            )
+            return _show_running(session_id)
         if window and not data["conversation"]["turns"]:
             raise BadInput(f"no turns in {turns}: the conversation has 0 to {data['conversation']['turn_count'] - 1}")
         return Answer(data=data)
@@ -715,7 +741,13 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             Arg(help="fts goes by the words alone, the others by meaning too; auto does where siftd is set up for it"),
         ] = "auto",
         view: Annotated[Literal["conversations", "chunks"], Arg(help="Result grouping view")] = "conversations",
-        n: Annotated[int, Arg(short="-n", help="Maximum results to return")] = 10,
+        n: Annotated[
+            int | None,
+            Arg(
+                short="-n",
+                help="Maximum results to return; else 10, and where some have all of the words, only those",
+            ),
+        ] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
@@ -728,7 +760,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Find conversations by what was asked and said in them, and the turn it was said in."""
         if not q.strip():
             raise BadInput("search query cannot be empty")
-        if n < 0:
+        if n is not None and n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
         embedder, note = _search_embedder(ctx.config_path).for_mode(mode)
@@ -739,7 +771,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             vectors_dir=ctx.vectors_dir,
             mode=mode,
             view=view,
-            n=n,
+            n=10 if n is None else n,
             workspace=workspace,
             model=model,
             harness=harness,
@@ -751,7 +783,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             embedder=embedder,
             to_read=True,
         )
-        return Answer(data=found if found["results"] else {**found, **_not_taken_in(ctx)}, remainder=remainders)
+        hits = found["results"]
+        if not hits:
+            return Answer(data={**found, **_not_taken_in(ctx)}, remainder=remainders)
+        whole = [hit for hit in hits if hit.get("all_words", True)]
+        if n is None and len(whole) < len(hits) and any(not hit.get("searched_siftd") for hit in whole):
+            found |= {"results": whole, "result_count": len(whole)}
+            remainders += (Remainder("some-words", "others have only some of the words: -n 20 shows them too"),)
+        return Answer(data=found, remainder=remainders)
 
     def tag_op(
         action: Annotated[
@@ -769,7 +808,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if ctx.run_from is not None:
             return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
         if action == "apply" and not (entity_id or tags):
-            return Answer(data=idx_query.list_tags(ctx.index_path))
+            return Answer(data=idx_query.list_tags(ctx.index_path), remainder=_tags_that_wait(ctx))
         if action in ("apply", "remove") and (not entity_id or not tags):
             raise BadInput("say which conversation, and which tag: `siftd tag ID review`, or `--current` for this one")
         if action == "rename" and (not old_name or not new_name):

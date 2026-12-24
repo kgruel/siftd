@@ -16,6 +16,7 @@ import json
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -27,7 +28,8 @@ from siftd.annotations import (
     effective_tags_by_session,
     format_utc_instant,
 )
-from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row
+from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row, ro_connection
+from siftd.index._rules import to_utc
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
@@ -265,6 +267,30 @@ def _mutate_global_tag(
         logs.append((tagged[sid]["owner"], cref, tag, state) for sid, cref in plan.targets for tag, state in now)
         _reconcile(conn, logs, [tagged[sid] for sid, _ in plan.targets])
     return dict(plan.response)
+
+
+def tagged_and_not_indexed(
+    index_path: Path, annotations_dir: Path, device: str, *, tag: str | None = None, since: datetime
+) -> int:
+    """How many conversations were tagged after ``since``, with ``tag`` if one is given, that the index does not have.
+    ``since`` keeps out those that never come: a tag stays in its log when the conversation is erased."""
+    tagged = effective_tags_by_session(tag_events(None, annotations_dir, (), server=device))
+    waiting = {
+        ref
+        for ref, by_name in tagged.items()
+        if any(
+            to_utc(said.at) >= since and (not tag or (name.startswith(tag) if tag.endswith(":") else name == tag))
+            for name, said in by_name.items()
+        )
+    }
+    if not waiting:
+        return 0
+    with ro_connection(index_path) as conn:
+        there = conn.execute(
+            "SELECT canonical_ref FROM sessions WHERE canonical_ref IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(waiting)),),
+        )
+        return len(waiting - {str(r[0]) for r in there})
 
 
 def apply_tag_mutation(

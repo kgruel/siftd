@@ -21,7 +21,7 @@ import mistune
 from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
-from siftd.index._rules import OPENING_CHARS, cut_line
+from siftd.index._rules import OPENING_CHARS, cut_line, safe_instant, safe_utc_z
 from siftd.paths import local_tz
 from siftd.peek import FollowTurn, LiveSession
 from siftd.surface.when import ago, told
@@ -774,6 +774,29 @@ def _listed(conv: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+def _last_went_on(session: Mapping[str, Any]) -> str:
+    """How long ago the last message of a live session was; where it says no time, when its log was written to."""
+    said = safe_instant(session.get("last_at"))
+    return ago(time.time() - (session["mtime"] if said is None else said.timestamp()))
+
+
+def _md_live_session(payload: Mapping[str, Any]) -> str:
+    """One live session with its last turns, as `siftd peek ID` has it."""
+    lines = [_md_live_sessions([payload["session"]])]
+    for turn in payload["turns"]:
+        tools = ", ".join(f"{name} x{count}" if count > 1 else name for name, count in turn["tool_calls"])
+        lines += [
+            f"### {turn['role']} {told(safe_utc_z(turn['timestamp']), local_tz())}".rstrip(),
+            turn["text"] or "",
+            f"Tools: {tools}" if tools else "",
+        ]
+    return "\n\n".join(filter(None, lines))
+
+
+def _is_live_session(payload: Mapping[str, Any]) -> bool:
+    return "session" in payload and "turns" in payload
+
+
 def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
     rows = [
         (
@@ -782,7 +805,7 @@ def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
             str(s.get("workspace_path") or "-"),
             str(s.get("model") or "-"),
             str(s.get("turns", 0)),
-            ago(time.time() - s["mtime"]),
+            _last_went_on(s),
         )
         for s in sessions
     ]
@@ -810,6 +833,8 @@ def render_markdown(data: Any, *, op_name: str | None = None) -> str:
         body = payload["content"]
     elif isinstance(payload.get("conversation"), Mapping):
         body = _md_conversation(payload["conversation"])
+    elif _is_live_session(payload):
+        body = _md_live_session(payload)
     elif isinstance(payload.get("turns"), list):
         body = _md_conversation(payload)
     elif isinstance(payload.get("conversations"), list):
@@ -844,7 +869,7 @@ def render_follow_turn(turn: FollowTurn, *, width: int | None = None) -> Block:
     """Render a single live :class:`siftd.peek.FollowTurn` as a ``painted.Block``."""
     parts: list[tuple[str, Style]] = [(f"[{turn.role}]", _USER if turn.role == "user" else _ASSISTANT)]
     if turn.timestamp:
-        parts.append((f" {told(turn.timestamp, local_tz())}", _DIM))
+        parts.append((f" {told(safe_utc_z(turn.timestamp), local_tz())}", _DIM))
     if turn.input_tokens or turn.output_tokens:
         parts.append((f" ({turn.input_tokens}in/{turn.output_tokens}out)", _DIM))
     blocks: list[Block] = [_lines_to_block([_line(*parts)])]
@@ -866,7 +891,7 @@ def render_live_sessions_block(sessions: Sequence[LiveSession]) -> Block:
         harness_col = s.harness[:16].ljust(16)
         turns_col = str(s.turns).rjust(5)
         model_col = (s.model or "-")[:20].ljust(20)
-        last_col = ago(time.time() - s.mtime).ljust(12)
+        last_col = _last_went_on(asdict(s)).ljust(12)
         row = f"{harness_col} {turns_col}  {last_col}  {model_col} {s.workspace_path or '-'}"
         lines.append(_line((f"{s.session_id[:12].ljust(12)} ", _LABEL), (row, _PLAIN)))
     return _lines_to_block(lines)
@@ -923,6 +948,10 @@ def render_terminal(data: Any, *, op_name: str | None = None, width: int | None 
         body = _terminal_conversations(payload, width=width)
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _terminal_search(payload)
+    elif _is_live_session(payload):
+        live, turns = payload["session"], payload["turns"]
+        head = render_live_sessions_block([LiveSession(**live)])
+        body = join_vertical(head, *(render_follow_turn(FollowTurn(**turn), width=width) for turn in turns))
     elif _is_doctor(payload):
         body = text_to_block(_doctor_lines(payload))
     else:
