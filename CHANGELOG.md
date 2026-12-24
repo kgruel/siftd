@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.17.1] - 2026-12-23
 
 ### Upgrading
 
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **A web page could change and read a `siftd serve` that has no sign-in.** Any page open in a browser on a machine that reaches the server, also one that listens only on `127.0.0.1`, could tag and pin conversations and push made-up ones into the archive, without seeing the answer. A site that pointed its own name at the server's address could read everything. A server without sign-in now refuses, with 403, a change that comes from a page of another site, and any request under a name that is not its own. Programs that are not browsers, and siftd's own pages, work as before. A server with `[serve.auth]` was not open to this, since a page has no token. See [docs/concepts/serve.md](docs/concepts/serve.md#without-sign-in-which-requests-are-answered).
+- **A web page could change and read a `siftd serve` that has no sign-in.** Any page open in a browser on a machine that reaches the server, also one that listens only on `127.0.0.1`, could tag and pin conversations and push made-up ones into the archive, without seeing the answer. A site that pointed its own name at the server's address could read everything. Browsers that check requests to the local network stop part of this for sites on the internet, but let a plain form through, which is enough to tag and untag; they stop nothing for a page on another port of `localhost` or on the same network. A server without sign-in now refuses, with 403, a change that comes from a page of another site, and any request under a name that is not its own. Programs that are not browsers, and siftd's own pages, work as before. A server with `[serve.auth]` was not open to this, since a page has no token. See [docs/concepts/serve.md](docs/concepts/serve.md#without-sign-in-which-requests-are-answered).
 - `siftd serve` sends `Referrer-Policy: same-origin` instead of `no-referrer`. Other sites still get no referrer; under the old value Firefox does not say, over plain HTTP, that a tag comes from the page of the web UI in `ui/`.
 
 ### Changed
@@ -2476,7 +2476,8 @@ Initial public release.
 
 ---
 
-[Unreleased]: https://github.com/kgruel/siftd/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/kgruel/siftd/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/kgruel/siftd/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/kgruel/siftd/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/kgruel/siftd/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/kgruel/siftd/compare/v0.15.0...v0.15.1
