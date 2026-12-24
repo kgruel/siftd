@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref
+from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref, session_with_agents
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
 
@@ -174,6 +174,24 @@ def encode_source_entry(source: str, fp: str, refs: Sequence[str], *, erased: bo
     return [fp, sorted_refs]
 
 
+def encode_unread_entry(
+    fp: str, again: str, today: str, refs: Sequence[str] = (), *, erased: bool = False
+) -> list[Any]:
+    """Encode a source that could not be read: it says nothing of any conversation, or keeps ``refs`` out as one that
+    is ``erased`` does. Its fingerprint is noted if it is enough to be tried again when that is another; with the day,
+    if it is tried again on another ``today``; and not at all if it is tried at every ingest."""
+    entry: list[Any] = ["" if again == "always" else fp, sorted(set(refs)), int(erased)]
+    return [*entry, today] if again == "daily" else entry
+
+
+def with_retries_due(sources: Mapping[str, Any], today: str) -> dict[str, Any]:
+    """``sources``, where one that was given up on another day than ``today`` is noted as changed."""
+    return {
+        key: ["", *entry[1:3]] if isinstance(entry, list) and len(entry) > 3 and entry[3] != today else entry
+        for key, entry in sources.items()
+    }
+
+
 def decode_source_entry(source: str, entry: Any) -> SourceEntry:
     """Decode one vault source entry from ``inc_state``."""
     if isinstance(entry, str):
@@ -307,7 +325,7 @@ def expand_erasures(
     *,
     newly_erased_sources: AbstractSet[str] = frozenset(),
 ) -> ErasureExpansion:
-    """Decode ``sources`` and propagate whole-source erasures across same-named peer sources on other devices."""
+    """Decode ``sources`` and propagate whole-source erasures to the peers of each (:func:`refs_of_peers`)."""
     decoded: dict[str, SourceEntry] = {}
     erased_sources: set[str] = set()
     erased_refs: set[str] = set()
@@ -318,20 +336,64 @@ def expand_erasures(
         if info.erased and not beside_a_log(src):
             erased_sources.add(src)
             erased_refs.update(info.refs)
-    newly_erased_peer_refs: set[str] = set()
-    if erased_sources:
-        for key, info in decoded.items():
-            _, src = split_source_key(key)
-            if not info.erased and src in erased_sources:
-                erased_refs.update(info.refs)
-                if src in newly_erased_sources:
-                    newly_erased_peer_refs.update(info.refs)
+    newly = erased_sources & newly_erased_sources
     return ErasureExpansion(
         decoded=decoded,
         erased_sources=frozenset(erased_sources),
-        erased_refs=frozenset(erased_refs),
-        newly_erased_peer_refs=frozenset(newly_erased_peer_refs),
+        erased_refs=frozenset(erased_refs | refs_of_peers(decoded, erased_sources, erased_refs)),
+        newly_erased_peer_refs=frozenset(refs_of_peers(decoded, newly, _refs_of_erased(decoded, newly))),
     )
+
+
+def _refs_of_erased(decoded: Mapping[str, SourceEntry], sources: AbstractSet[str]) -> set[str]:
+    return {
+        ref for key, info in decoded.items() if info.erased and split_source_key(key)[1] in sources for ref in info.refs
+    }
+
+
+def refs_of_peers(decoded: Mapping[str, SourceEntry], sources: AbstractSet[str], refs: AbstractSet[str]) -> set[str]:
+    """The conversations that others say something of which are kept out with ``sources``, erased ones that were of
+    ``refs``: those of a source with the same name; and where a log is of a session with its agents, which its name
+    does not tell, all of the session, whatever the other log is called."""
+    if not sources:
+        return set()
+    sessions = {session for ref in refs if (session := session_with_agents(ref)) is not None}
+    return {
+        ref
+        for key, info in decoded.items()
+        if not info.erased
+        and (split_source_key(key)[1] in sources or not sessions.isdisjoint(map(session_with_agents, info.refs)))
+        for ref in info.refs
+    }
+
+
+def old_texts_erased(decoded: Mapping[str, SourceEntry]) -> set[str]:
+    """The conversations that ``siftd.db`` does not stand in for, also once their log is gone: all it had was put beside
+    the log, by whichever machine, and erased since."""
+    more = f"{OLD_MORE}/"
+    erased = (split_source_key(key)[1] for key, info in decoded.items() if info.erased)
+    return {ref for source in erased if source.startswith(more) and (ref := imported_ref(source)) is not None}
+
+
+def old_names_erased(
+    decoded: Mapping[str, SourceEntry], *, device: str, untold: AbstractSet[str], went_on: AbstractSet[str]
+) -> set[str]:
+    """The conversations whose names in ``siftd.db`` stay there: all that ``device`` imported of them was erased since.
+
+    Of the sources in ``untold`` not even their own files say whether they are. Such a one does not speak against it,
+    and it was to be erased with its conversation, so it counts as erased if a log of that did and ``went_on``.
+    """
+    erased, there = set(), set()
+    begun_anew = {ref for key in went_on & decoded.keys() for ref in decoded[key].refs}
+    for key, info in decoded.items():
+        by, source = split_source_key(key)
+        if by != device or (ref := imported_ref(source)) is None:
+            continue
+        if info.erased or (key in untold and ref in begun_anew):
+            erased.add(ref)
+        elif key not in untold:
+            there.add(ref)
+    return erased - there
 
 
 def diff_source_fingerprints(

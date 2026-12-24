@@ -42,6 +42,7 @@ from siftd.surface.ops import CallContext, update_index_of
 
 _NO_FILE_NAME = "an id that is too long for the name of a file"
 _SAYS_MORE = "it says more there than in what was imported before"
+_UNREAD = "what was imported of it before cannot be read any more, and `siftd doctor` says why"
 
 
 class CannotImport(ValueError):
@@ -164,6 +165,8 @@ def _plans(
                     unseen[f"what is kept of {account} cannot be read"] += 1
                 else:
                     left["no folder can have the name of their account"] += 1
+            elif one.ref in plan.share.unread & (plan.share.only_there | plan.share.in_vault):
+                (left if one.ref in plan.share.only_there else unseen)[_UNREAD] += 1
             elif one.ref in plan.share.only_there:
                 plan.rows.setdefault(one.ref, []).append(one.id)
             elif one.ref in plan.share.in_vault:

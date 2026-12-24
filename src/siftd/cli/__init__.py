@@ -291,7 +291,8 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
 
 
 def _index_update(ctx: CallContext) -> list[str]:
-    """The command that updates the index of ``ctx`` from what its stores hold, as another process."""
+    """The command that updates the index of ``ctx`` from what its stores hold, as another process. Told to stop, it
+    clears away what it was making first."""
     paths = {
         "--index": ctx.index_path,
         "--vault": ctx.vault_dir,
@@ -303,8 +304,9 @@ def _index_update(ctx: CallContext) -> list[str]:
         "--device": ctx.device,
     }
     given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
-    run = "import sys; from siftd.cli import main; sys.exit(main())"
-    return [sys.executable, "-c", run, *given, "--quiet", "ingest", "--skip-capture"]
+    stop = "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))"
+    run = f"import signal, sys; {stop}; from siftd.cli import main; sys.exit(main())"
+    return [sys.executable, "-P", "-c", run, *given, "--quiet", "ingest", "--skip-capture"]
 
 
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:

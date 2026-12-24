@@ -15,7 +15,7 @@ from typing import Any, Literal
 from ftsvec import Embedder, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
-from rawcask import Vault
+from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent
 from siftd.capture.journal import journaled
@@ -42,12 +42,14 @@ from siftd.index._query_detail import (
     find_moments,
 )
 from siftd.index._query_stats import (
+    UnreadLog,
     build_ledger,
     build_stats,
     build_stats_economy,
     build_tags_list,
     build_workspace_detail,
     build_workspaces_list,
+    unread_logs,
 )
 from siftd.index._rules import ASIDE_TAGS, parse_date_bound, said_only_in
 from siftd.index.changes import (
@@ -68,6 +70,7 @@ from siftd.index.fingerprints import (
     scan_vault_fingerprints,
 )
 from siftd.index.folds import said_in
+from siftd.index.ledger import UNREAD
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import legacy_tags_to_events
@@ -81,6 +84,7 @@ __all__ = [
     "IndexBusyError",
     "IndexState",
     "IndexUnavailableError",
+    "UnreadLog",
     "get_atlas",
     "get_conversation_detail",
     "get_conversation_files",
@@ -108,29 +112,35 @@ def resolve_session_id(index_path: Path, ref_or_id: str) -> str | None:
 
 def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, Any]:
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
-    size_bytes, conversations, migration_pending = 0, 0, False
+    size_bytes, conversations, unread, migration_pending = 0, 0, 0, False
     if index_path.is_file():
         size_bytes = index_path.stat().st_size
         with ro_connection(index_path, any_version=True) as conn:
             migration_pending = read_schema_version(conn) != INDEX_SCHEMA_VERSION
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             conversations = int(row[0]) if row is not None else 0
+            if not migration_pending:
+                row = conn.execute("SELECT COUNT(*) FROM source_ledger WHERE disposition = ?", (UNREAD,)).fetchone()
+                unread = int(row[0])
     return {
         "service": "siftd",
         "status": "ok",
         "db_id": db_id,
         "migration_pending": migration_pending,
+        **({"logs_left_out": unread} if unread else {}),
         **({"db_size_bytes": size_bytes, "conversations": conversations} if include_counts else {}),
     }
 
 
 @dataclass(frozen=True)
 class IndexState:
-    """Whether this siftd can answer from the index, whose files are in it, and what harnesslog left out of them."""
+    """Whether this siftd can answer from the index, whose files are in it, what harnesslog left out of them, and which
+    of them are left out themselves."""
 
     standing: Literal["current", "missing", "unreadable", "other-siftd", "other-harnesslog"]
     accounts: frozenset[str | None] | None = None  # None where it does not say
     ledger: tuple[dict[str, Any], ...] = ()
+    unread: tuple[UnreadLog, ...] = ()
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
 
 
@@ -149,6 +159,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 "current" if read_alike else "other-harnesslog",
                 frozenset(states) if states is not None else None,
                 tuple(build_ledger(conn)),
+                unread_logs(conn),
                 int(meta["from_legacy"]),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
@@ -942,7 +953,7 @@ class CapturedLog:
     #: from another copy of the log: that one may have been written in another folder. What was imported from siftd.db
     #: is of the project its conversation is, whichever copy that goes by.
     projects: tuple[str | None, ...]
-    current: bool  # whether that is what the vault holds of the log now
+    current: bool  # whether that is what the vault holds of the log now, all of it: not of one that cannot be read
 
 
 @dataclass(frozen=True)
@@ -966,23 +977,26 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
             "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, w.name, w.path, w.git_remote "
             "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
         ).fetchall()
+        unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
     placed = {str(row["ref"]): Placed(row["name"], row["path"], row["git_remote"]) for row in rows}
     read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): row["name"] for row in rows}
     if (state := parse_inc_state(str(record[0]) if record else None)) is None:
         raise IndexUnavailableError(_UNNOTED)
     logs = []
-    for key, now in scan_vault_fingerprints(vault_dir)[2].items():
+    for key, now in scan_vault_fingerprints(vault_dir).fingerprints.items():
         at, source = split_source_key(key)
         if at != device:
             continue
         entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
-        if entry is None or not entry.erased:
-            refs = [ref for ref in entry.refs if ref not in state["unsaid"]] if entry is not None else []
+        if entry is None or not entry.erased or (at, source) in unread:
+            said = entry.refs if entry is not None and not entry.erased else ()
+            refs = [ref for ref in said if ref not in state["unsaid"]]
             if imported_ref(source) is not None:
                 projects = tuple(placed[ref].project for ref in refs if ref in placed)
             else:
                 projects = tuple(read_from.get((device, source, ref)) for ref in refs)
-            logs.append(CapturedLog(source, projects, current=entry is not None and entry.fingerprint == now))
+            current = entry is not None and entry.fingerprint == now and (at, source) not in unread
+            logs.append(CapturedLog(source, projects, current))
     return logs, placed
 
 
@@ -995,6 +1009,7 @@ class OldShare:
     erased: frozenset[str]  # something was erased from a source that is about them, or all of it
     empty: frozenset[str]  # nobody said anything in them or tagged them, so they are not in the index
     imported: frozenset[str]  # the vault sources that this machine imported, also those erased since
+    unread: frozenset[str]  # what it imported of them cannot be read
     tags: tuple[AnnotationEvent, ...]  # what it says of the tags of all but the last
 
 
@@ -1022,18 +1037,21 @@ def shares_of_old_database(
         return None
     shares = {}
     for account, state in states.items():
+        vault = vault_dir
         if account is None or over is None:
-            vault, _, now = scan_vault_fingerprints(vault_dir)
+            now = scan_vault_fingerprints(vault).fingerprints
         else:
             try:
-                dirs = account_dirs(over, account)
+                vault, tags = account_dirs(over, account)
             except ValueError:
                 continue  # Only siftd.db names it, and no folder can be called that.
             try:
-                vault, _, now = scan_account(account, *dirs)
+                now = scan_account(account, vault, tags).fingerprints
             except UnreadableAccount:
                 return None  # It could be read then.
         noted = source_fingerprints_from_state(state["sources"])
+        # Of a log whose files are damaged none is noted, for every ingest is to try it: nothing in it was taken for so.
+        now = {key: "" if noted.get(key) == "" else fingerprint for key, fingerprint in now.items()}
         at = {key: split_source_key(key) for key in now}
         imported = {key: source for key, (by, source) in at.items() if by == device and imported_ref(source)}
         if any(key in noted or key not in imported for key, _ in now.items() ^ noted.items()):
@@ -1044,17 +1062,22 @@ def shares_of_old_database(
         shares[account] = OldShare(
             only_there=frozenset(there),
             in_vault=frozenset(in_vault - there),
-            erased=frozenset(_with_something_erased(vault, entries)) if vault is not None else frozenset(),
+            erased=frozenset(_with_something_erased(vault, entries)),
             empty=frozenset(ref for ref, (_why, _old, kept) in state["unsaid"].items() if not kept) - in_vault,
             imported=frozenset(imported.values()),
+            unread=frozenset(
+                ref
+                for (by, source), entry in entries.items()
+                if by == device and (ref := imported_ref(source)) and not entry.erased and not entry.refs
+            ),
             tags=tuple(e for e in legacy_tags_to_events(state["legacy_tags"]) if e.target in there | in_vault),
         )
     return shares
 
 
-def _with_something_erased(vault: Vault, entries: Mapping[tuple[str, str], SourceEntry]) -> Iterator[str]:
+def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], SourceEntry]) -> Iterator[str]:
     """The conversations that a source says something of, by ``entries``, from which something was erased."""
-    for at in erased_from(vault):
+    for at in erased_from(Reader(vault_dir)) if (vault_dir / "vault.json").is_file() else ():
         yield from entries[at].refs if at in entries else ()
         if (ref := imported_ref(at[1])) is not None:
             yield ref

@@ -34,20 +34,30 @@ from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCa
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
-from rawcask import Address, Reader, Vault
+from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
-from verify.helpers import DAMAGES, RoamSession, damage_account
+from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_account, damage_store
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
 from siftd.capture.vault import spread_erasures
-from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, session_id, session_ref
+from siftd.ids import (
+    OLD_ROWS,
+    canonical_sid,
+    imported_ref,
+    imported_source,
+    session_id,
+    session_ref,
+    session_with_agents,
+)
 from siftd.index import StoresGoneError
+from siftd.index.changes import erased_refs_for
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
     get_conversation_files,
+    get_index_state,
     get_related,
     get_stats,
     get_stats_economy,
@@ -102,6 +112,16 @@ OPENS = (
 )
 # Types no release of harnesslog knows. The last is not formed as a name is, and might be something somebody said.
 ODD = ("odd-state", "odd-turn", "an odd thing to say")
+# The ways a log is one that nobody can read which bring a log of their own, and what that is captured as.
+NEW_LOG_DAMAGES = {
+    "log": "claude_code/half",
+    "no time": "claude_code/timeless",
+    "chunk": "claude_code/chunk",
+    "altered chunk": "claude_code/chunk",
+    "wrong shape": "claude_code/blob",
+    "strange harness": "harness-of-tomorrow/log",
+    "old rows": imported_source("session:claude_code/half"),
+}
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (
@@ -221,15 +241,16 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
 
 
 def _all_that_is_kept(vault_dir: Path) -> bytes:
-    """What every source of a vault holds now, one after the other, and nothing of what was erased."""
+    """What every source of a vault holds now that can be read, one after the other, and nothing of what was erased."""
     if not (vault_dir / "vault.json").is_file():
         return b""
     kept, vault = [], Reader(vault_dir)
     for at in vault.sources():
-        if vault.generation(at).shape != "blob":
-            kept += [line.data or b"" for line in vault.lines(at)]
-        elif not vault.generation(at).erased:
-            kept.append(vault.read(at))
+        with contextlib.suppress(VaultError):
+            if vault.generation(at).shape != "blob":
+                kept += [line.data or b"" for line in vault.lines(at)]
+            elif not vault.generation(at).erased:
+                kept.append(vault.read(at))
     return b"".join(kept)
 
 
@@ -341,6 +362,7 @@ def _claude_log_bytes(
     branch: str | None = None,
     opens: str | None = None,
     odd: tuple[str, ...] = (),
+    unreadable: bool = False,
 ) -> bytes:
     who: dict[str, str] = (
         {"sessionId": content_sid or parent_sid, "agentId": agent_id}
@@ -413,6 +435,9 @@ def _claude_log_bytes(
             }
         )
     records.extend({"type": kind, **who} for kind in odd)
+    if unreadable:  # Half of a surrogate pair is JSON, and nothing that a table can hold.
+        said = {"message": {"role": "user", "content": "half \ud800"}, "uuid": f"{sid}-half"}
+        records.append({"type": "user", **who, "cwd": workspace, "timestamp": "2026-04-30T00:00:00Z", **said})
     return _jsonl(records)
 
 
@@ -525,6 +550,7 @@ class _VaultSession:
     content_sid: str | None = None
     opens: str | None = None
     odd: tuple[str, ...] = ()  # the types of records at its end that harnesslog does not know
+    unreadable: bool = False  # whether its last record is one that nobody can read
     copies: dict[tuple[str, str], _VaultCopy] = field(default_factory=dict)
 
     @property
@@ -579,6 +605,9 @@ class _Store:
     aider_copies: list[_AiderCopy] = field(default_factory=list)
     shared_aider_by_dev: dict[str, _AiderCopy] = field(default_factory=dict)
     v_parent_added: bool = False
+    #: One more log each that nobody can read, by what ails it: the device that has it, and what takes it away.
+    damaged: dict[str, tuple[str, Callable[[], None]]] = field(default_factory=dict)
+    damaged_and_erased: set[str] = field(default_factory=set)
 
 
 def in_a_store(**strategies: Any) -> Callable[[Callable[..., None]], Any]:
@@ -801,6 +830,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 branch=branch,
                 opens=sess.opens,
                 odd=sess.odd,
+                unreadable=sess.unreadable,
             )
             harness_obj = claude_code.HARNESS
         path.write_bytes(raw)
@@ -943,7 +973,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @precondition(lambda self: len(self.stores) > 1)
-    @rule(pick=st.integers(0, 30), how=st.sampled_from(DAMAGES), sync_now=st.sampled_from([True, True, False]))
+    @rule(pick=st.integers(0, 30), how=st.sampled_from(STORE_DAMAGES), sync_now=st.sampled_from([True, True, False]))
     def account_breaks(self, pick: int, how: str, sync_now: bool) -> None:
         """Its rows leave the index that stands, and nobody else's are read again."""
         name = [name for name in self.stores if name is not None][pick % (len(self.stores) - 1)]
@@ -1521,16 +1551,18 @@ class NukeIndexMachine(RuleBasedStateMachine):
     @in_a_store(
         pick=st.integers(0, 30),
         odd=st.lists(st.sampled_from(ODD), max_size=4),
+        unreadable=st.sampled_from([False, False, True]),
         sync_now=st.sampled_from([True, True, False]),
     )
-    def harness_changes_its_format(self, pick: int, odd: list[str], sync_now: bool) -> None:
-        """A copy is captured again with records of types nobody has heard of at its end, others than before or none."""
+    def harness_changes_its_format(self, pick: int, odd: list[str], unreadable: bool, sync_now: bool) -> None:
+        """A copy is captured again with records of types nobody has heard of at its end, others than before or none; or
+        with one that leaves nobody able to read the log, though the index has had it."""
         live = [(s, c) for s in self.here.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
         live = [(s, c) for s, c in live if s.harness == "claude_code" and not s.sid.startswith("v_quiet")]
         if not live:
             return
         sess, copy = live[pick % len(live)]
-        sess.odd = tuple(odd)
+        sess.odd, sess.unreadable = tuple(odd), unreadable
         self._write_and_capture_copy(
             sess,
             device=copy.device,
@@ -1542,6 +1574,120 @@ class NukeIndexMachine(RuleBasedStateMachine):
             turn0_end_sec=copy.turn0_end_sec,
         )
         self._finish_durable_change(sync_now)
+
+    @in_a_store(how=st.sampled_from([*NEW_LOG_DAMAGES]), sync_now=st.sampled_from([True, True, False]))
+    def log_that_nobody_can_read_comes_in(self, how: str, sync_now: bool) -> None:
+        """Nobody else's log is read again for it, and nothing is made anew."""
+        if NEW_LOG_DAMAGES[how] not in {
+            NEW_LOG_DAMAGES[had] for had in {*self.here.damaged, *self.here.damaged_and_erased}
+        }:
+            device = min(self.here.vault_dir.glob("devices/*")).name
+            self.here.damaged[how] = device, damage_store(self.here.vault_dir, self.here.ann_dir, how)
+            self._finish_durable_change(sync_now, only_new=True)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        what=st.sampled_from(["goes", "is erased by its address"]),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def log_that_nobody_can_read_is_done_with(self, pick: int, what: str, sync_now: bool) -> None:
+        if not self.here.damaged:
+            return
+        how = list(self.here.damaged)[pick % len(self.here.damaged)]
+        device, mend = self.here.damaged.pop(how)
+        if what == "goes":
+            mend()
+        else:
+            at = Address(device, NEW_LOG_DAMAGES[how])
+            erase_source(Vault(self.here.vault_dir, "homelab"), at, reason="oracle: nobody can read it", gc=True)
+            self.here.damaged_and_erased.add(how)
+        self._finish_durable_change(sync_now)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        what=st.sampled_from(["text", "note"]),
+        of=st.sampled_from(["all", "what was imported", "what was erased from"]),
+    )
+    def log_cannot_be_read_for_a_while(self, pick: int, what: str, of: str) -> None:
+        """The text of one is missing for a while, or the vault's note of it is damaged. Meanwhile nothing is shown of a
+        conversation that something was erased from there: siftd.db, or what was imported of it, may still say that. An
+        import goes on, and does not say that siftd.db is not needed for what it cannot see. After that all is as it
+        was."""
+        vault, erased_from = Reader(self.here.vault_dir), set()
+        for log in self.here.vault_dir.glob("devices/*/erasures.jsonl"):
+            records = [json.loads(line) for line in log.read_text().splitlines()]
+            erased_from |= {Address.parse(record["erase"]) for record in records if "erase" in record}
+        cut = {(at.device, "/".join(at.source.split("/")[:2])) for at in erased_from if "facts.json" not in at.source}
+        there = [
+            at for at in vault.sources() if at.source.count("/") == 1 and at.source not in NEW_LOG_DAMAGES.values()
+        ]
+        there = [
+            at for at in there if sum(n for _, n in vault.generation(at).erased) < vault.generation(at).through_byte
+        ]
+        if of == "what was imported":
+            there = [at for at in there if imported_ref(at.source)]
+        elif of == "what was erased from":
+            there = [at for at in there if (at.device, at.source) in cut]
+        if not there:
+            return
+        for store in self.stores.values():
+            if (store.vault_dir / "vault.json").is_file():
+                spread_erasures(Vault(store.vault_dir, SERVER))
+        self._ingest()
+        said = said_of_everything(self.index_path)
+        at = there[pick % len(there)]
+        if what == "text" or (at.device, at.source) in cut:
+            texts = self._texts_of(vault, at)
+        else:
+            texts = [self.here.vault_dir / "devices" / at.device / "sources" / f"{disk_name(at.source)}.jsonl"]
+        aside = [path.rename(path.with_name(f"{path.name}.aside")) for path in texts]
+        if texts[0].suffix == ".jsonl":
+            texts[0].write_bytes(b"no record\n")
+
+        def as_made_anew() -> None:
+            self._ingest()
+            self._rebuild_into(self.oracle_path)
+            assert_indexes_equal(self.index_path, self.oracle_path)
+            self.oracle_path.unlink()
+
+        if texts[0].suffix != ".jsonl":  # Nobody hears of that who has read the log before.
+            self._rebuild_into(self.index_path)
+        as_made_anew()
+        stood = self.index_path.stat().st_ino
+        as_made_anew()
+        assert self.index_path.stat().st_ino == stood, "made anew at each ingest for as long as a log cannot be read"
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            listed = {
+                ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions WHERE owner IS ?", (self.here.name,))
+            }
+        if (at.device, at.source) in cut:
+            gone = erased_refs_for(at.source.partition("/")[0], at.source)
+            assert not {ref for ref in listed if ref in gone or session_with_agents(ref) in gone}
+        if self.legacy_db is not None:
+            meanwhile = said_of_everything(self.index_path)
+            done = self._import()
+            assert_still_says(self.index_path, meanwhile)
+            if at.device == SERVER and imported_ref(at.source) in self._in_the_old_database(self.here.name):
+                assert done.left
+            as_made_anew()
+        for path, whole in zip(texts, aside, strict=True):
+            whole.replace(path)
+        as_made_anew()
+        assert_still_says(self.index_path, said)
+        self.synced, self._inc_state_dropped, self._oracle_checked = True, False, False
+
+    def _texts_of(self, vault: Reader, at: Address) -> list[Path]:
+        """The files of the chunks that ``at`` is read from, or of those that stand in for them."""
+        gen = vault.generation(at)
+        named = {chunk.sha256 for chunk in gen.chunks}
+        for log in self.here.vault_dir.glob("devices/*/erasures.jsonl"):
+            for record in map(json.loads, log.read_text().splitlines()):
+                if record.get("replace", "").startswith(f"{gen.address}:"):
+                    named.add(record["replacement"])
+        if sum(size for _, size in gen.erased) >= gen.through_byte:
+            return []
+        files = [self.here.vault_dir / "chunks" / sha[:2] / f"{sha}.zst" for sha in sorted(named)]
+        return [path for path in files if path.is_file()]
 
     @in_a_store(
         target_kind=st.sampled_from(["session", "shared_aider"]),
@@ -1741,10 +1887,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
         how=st.sampled_from(["ask", "answer", "change", "send an agent"]),
         pick=st.integers(0, 9),
         device=st.sampled_from(DEVICES),
+        moved=st.booleans(),
         sync_now=st.sampled_from([True, True, False]),
     )
-    def roam_goes_on(self, how: str, pick: int, device: str, sync_now: bool) -> None:
-        """Pi Roam's one file of many conversations is captured on a device as it is by now; other devices lag."""
+    def roam_goes_on(self, how: str, pick: int, device: str, moved: bool, sync_now: bool) -> None:
+        """Pi Roam's one file of many conversations is captured on a device as it is by now; other devices lag. A copy
+        of it that lies in another place is captured under another name where the first one was before."""
         agent, text = self.roam_agents[pick % len(self.roam_agents)], f"roam sqlite {self._bump_seq()}"
         if how == "send an agent":
             self.roam_agents.append(agent := self.roam.send_agent(agent))
@@ -1754,7 +1902,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
             row = self.roam.ask(agent, text)
             if how == "change":
                 self.roam.ask(agent, f"{text} said better", int(row.partition("/")[2]))
-        capture_source(Vault(self.here.vault_dir, device), pi_roam.HARNESS, self.roam.path, force=True)
+        path = self.roam.path
+        if moved:
+            path = self.root / "pis" / "other" / "workers" / "roam" / path.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.roam.path, path)
+        capture_source(Vault(self.here.vault_dir, device), pi_roam.HARNESS, path, force=True)
         self.known_refs = list(dict.fromkeys([*self.known_refs, *map(self._roam_ref, self.roam_agents)]))
         self._finish_durable_change(sync_now)
 
@@ -1769,8 +1922,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
     def erase_from_roam(self, pick: int | None, device: str, sync_now: bool) -> None:
         """One conversation of it, or all of them."""
         vault = Vault(self.here.vault_dir, device)
-        if (at := Address(device, "pi_roam/roam")) not in vault.sources():
+        there = [at for at in vault.sources(device=device, prefix="pi_roam/") if at.source.count("/") == 1]
+        if not there:
             return
+        at = there[len(self.roam_agents) % len(there)]
         if pick is None:
             erase_source(vault, at, reason="oracle: erase roam")
         else:
@@ -2033,6 +2188,16 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if owner not in self.broken and json.loads(content)["text"].encode() not in kept[owner]
         }
 
+    def _in_the_old_database(self, owner: str | None) -> set[str]:
+        """The conversations that are ``owner``'s by siftd.db; without accounts all are this machine's own."""
+        with contextlib.closing(sqlite3.connect(self.legacy_db or "")) as conn:
+            rows = conn.execute(
+                "SELECT o.user_id, h.name, c.external_id FROM conversations c JOIN harnesses h ON h.id = c.harness_id "
+                "LEFT JOIN conversation_owners o ON o.conversation_id = c.id"
+            ).fetchall()
+        mine = [row for row in rows if row[0] == owner or not self.accounts_dir.is_dir()]
+        return {session_ref(harness, canonical_sid(harness, external_id)) for _, harness, external_id in mine}
+
     def _vault_of(self, owner: str | None) -> Path:
         if owner is None or not self.accounts_dir.is_dir():
             return self.stores[None].vault_dir
@@ -2066,6 +2231,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._ingest()
         said = said_of_everything(self.index_path)
         alone_before = self._only_in_the_old_database()
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            taken = conn.execute("SELECT owner, canonical_ref FROM sessions WHERE source_kind = 'legacy'").fetchall()
+        shown = {(owner, ref.partition("/")[2]) for owner, ref in taken}  # as nothing the vault has stands for it
         if cut_after is not None:
             with _cut_off(cut_after):
                 self._import()
@@ -2088,7 +2256,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if not done.left:
             alone = self._only_in_the_old_database()
             assert len(alone) <= done.erased
-            assert alone == {one for one in alone_before if self._was_erased_from(*one)}
+            assert alone == {one for one in alone_before - shown if self._was_erased_from(*one)}
         self._oracle_checked = False
         if put_away and not done.left:
             self.legacy_db.unlink()
@@ -2099,8 +2267,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
     def _imported(self) -> list[tuple[str, str]]:
         """The device and the source of all that was imported into the store at hand and is still there."""
         vault = Reader(self.here.vault_dir)
-        found = [at for at in vault.sources() if imported_ref(at.source) and not vault.generation(at).erased]
-        return [(at.device, at.source) for at in found]
+        found = [at for at in vault.sources() if imported_ref(at.source) and at.source not in NEW_LOG_DAMAGES.values()]
+        return [(at.device, at.source) for at in found if not vault.generation(at).erased]
 
     @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
     def erase_what_was_imported(self, pick: int, sync_now: bool) -> None:
@@ -2278,6 +2446,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
             for at in vault.sources(prefix="claude_code/"):
                 if at.source.count("/") > 1 or vault.generation(at).shape != "lines":
                     continue
+                if at.source in NEW_LOG_DAMAGES.values() or self._cannot_be_read(vault, at):
+                    continue
                 lines = list(vault.lines(at))
                 kinds = {n: json.loads(line.data)["type"] for n, line in enumerate(lines, 1) if line.data is not None}
                 if len(kinds) < len(lines) and not {"user", "assistant"} & set(kinds.values()):
@@ -2287,6 +2457,34 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     name = UNNAMED if " " in odd else f"type:{odd}"
                     there.add((store.name, at.device, at.source, name, len(here), here[0]))
         return there
+
+    def _cannot_be_read(self, vault: Reader, at: Address) -> bool:
+        return any(b"half \\ud800" in line.data for line in vault.lines(at) if line.data is not None)
+
+    def _unread_in_the_vaults(self) -> set[tuple[str | None, str, str, str]]:
+        """Which logs nobody can read, as they stand, and what is to be called of it."""
+        there = set()
+        for store in self.stores.values():
+            vault = Reader(store.vault_dir)
+            there |= {
+                (store.name, device, NEW_LOG_DAMAGES[how], LOG_DAMAGES[how])
+                for how, (device, _mend) in store.damaged.items()
+            }
+            for at in vault.sources(prefix="claude_code/"):
+                if at.source.count("/") > 1 or at.source in NEW_LOG_DAMAGES.values():
+                    continue
+                if self._cannot_be_read(vault, at):
+                    there.add((store.name, at.device, at.source, "UnicodeEncodeError"))
+        return there
+
+    def _unread_in_the_index(self) -> set[tuple[Any, ...]]:
+        unread = get_index_state(self.index_path).unread
+        told = [(log.owner, log.at.device, log.at.source, log.kind) for log in unread]
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            given = conn.execute("SELECT owner, source_device, source_ref FROM sessions").fetchall()
+            assert not {(owner, device, source) for owner, device, source, _ in told} & {tuple(row) for row in given}
+        assert len(told) == len(set(told))
+        return set(told)
 
     def _odd_in_the_index(self) -> set[tuple[Any, ...]]:
         conn = open_index_ro(self.index_path)
@@ -2325,6 +2523,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._rebuild_into(self.oracle_path)
             assert_indexes_equal(self.index_path, self.oracle_path, ignore_inc_state=self._inc_state_dropped)
             assert self._odd_in_the_index() == self._odd_in_the_vaults()
+            assert self._unread_in_the_index() == self._unread_in_the_vaults()
             self._oracle_checked = True
 
 

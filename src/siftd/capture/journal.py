@@ -31,12 +31,8 @@ def journaled(source: str) -> Harness | None:
     return _JOURNALED.get(source.partition("/")[0])
 
 
-def read_lines(vault: Reader, at: Address) -> list[Line]:
-    """The sealed lines of a generation, as harnesslog takes them."""
-    return list(_lines(vault, at))
-
-
-def _lines(vault: Reader, at: Address) -> Iterator[Line]:
+def read_lines(vault: Reader, at: Address) -> Iterator[Line]:
+    """The sealed lines of a generation, as harnesslog takes them, each as it is asked for."""
     return (Line(line.address.line or 0, line.offset, line.data) for line in vault.lines(at))
 
 
@@ -55,7 +51,7 @@ def capture_journal(
 
     def so_far() -> Iterator[Line]:
         nonlocal last
-        for line in _lines(vault, at) if at.generation else ():
+        for line in read_lines(vault, at) if at.generation else ():
             last = line
             yield line
 

@@ -119,6 +119,13 @@ def parse_session_ref(ref: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
+def session_with_agents(canonical_ref: str) -> str | None:
+    """The session whose log holds this conversation, where a harness keeps a session and its agents in one, as Pi Roam
+    does: ``session:pi_roam/<session>``, also for ``session:pi_roam/<session>.<agent>``. None for any other harness."""
+    harness, sid = parse_session_ref(canonical_ref)
+    return session_ref(harness, re.sub(r"\.[0-9]+\Z", "", sid)) if harness == "pi_roam" else None
+
+
 def imported_source(canonical_ref: str, kind: str = OLD_ROWS) -> str:
     """The vault source for what ``siftd.db`` had of a conversation: ``siftd.db/<harness>%2F<sid>``.
 

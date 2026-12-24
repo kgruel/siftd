@@ -5,20 +5,34 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import gc
+import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
+import tracemalloc
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 import rawcask._zstd as rawcask_zstd
-from harnesslog import Bundle, Line, NotCacheable, SideCache, assemble, cache_key, open_file, records
+from harnesslog import (
+    AdapterParseError,
+    Bundle,
+    Harness,
+    Line,
+    NotCacheable,
+    SideCache,
+    assemble,
+    cache_key,
+    open_file,
+    records,
+)
 from harnesslog.decoders import (
     HARNESSES,
     aider,
@@ -43,7 +57,6 @@ from siftd.capture import (
     encode_segment,
     erase_source,
     erase_sources,
-    list_primary_sources,
     primary_source_name,
     reconstruct_bundle,
     scan_vault_sources,
@@ -62,10 +75,14 @@ from siftd.capture.exchange import (
     Parcel,
     Store,
     Tail,
+    TooLarge,
+    Unexplained,
     pull,
     push,
 )
+from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
 from siftd.ids import OLD_KINDS, imported_source
+from siftd.index.fingerprints import scan_vault_fingerprints
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -412,7 +429,7 @@ def test_all_nine_harnesses_headless_decode_parity_after_deleting_origin(tmp_pat
     vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_root)
 
     for harness in HARNESSES:
-        primaries = list_primary_sources(vault_b, harness)
+        primaries = [found.address for found in scan_vault_sources(vault_b, harnesses=(harness,))]
         assert primaries == [Address("laptop", captured_addrs[harness.name].source)]
         env = reconstruct_bundle(vault_b, harness, captured_addrs[harness.name])
         _assert_exact_parity(direct_snaps[harness.name], env.bundle)
@@ -798,7 +815,9 @@ def test_whole_source_erase_sweeps_envelope_children_and_blobs(tmp_path: Path) -
     assert exc_info.value.code == "erased"
 
 
-def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(tmp_path: Path) -> None:
+def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ag_root = tmp_path / "ag_root"
     cid = "bbbbbbbb-1111-2222-3333-444444444444"
     logs_dir = ag_root / "brain" / cid / ".system_generated" / "logs"
@@ -834,6 +853,12 @@ def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
     with pytest.raises(VaultError) as exc_info:
         reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, erased_policy="error")
     assert exc_info.value.code == "erased"
+
+    # The index has seen what stands beside each log, and does not go through the whole vault for each again
+    (log,) = scan_vault_fingerprints(vault.root).logs.values()
+    monkeypatch.setattr(Reader, "sources", lambda *_, **__: pytest.fail("the whole vault for one log"))
+    env_known = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, beside=log.beside)
+    assert env_known.bundle.side == env_fallback.bundle.side
 
 
 # ---------------------------------------------------------------------------
@@ -927,12 +952,12 @@ def test_capture_all_discovers_all_nine_harnesses_and_respects_empty_roots(tmp_p
     empty_res = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": []}, force=True)
     assert empty_res == []
 
-    # Verify facts.json envelope version and list_primary_sources device filter
+    # Verify facts.json envelope version and scan_vault_sources device filter
     for res in results:
         doc = json.loads(vault.read(Address("laptop", f"{res.source}/facts.json")).decode("utf-8"))
         assert doc["v"] == ENVELOPE_VERSION
-    assert list_primary_sources(vault, claude_code.HARNESS, device="other-box") == []
-    assert len(list_primary_sources(vault, claude_code.HARNESS, device="laptop")) == 1
+    assert not [*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="other-box")]
+    assert len([*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="laptop")]) == 1
 
 
 def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> None:
@@ -1060,7 +1085,8 @@ def test_cross_device_erasure_sync_and_shape_mismatches(tmp_path: Path) -> None:
 
 def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -> None:
     """A union vault that receives an erasure and another device's copy erases the copy too, whichever is longer;
-    a log that only shares the session id is left alone; and once every copy agrees nothing is written."""
+    a log that only shares the session id is left alone; and once every copy agrees nothing is written. Damage to what
+    the vault has noted of another log keeps the text on the disk, as nobody can tell who needs it, and not in sight."""
 
     def turn(n: int, text: str, sid: str) -> dict:
         at = f"2026-12-08T13:00:{n:02d}Z"
@@ -1090,9 +1116,24 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
         return [line.address.line for line in homelab.lines(at) if line.data is None]
 
     assert erased_lines("bench", "s-copy") == []
-    spread_erasures(homelab)
+    damaged = union / "devices" / "bench" / "sources" / "claude_code" / "damaged.jsonl"
+    damaged.write_text("not a record\n")
+    assert spread_erasures(homelab) == Erased((), (Address("bench", "claude_code/s-copy", 1),))
     assert erased_lines("bench", "s-copy") == erased_lines("laptop", "s-copy") == [2]
     assert (erased_lines("laptop", "s-other"), erased_lines("bench", "s-other")) == ([2], [])
+    homelab.put("claude_code/alone", b"TOP_SECRET_TOO")
+    alone = Address("homelab", "claude_code/alone", 1)
+    assert erase_source(homelab, alone) == Erased((), (alone,))
+    no_line = Address("bench", "claude_code/s-copy", 1, 99)
+    for ails, asked in (
+        ("format-unknown", {"address": Address("bench", "claude_code/damaged")}),
+        ("format-unknown", {"address": alone, "gc": True}),
+        ("line-unknown", {"address": no_line}),
+    ):
+        with pytest.raises(VaultError, match=ails):
+            erase_source(homelab, **asked)
+    damaged.unlink()
+    assert len(erase_source(homelab, alone).removed) == 2  # and the text that was left behind before
     for zst in (union / "chunks").glob("*/*.zst"):
         assert b"TOP_SECRET" not in rawcask_zstd.decompress(zst.read_bytes())
 
@@ -1158,6 +1199,49 @@ def test_sources_of_every_kind_are_erased_at_once_and_a_journal_by_conversation(
     erase_sources(vault, whole, refs={ref})
     assert secrets() == [b"main"]
     assert spread_erasures(vault).removed == ()
+
+
+@pytest.mark.parametrize("ails", ["a chunk is gone", "it is too large"])
+def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ails: str
+) -> None:
+    """The one that can be read loses the conversation, and the other is named. Of a journal that itself cannot be read
+    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and nothing is added to it again."""
+    roam = RoamSession(tmp_path / "workers", "roam")
+    agent = roam.send_agent(1)
+    roam.ask(agent, "TOP_SECRET")
+    laptop, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    here = capture_source(laptop, pi_roam.HARNESS, roam.path, force=True).address
+    roam.ask(1, "more")
+    there = capture_source(bench, pi_roam.HARNESS, roam.path, force=True).address
+    if ails == "it is too large":
+        monkeypatch.setattr("siftd.capture.vault.MAX_LINES", laptop.generation(here).through_line)
+    else:
+        [chunk] = bench.generation(there).chunks
+        (tmp_path / "vault" / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst").unlink()
+    refs = {f"session:pi_roam/roam.{agent}"}
+
+    assert there in erase_sources(laptop, [here], refs=refs).held_by
+    assert not any(b"TOP_SECRET" in (line.data or b"") for line in laptop.lines(here))
+    records = [tmp_path / "vault" / "devices" / device / "erasures.jsonl" for device in ("laptop", "bench")]
+    before = records[0].read_bytes()
+    with pytest.raises((VaultError, LogTooLarge)):
+        erase_sources(bench, [there], refs=refs)
+    assert records[0].read_bytes() == before and not records[1].exists()
+
+    erase_source(bench, Address("bench", there.source), reason="nobody can read it")
+    gen = bench.generation(there)
+    assert sum(size for _, size in gen.erased) == gen.through_byte
+    with pytest.raises(AdapterParseError, match="the last line of its journal is erased"):
+        capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
+    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
+    held = {at: bench.generation(at).through_byte for at in bench.sources(device="bench")}
+    failed: list[NotCaptured] = []
+    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
+    assert not capture_all(bench, harnesses=[pi_roam.HARNESS], force=True, failed=failed)
+    assert {each.path for each in failed} == {roam.path, copy}
+    assert {at: bench.generation(at).through_byte for at in bench.sources(device="bench")} == held
+    assert here in spread_erasures(laptop).held_by  # what bench's named, nobody knows
 
 
 def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:
@@ -1378,10 +1462,81 @@ def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) 
     kept = lost.read_bytes()
     lost.unlink()
     for _ in range(2):
-        assert push(laptop, hub).left_out == (("laptop", "sources/claude_code/t.jsonl"),)
+        (left,) = push(laptop, hub).left_out
+        assert left[:2] == ("laptop", "sources/claude_code/t.jsonl") and isinstance(left.why, Unexplained)
         assert list(hub.held("laptop")) == ["sources/claude_code/s.jsonl"]
     lost.write_bytes(kept)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
+
+
+def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> None:
+    """A chunk of 32 MB that packs to 1 kB, named once by each of three logs: each may be read, and is read a piece at
+    a time. Together they say too much for one parcel, so the sender hands them over one by one. A log that names the
+    chunk over and over is left out, by a server and by a machine that pulls alike, and what else there is goes over."""
+    text = bytes(32 << 20)
+    sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
+    evil, laptop = _exchange_store(tmp_path, "evil", b"one\n"), _exchange_store(tmp_path, "laptop", b"two\n")
+    (evil.vault / "chunks" / sha[:2]).mkdir(parents=True, exist_ok=True)
+    (evil.vault / "chunks" / sha[:2] / f"{sha}.zst").write_bytes(packed)
+
+    def say(name: str, times: int) -> None:
+        chunks = [{"sha256": sha, "first_byte": n * len(text), "bytes": len(text)} for n in range(times)]
+        record = {"v": 1, "generation": 1, "shape": "blob", "chunks": chunks, "through_byte": times * len(text)}
+        log = evil.vault / "devices" / "evil" / "sources" / "opencode" / f"{name}.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        log.write_text(json.dumps(record) + "\n")
+
+    for name in ("a", "b", "c"):
+        say(name, 3)
+    say("bomb", 1000)
+    (first, *_), hub = evil.parcels("evil", {}), _exchange_store(tmp_path, "hub")
+    Vault(hub.vault, "hub")
+    hub.stage(evil.chunks(first.chunks))
+    with pytest.raises(TooLarge, match="over and over"):
+        hub.receive("evil", replace(first, tails=tuple(t for t in first.tails if "bomb" not in t.log)))
+    tracemalloc.start()
+    try:
+        moved = push(evil, hub), pull(laptop, evil)
+        most = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert most < len(text) / 4
+    for store, by in zip((hub, laptop), moved, strict=True):
+        (left,) = by.left_out
+        assert left[:2] == ("evil", "sources/opencode/bomb.jsonl") and isinstance(left.why, TooLarge)
+        assert "31.2 GB" in str(left.why)
+        assert set(evil.held("evil")) - set(store.held("evil")) == {left.log}
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_no_more_is_laid_out_or_held_of_a_log_than_siftd_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: int
+) -> None:
+    """Also of one that came in before there was a bound, or that this machine captured itself: what it is read from
+    is counted as it is read. Just as much as the bound is read."""
+    agent = tmp_path / "projects" / "-r" / "s" / "subagents" / "agent-a1.jsonl"
+    agent.parent.mkdir(parents=True)
+    agent.write_bytes(b'{"type":"user"}\n' * 3)
+    agent.with_suffix(".meta.json").write_bytes(b"{%s}" % (b" " * 98))
+    chat = tmp_path / "ws" / "chatSessions" / "c.json"
+    chat.parent.mkdir(parents=True)
+    chat.write_bytes(b"{%s}" % (b" " * 498))
+    vault = Vault(tmp_path / "vault", device="laptop")
+    lines, blob = (
+        capture_source(vault, harness, path, force=True).address
+        for harness, path in ((claude_code.HARNESS, agent), (vscode.HARNESS, chat))
+    )
+    for harness, at, bound, size in (
+        (claude_code.HARNESS, lines, "MAX_LINES", 3),
+        (claude_code.HARNESS, lines, "MAX_LOG", 48),
+        (claude_code.HARNESS, lines, "MAX_BESIDE", 100),
+        (vscode.HARNESS, blob, "MAX_LOG", 500),
+        (vscode.HARNESS, blob, "MAX_FACTS", len(vault.read(Address("laptop", f"{blob.source}/facts.json")))),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(f"siftd.capture.vault.{bound}", size - over)
+            with pytest.raises(LogTooLarge, match=at.source) if over else contextlib.nullcontext():
+                reconstruct_bundle(vault, harness, at)
 
 
 def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> None:
@@ -1730,7 +1885,7 @@ def test_capture_all_disambiguates_colliding_live_paths_and_stays_idempotent(tmp
     pass3 = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": [claude_root]}, force=True)
     assert len(pass3) == 2
     assert all(r.primary.reason == "unchanged" for r in pass3)
-    assert len(list_primary_sources(vault, claude_code.HARNESS)) == 4
+    assert len([*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,))]) == 4
 
     # Direct capture_source on the remaining journal also resolves to its existing hashed source
     direct_res = capture_source(vault, claude_code.HARNESS, wf_paths[2], force=True)
@@ -1804,9 +1959,53 @@ def test_capture_source_disambiguates_sequential_and_blob_path_collisions(tmp_pa
     assert workspaces == {"/proj/one", "/proj/two"}
 
 
-def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path: Path) -> None:
-    """``scan_vault_sources`` agrees field-for-field with ``list_primary_sources`` + ``vault.generation`` across
-    lines, blobs, side sources, missing facts, shape mismatches, erasures, and multiple devices."""
+@pytest.mark.parametrize("ails", ["manifest", *(["locked"] if os.geteuid() else [])])
+def test_a_log_that_cannot_be_captured_keeps_no_other_from_it(tmp_path: Path, ails: str) -> None:
+    """What the vault has noted of it is damaged, or nobody may open its file. Where the vault itself cannot be written
+    in, no log can be captured, and that is no log's fault."""
+    roots = {"claude_code": [tmp_path / "projects"]}
+    logs = [tmp_path / "projects" / "-w" / f"{name}.jsonl" for name in ("a", "b", "c")]
+    logs[0].parent.mkdir(parents=True)
+
+    def say(what: str) -> None:
+        for log in logs:
+            log.write_bytes(_jsonl_bytes([{"type": "user", "uuid": what, "timestamp": "2026-12-09T12:00:00Z"}]))
+
+    def capture(failed: list[NotCaptured] | None) -> list[str]:
+        done = capture_all(vault, harnesses=[claude_code.HARNESS], roots=roots, force=True, failed=failed)
+        return [result.source for result in done]
+
+    vault = Vault(tmp_path / "vault", "laptop")
+    say("one")
+    assert len(capture(None)) == 3
+    say("two")
+    if ails == "manifest":
+        with (tmp_path / "vault/devices/laptop/sources/claude_code/b.jsonl").open("ab") as manifest:
+            manifest.write(b"no record\n")
+    else:
+        logs[1].chmod(0)
+    failed: list[NotCaptured] = []
+    assert capture(failed) == ["claude_code/a", "claude_code/c"]
+    assert failed == [NotCaptured("claude_code", logs[1], "format-unknown" if ails == "manifest" else "EACCES")]
+    with pytest.raises((VaultError, OSError)):
+        capture(None)
+
+    if os.geteuid():
+        logs[1].chmod(0o600)
+        say("three")
+        chunks = tmp_path / "vault" / "chunks"
+        for folder in (*chunks.iterdir(), chunks):
+            folder.chmod(0o500)
+        with pytest.raises(PermissionError):
+            capture([])
+        for folder in (chunks, *chunks.iterdir()):
+            folder.chmod(0o700)
+
+
+def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> None:
+    """``scan_vault_sources`` agrees field-for-field with ``vault.sources`` + ``vault.generation`` across lines, blobs,
+    side sources, missing facts, erasures, and multiple devices. What it cannot tell how to read, a source of the wrong
+    shape or of a harness nobody here knows, comes with that said."""
     src_root = tmp_path / "origins"
     corpus = _build_all_9_harness_corpus(src_root)
     vault_laptop = Vault(tmp_path / "vault", device="laptop")
@@ -1846,15 +2045,12 @@ def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path
 
     analyzer = Vault(tmp_path / "vault", device="analyzer")
 
-    # Build reference expectation from list_primary_sources + vault.generation.
+    # Build reference expectation from vault.sources + vault.generation.
     def _expected(dev: str | None) -> list[ScannedSource]:
         all_sources = list(analyzer.sources(device=dev))
         expected: list[ScannedSource] = []
         for harness in HARNESSES:
-            primaries = sorted(
-                list_primary_sources(analyzer, harness, device=dev),
-                key=lambda a: (a.device, a.source, a.generation or 0),
-            )
+            primaries = [at for at in all_sources if re.fullmatch(rf"{harness.name}/[^/]+", at.source)]
             for at in primaries:
                 gen = analyzer.generation(at)
                 facts_src = f"{at.source}/facts.json"
@@ -1871,23 +2067,30 @@ def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path
                         key=lambda s: s.source[len(side_prefix) :],
                     )
                 )
-                expected.append(ScannedSource(harness, at, gen, facts_gen, side_gens))
+                cut = any(there.erased for there in (gen, *(side for _, side in side_gens)))  # and not for its facts
+                expected.append(ScannedSource(harness, at, gen, facts_gen, side_gens, cut=cut))
         return expected
 
     for dev in (None, "laptop", "bench", "missing-dev"):
-        got = scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)
-        assert got == _expected(dev)
+        got = [*scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)]
+        assert [replace(s, damage=None) for s in got] == _expected(dev)
 
-    # Verify missing facts.json yields facts_generation=None and wrong-shape/unknown harnesses were excluded.
-    all_got = scan_vault_sources(analyzer)
+    # Verify missing facts.json yields facts_generation=None, and what is said of the wrong shape and unknown harness.
+    all_got = [*scan_vault_sources(analyzer)]
     no_facts_item = next(s for s in all_got if s.address.source == "claude_code/no-facts")
     assert no_facts_item.facts_generation is None
-    assert not any(s.address.source in ("claude_code/wrong-shape", "unrecognized_harness/ignored") for s in all_got)
+    (wrong,) = [s for s in all_got if s.damage is not None]
+    assert (wrong.address.source, getattr(wrong.damage, "code", None)) == ("claude_code/wrong-shape", "shape-mismatch")
+    *known, unknown = scan_vault_sources(analyzer, also_unknown=True)
+    assert [s.address for s in known] == [s.address for s in all_got]
+    assert unknown.address.source == "unrecognized_harness/ignored"
+    assert unknown.harness == UnknownFormat("unrecognized_harness")
 
     # Verify reconstruct_bundle(..., generation=item.generation) matches default reconstruct_bundle bit-for-bit.
     for item in all_got:
-        if item.address.source == captured["antigravity_cli"].source:
+        if item.address.source in (captured["antigravity_cli"].source, wrong.address.source):
             continue
+        assert isinstance(item.harness, Harness)
         env_default = reconstruct_bundle(analyzer, item.harness, item.address)
         env_reused = reconstruct_bundle(analyzer, item.harness, item.address, generation=item.generation)
         assert env_reused.generation == env_default.generation

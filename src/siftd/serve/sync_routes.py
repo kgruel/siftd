@@ -5,17 +5,36 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, BinaryIO
 
 from litestar import Request, get, post, put
-from litestar.response import Response
+from litestar.response import Response, Stream
 
 from siftd.serve.auth import Access, owner_filter, require_write
-from siftd.surface.sync_desk import PROTOCOL, ExchangeError, SyncDesk, refusal_to_json
+from siftd.surface.sync_desk import (
+    MAX_PACKED,
+    MAX_PARCEL,
+    MAX_QUESTION,
+    PROTOCOL,
+    ExchangeError,
+    SyncDesk,
+    refusal_to_json,
+)
 
-#: One line of a session's log is never split, and it may hold a picture.
-_MAX_BODY = 1 << 29
+_SENT_WITHIN = 300.0  # seconds
+
+
+class Turns:
+    """Who may take a step of an exchange now. A step may unpack 256 MB, or read JSON that takes twenty times its size
+    in memory, and holds a thread meanwhile. So each account takes two at a time, however many it asks for, and nobody
+    waits for another account's."""
+
+    def __init__(self) -> None:
+        self._of: dict[str | None, asyncio.Semaphore] = {}
+
+    def of(self, account: str | None) -> asyncio.Semaphore:
+        return self._of.setdefault(account, asyncio.Semaphore(2))
 
 
 def refused(_request: Any, exc: Any) -> Response:
@@ -25,9 +44,15 @@ def refused(_request: Any, exc: Any) -> Response:
 
 
 async def _json(request: Request) -> Any:
-    """The body, read on another thread: a parcel is megabytes, and everybody else would wait."""
+    """The body, read on another thread: a parcel is megabytes, and everybody else would wait. A machine that falls
+    asleep while it sends one keeps its turn no longer than it would wait itself."""
     try:
-        return await asyncio.to_thread(json.loads, await request.body())
+        async with asyncio.timeout(_SENT_WITHIN):
+            body = await request.body()
+    except TimeoutError as exc:
+        raise ExchangeError(f"the request did not arrive in {_SENT_WITHIN:.0f} s") from exc
+    try:
+        return await asyncio.to_thread(json.loads, body)
     except (ValueError, RecursionError) as exc:
         raise ExchangeError("the request is not JSON") from exc
 
@@ -39,28 +64,34 @@ def sync_status_route() -> dict[str, Any]:
 
 
 @get("/api/v1/sync/devices")
-async def sync_devices_route(request: Request, sync_desk: SyncDesk) -> dict[str, Any]:
-    return await asyncio.to_thread(sync_desk.devices, owner_filter(request, Access.SYNC))
+async def sync_devices_route(request: Request, sync_desk: SyncDesk, turns: Turns) -> dict[str, Any]:
+    account = owner_filter(request, Access.SYNC)
+    async with turns.of(account):
+        return await asyncio.to_thread(sync_desk.devices, account)
 
 
 @get("/api/v1/sync/devices/{name:str}")
-async def sync_held_route(request: Request, sync_desk: SyncDesk, name: str) -> dict[str, Any]:
-    return await asyncio.to_thread(sync_desk.held, owner_filter(request, Access.SYNC), name)
-
-
-@post("/api/v1/sync/devices/{name:str}/lacking", status_code=200, request_max_body_size=_MAX_BODY)
-async def sync_lacking_route(request: Request, sync_desk: SyncDesk, name: str) -> dict[str, Any]:
+async def sync_held_route(request: Request, sync_desk: SyncDesk, turns: Turns, name: str) -> dict[str, Any]:
     account = owner_filter(request, Access.SYNC)
-    return await asyncio.to_thread(sync_desk.lacking, account, name, await _json(request))
+    async with turns.of(account):
+        return await asyncio.to_thread(sync_desk.held, account, name)
 
 
-@post("/api/v1/sync/devices/{name:str}", status_code=200, request_max_body_size=_MAX_BODY)
+@post("/api/v1/sync/devices/{name:str}/lacking", status_code=200, request_max_body_size=MAX_QUESTION)
+async def sync_lacking_route(request: Request, sync_desk: SyncDesk, turns: Turns, name: str) -> dict[str, Any]:
+    account = owner_filter(request, Access.SYNC)
+    async with turns.of(account):
+        return await asyncio.to_thread(sync_desk.lacking, account, name, await _json(request))
+
+
+@post("/api/v1/sync/devices/{name:str}", status_code=200, request_max_body_size=MAX_PARCEL)
 async def sync_receive_route(
-    request: Request, sync_desk: SyncDesk, name: str, pushed: Callable[[], None]
+    request: Request, sync_desk: SyncDesk, turns: Turns, name: str, pushed: Callable[[], None]
 ) -> dict[str, Any]:
     account = owner_filter(request, Access.SYNC)
     require_write(request)
-    answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
+    async with turns.of(account):
+        answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
     if came_in:
         pushed()
     return answer
@@ -68,16 +99,29 @@ async def sync_receive_route(
 
 @get("/api/v1/sync/chunks/{sha256:str}")
 async def sync_chunk_route(request: Request, sync_desk: SyncDesk, sha256: str) -> Response:
-    packed = await asyncio.to_thread(sync_desk.chunk, owner_filter(request, Access.SYNC), sha256)
+    packed = await asyncio.to_thread(sync_desk.open_chunk, owner_filter(request, Access.SYNC), sha256)
     # It is packed already: said here, so that nothing packs it once more on the way out.
-    return Response(content=packed, media_type="application/zstd", headers={"Content-Encoding": "identity"})
+    return Stream(_pieces(packed), media_type="application/zstd", headers={"Content-Encoding": "identity"})
 
 
-@put("/api/v1/sync/chunks/{sha256:str}", status_code=204, request_max_body_size=_MAX_BODY)
-async def sync_stage_route(request: Request, sync_desk: SyncDesk, sha256: str) -> None:
+def _pieces(file: BinaryIO) -> Iterator[bytes]:
+    with file:
+        while piece := file.read(1 << 20):
+            yield piece
+
+
+@put("/api/v1/sync/chunks/{sha256:str}", status_code=204, request_max_body_size=MAX_PACKED)
+async def sync_stage_route(request: Request, sync_desk: SyncDesk, turns: Turns, sha256: str) -> None:
     account = owner_filter(request, Access.SYNC)
     require_write(request)
-    await asyncio.to_thread(sync_desk.stage, account, sha256, await request.body())
+    arriving = await asyncio.to_thread(sync_desk.arriving, account, sha256)
+    try:
+        async for piece in request.stream():
+            await asyncio.to_thread(arriving.write, piece)
+        async with turns.of(account):
+            await asyncio.to_thread(arriving.keep)
+    finally:
+        arriving.discard()
 
 
 SYNC_ROUTES = (

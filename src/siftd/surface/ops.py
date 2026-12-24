@@ -6,7 +6,7 @@ import errno
 import json
 import re
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -27,7 +27,7 @@ from faceplate import (
     query,
 )
 from ftsvec import Embedder, EmbedderUnavailable
-from harnesslog import Harness
+from harnesslog import AdapterParseError, Harness
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Vault, VaultError
 
@@ -48,9 +48,11 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.index.reading import LogReader
+from siftd.index.schema import run_folder
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
-from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unsure_copy
+from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unread, unsure_copy
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -164,24 +166,19 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     return {
         "vault_dir": str(vault.root),
         "device": vault.device,
-        "captured": sum(not r.unread for r in results),
+        "captured": len(results),
         "results": [
             {
                 "source": r.source,
                 "address": str(r.address),
-                "reason": "unread" if r.unread else r.primary.reason,
+                "reason": r.primary.reason,
                 "lines": r.primary.lines,
                 "bytes": r.primary.bytes,
                 "held": r.primary.held,
-                **({"unread": r.unread} if r.unread else {}),
             }
             for r in results
         ],
     }
-
-
-def _unread(results: Iterable[capture_vault.CaptureResult]) -> tuple[Remainder, ...]:
-    return tuple(not_captured(r.source, r.unread) for r in results if r.unread)
 
 
 def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[Remainder]:
@@ -193,18 +190,26 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     if ctx.accounts_dir is not None:
         accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
         vaults |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
-    for account, vault_dir in vaults.items():
-        if not (vault_dir / "vault.json").is_file():
-            continue
-        device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
-        try:
-            with reading(account, vault_dir):
-                unsure = capture_vault.spread_erasures(Vault(vault_dir, device)).held_by
-        except UnreadableAccount as exc:
-            unreadable[exc.account] = exc.why
-            continue
-        for at in unsure:
-            yield unsure_copy(account, at)
+    erased_from = {
+        account: vault_dir
+        for account, vault_dir in vaults.items()
+        if (vault_dir / "vault.json").is_file() and capture_vault.has_erasures(vault_dir)
+    }
+    if erased_from:
+        with run_folder(ctx.index_path) as folder, LogReader(folder) as reader:
+            for account, vault_dir in erased_from.items():
+                device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
+                try:
+                    with reading(account, vault_dir):
+                        found = reader.erased_copies(vault_dir)
+                        unsure = capture_vault.erase_copies(Vault(vault_dir, device), *found).held_by
+                except UnreadableAccount as exc:
+                    unreadable[exc.account] = exc.why
+                except TimeoutError as exc:
+                    yield Remainder(kind="erasure-unsure", note=f"{exc.filename}: {exc.strerror}")
+                else:
+                    for at in unsure:
+                        yield unsure_copy(account, at)
     yield from map(no_account, unknown)
 
 
@@ -249,6 +254,8 @@ def _run_rebuild(
             build_atlas=atlas,
         )
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
+    if res.unread:
+        remainders += (unread(res.unread),)
     if res.old_vectors_note is not None:
         remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
     return (
@@ -261,6 +268,7 @@ def _run_rebuild(
             "not_indexed": sum(res.not_indexed.values()),
             **{f"not_indexed_{why}": count for why, count in res.not_indexed.items()},
             "not_recognized": res.not_recognized,  # records in the logs, of kinds harnesslog does not know
+            "logs_left_out": len(res.unread),  # as they could not be read
             "annotations_applied": res.annotations_applied,
             "chunks_with_vectors": res.chunks_with_vectors,
             "vectors_taken_over": res.vectors_taken_over,
@@ -269,6 +277,10 @@ def _run_rebuild(
         },
         remainders,
     )
+
+
+def _with_not_captured(failed: Sequence[capture_vault.NotCaptured]) -> tuple[Remainder, ...]:
+    return (not_captured(failed),) if failed else ()
 
 
 def _with_not_recognized(index: dict[str, Any], remainders: tuple[Remainder, ...]) -> tuple[Remainder, ...]:
@@ -324,9 +336,11 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(str(exc))
     if isinstance(exc, OSError) and exc.filename and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
         return Unavailable(f"siftd may not open {exc.filename} ({exc.strerror}); a sandbox has to allow it that folder")
+    if isinstance(exc, OSError) and exc.errno in capture_vault.RAN_OUT:
+        return Unavailable(": ".join(str(said) for said in (exc.strerror, exc.filename) if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
-    if isinstance(exc, ValueError):
+    if isinstance(exc, (ValueError, AdapterParseError)):
         return BadInput(str(exc))
     return None
 
@@ -364,16 +378,22 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         idx_update.require_stores(ctx.index_path, vault_dir=ctx.vault_dir, same_place=True)
         vault = _vault_to_capture_into(ctx)
+        failed: list[capture_vault.NotCaptured] = []
         if path is not None:
             target = Path(path).expanduser()
             res = capture_vault.capture_source(
                 vault, _select_harness_for_path(target, harness), target, idle_after=idle_after, force=force
             )
-            return Answer(data=_cap_summary(vault, [res]), remainder=_unread([res]))
-        results = capture_vault.capture_all(
-            vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force
+            return Answer(data=_cap_summary(vault, [res]))
+        return Answer(
+            data=_cap_summary(
+                vault,
+                capture_vault.capture_all(
+                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force, failed=failed
+                ),
+            ),
+            remainder=_with_not_captured(failed),
         )
-        return Answer(data=_cap_summary(vault, results), remainder=_unread(results))
 
     def erase_op(
         address: Annotated[
@@ -451,16 +471,19 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
-        ctx, cap_summary, unread = _ctx(caller), None, ()
+        ctx, cap_summary = _ctx(caller), None
+        failed: list[capture_vault.NotCaptured] = []
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
-            results = capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
-            cap_summary, unread = _cap_summary(vault, results), _unread(results)
+            harnesses = _resolve_harnesses(harness)
+            cap_summary = _cap_summary(
+                vault, capture_vault.capture_all(vault, harnesses=harnesses, force=force, failed=failed)
+            )
         index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
         return Answer(
             data={"capture": cap_summary, "index": index_data},
-            remainder=(*unread, *_with_not_recognized(index_data, remainders)),
+            remainder=(*_with_not_captured(failed), *_with_not_recognized(index_data, remainders)),
         )
 
     def doctor_op(caller: Caller = Caller("python")) -> Answer[dict[str, Any]]:

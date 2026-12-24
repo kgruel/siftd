@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from litestar.config.compression import CompressionConfig
 from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
-from litestar.exceptions import PermissionDeniedException
+from litestar.exceptions import HTTPException, PermissionDeniedException
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
@@ -51,12 +52,15 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
-from siftd.serve.sync_routes import SYNC_ROUTES, refused
+from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers
 from siftd.surface.live import LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
 log = logging.getLogger("siftd.serve")
+
+_MAX_BODY = 1 << 16  # of a request that says a tag or an erasure; those of push and pull say how much they need
+_NEEDS_NO_ESCAPE = re.compile(rb"%(?:2F|2D|2E|3[0-9]|4[1-9A-F]|5[0-9A]|5F|6[1-9A-F]|7[0-9A])", re.IGNORECASE)
 
 _ROUTES = (
     auth_config_route,
@@ -140,6 +144,20 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
         await next_app(scope, receive, send_with_headers)
 
 
+class _OnePathOnly(ASGIMiddleware):
+    """In front of every route: each is reached by one spelling of its path. The router drops empty parts and undoes
+    every escape, so that ``//api/v1/tag`` and ``/api/v1/%74ag`` would be ``/api/v1/tag`` here, and something else to a
+    proxy that lets people through by the path."""
+
+    scopes = (ScopeType.HTTP,)
+
+    async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+        path = scope["raw_path"].partition(b"?")[0]
+        if b"//" in path or _NEEDS_NO_ESCAPE.search(path):
+            raise HTTPException("no address of siftd is spelled like this", status_code=404)
+        await next_app(scope, receive, send)
+
+
 class _OwnPagesOnly(ASGIMiddleware):
     """In front of every route of a server without sign-in (:mod:`siftd.serve.origin`)."""
 
@@ -208,6 +226,7 @@ def create_app(
 
     middleware: list[Any] = [
         _SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None)),
+        _OnePathOnly(),
         DefineMiddleware(_CompressOnce, config=CompressionConfig(backend="gzip", gzip_compress_level=1)),
     ]
     if auth_config:
@@ -266,9 +285,11 @@ def create_app(
                     )
                 )
             ),
+            "turns": Provide(_const(Turns())),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
             "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),
         },
         middleware=middleware,
+        request_max_body_size=_MAX_BODY,
     )

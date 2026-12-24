@@ -266,9 +266,11 @@ class HttpSide:
         return held_from_json(_json_of(self._ask("GET", f"devices/{quote(device, safe='')}")))
 
     def parcels(self, device: str, theirs: Mapping[str, Held]) -> Iterator[Parcel]:
-        """What the server has of ``device`` and a store that holds ``theirs`` has not."""
+        """What the server has of ``device`` and a store that holds ``theirs`` has not. Of a log longer than a parcel it
+        sends the beginning, and is asked on from there for as long as ``theirs`` has grown by it."""
         nothing = Held.of(b"")
-        ask = [(log, theirs.get(log, nothing)) for log, there in self.held(device).items() if theirs.get(log) != there]
+        here = self.held(device)
+        ask = [(log, held) for log, there in here.items() if (held := theirs.get(log, nothing)) != there]
         path = f"devices/{quote(device, safe='')}/lacking"
         while ask:
             batch = ask[:ASKED_AT_ONCE]
@@ -278,7 +280,9 @@ class HttpSide:
             # It answers in the order asked: of a log before the last one it answered with, it has nothing to send.
             answered = {tail.log for tail in parcel.tails}
             last = max((i for i, (log, _) in enumerate(batch) if log in answered), default=len(batch) - 1)
-            ask = ask[last + 1 :]
+            log, asked = batch[last]
+            now = theirs.get(log, nothing) if log in answered else asked
+            ask = [*([(log, now)] if asked.size < now.size < here[log].size else []), *ask[last + 1 :]]
 
     def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
         wanted = list(sha256s)

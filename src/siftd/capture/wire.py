@@ -10,16 +10,33 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from siftd.capture.exchange import Diverged, ExchangeError, Held, Parcel, Tail, Unexplained
+from siftd.capture.exchange import (
+    MAX_CHUNK,
+    PARCEL_LOG_BYTES,
+    Diverged,
+    ExchangeError,
+    Held,
+    Parcel,
+    Tail,
+    TooLarge,
+    Unexplained,
+)
 
 #: What a server and a client must have in common. Up to siftd 0.17 it was 1, and that client goes no further when it
 #: is told a higher number: it says to upgrade.
 PROTOCOL = 2
 
+#: The most bytes that a machine sends in one request, and a server reads. In a parcel each byte of a log takes two at
+#: most, since no line of JSON has a control character in it, and the chunks that it names are named once more beside
+#: it. A question names :data:`siftd.surface.remote.ASKED_AT_ONCE` logs, whose paths are 4096 characters at most. And
+#: what does not pack grows by a 256th.
+MAX_PARCEL, MAX_QUESTION, MAX_PACKED = 4 * PARCEL_LOG_BYTES, 1 << 21, MAX_CHUNK + (MAX_CHUNK >> 7)
+
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _REFUSALS: dict[str, type[ExchangeError]] = {
     "diverged": Diverged,
     "unexplained": Unexplained,
+    "too-large": TooLarge,
     "exchange": ExchangeError,
 }
 
