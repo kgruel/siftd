@@ -23,7 +23,8 @@ from siftd.pricing import PriceEntry
 # 9: and the logs that could not be read, which are left out.
 # 10: what a conversation says after it was erased together with what was imported of it.
 # 11: no cost, and not $0, for what states no token counts.
-FOLD_VERSION = 11
+# 12: the files that a patch names, and those that OpenCode and Antigravity name their own way.
+FOLD_VERSION = 12
 
 
 def canonical_json(obj: Any) -> str:
