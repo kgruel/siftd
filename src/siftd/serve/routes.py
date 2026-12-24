@@ -82,9 +82,12 @@ def health_route(
 ) -> dict[str, Any]:
     """Health probe (no auth; omits archive counts when auth is enabled). ``update_failed`` is there, and true, while
     the index could not be brought up to date: it still answers, from what it had. Why is in the server's own log.
-    ``logs_left_out`` is there while it lacks logs that could not be read: `siftd doctor` on the server names them."""
+    ``logs_left_out`` is there while it lacks logs that could not be read: `siftd doctor` on the server names them.
+    ``restart`` is there, and says so, while the index is one that a newer siftd made."""
     include_counts = not bool(auth_config)
     body = dict(idx_query.get_health(index_path, include_counts=include_counts))
+    if body.pop("made_with", None):
+        body["restart"] = "restart siftd serve: a newer siftd made the index"
     if update_failed():
         body["update_failed"] = True
     if not include_counts:

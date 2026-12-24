@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
@@ -39,7 +40,7 @@ from verify.helpers import DeterministicHashEmbedder, HeldBuild, build_rich_v16_
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index import reading
+from siftd.index import FOLD_VERSION, NewerIndexError, reading
 from siftd.index import schema as idx_schema
 from siftd.index.query import (
     IndexBusyError,
@@ -464,6 +465,49 @@ def test_an_update_that_another_run_was_faster_than_begins_anew(tmp_path: Path, 
     assert_indexes_equal(idx, oracle)
 
 
+@pytest.mark.parametrize("newer", ["fold", "prices", "logs"])
+@pytest.mark.parametrize("make", [update_index, rebuild_index])
+def test_an_index_that_a_newer_siftd_puts_there_meanwhile_is_not_replaced(
+    tmp_path: Path, make: Callable[..., Any], newer: str
+) -> None:
+    """Whether an update finds it when it is to write, or a rebuild after minutes. One with the same tables is read as
+    before; only one that has other things in them is not tagged."""
+    idx, vault, tags = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop"), tmp_path / "tags"
+    where: dict[str, Any] = {"index_path": idx, "vault_dir": vault.root, "annotations_dir": tags, "build_atlas": False}
+    log = _write_cc_session(tmp_path / "one.jsonl", "one", "Hold the lease", "2026-04-02T10:00:00Z")
+    capture_source(vault, claude_code.HARNESS, log, force=True)
+    rebuild_index(**where)
+    with contextlib.closing(open_index_ro(idx)) as conn:
+        stamp = json.loads(conn.execute("SELECT value FROM index_meta WHERE key = 'build_stamp'").fetchone()[0])
+    meta: dict[str, Any] = {"made_by": json.dumps({"siftd": "99.1", "harnesslog": "99.1"})}
+    if newer == "fold":
+        meta["fold_version"] = FOLD_VERSION + 1
+    else:
+        stamp |= {"pricing_digest": "others"} if newer == "prices" else {"harness_versions": {"ir": 99}}
+        meta["build_stamp"] = json.dumps(stamp)
+    log.write_bytes(log.read_bytes() + log.read_bytes().splitlines(keepends=True)[-1])
+    capture_source(vault, claude_code.HARNESS, log, force=True)
+    goes_on = idx_schema.index_write_lock
+
+    def meanwhile(path: Path) -> Any:
+        if path == idx:
+            _made_by_another(idx, **meta)
+        return goes_on(path)
+
+    with patch("siftd.index.schema.index_write_lock", side_effect=meanwhile):
+        with pytest.raises(NewerIndexError, match="newer harnesslog" if newer == "logs" else "newer siftd"):
+            make(**where)
+    for again in (update_index, rebuild_index):
+        with pytest.raises(NewerIndexError, match=r"99\.1, and this is"):
+            again(**where)
+    (row,) = list_conversations(idx)["conversations"]
+    tag: dict[str, Any] = {"index_path": idx, "annotations_dir": tags, "device": "d", "actor": "a", "tags": ["t"]}
+    with pytest.raises(NewerIndexError) if newer == "fold" else contextlib.nullcontext():
+        apply_tag_mutation(**tag, action="apply", entity_id=row["id"])
+    rebuild_index(**where, over_newer=True)
+    update_index(**where)
+
+
 @_MAKERS
 def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
     tmp_path: Path, make: Callable[..., Any], seam: str
@@ -669,22 +713,30 @@ def test_what_a_killed_run_leaves_is_cleared_away_and_what_a_live_one_has_is_not
     assert not list(tmp_path.iterdir())
 
 
+def _made_by_another(idx: Path, **meta: Any) -> None:
+    """Have the index say that another siftd made it."""
+    with contextlib.closing(open_index_rw(idx, ensure_schema=False)) as conn, conn:
+        conn.executemany("UPDATE index_meta SET value = ? WHERE key = ?", [(str(v), k) for k, v in meta.items()])
+
+
 @pytest.mark.parametrize("remake", [update_index, rebuild_index])
-@pytest.mark.parametrize("version", [1, INDEX_SCHEMA_VERSION + 1])
+@pytest.mark.parametrize("version", [1, INDEX_SCHEMA_VERSION + 1], ids=["older", "newer"])
 def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     tmp_path: Path, version: int, remake: Callable[..., Any]
 ) -> None:
-    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says it waits. A
-    tag by reference needs no index: it is kept, and stands in the one made anew."""
+    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says which it is. A
+    tag by reference needs no index: it is kept, and stands in the one made anew. An update makes an older one anew,
+    and only a rebuild that is told to a newer one."""
     vault_dir, ann_dir, _logs, idx, _sources = _seed_kill_corpus(tmp_path, count=3)
     sid = session_id(session_ref("claude_code", "kill-seed-00"))
     conn = open_index_rw(idx, ensure_schema=False)
     try:
         conn.execute("ALTER TABLE sessions DROP COLUMN title")
-        conn.execute("UPDATE index_meta SET value = ? WHERE key = 'schema_version'", (str(version),))
         conn.commit()
     finally:
         conn.close()
+    newer = version > INDEX_SCHEMA_VERSION
+    _made_by_another(idx, schema_version=version, made_by='{"siftd": "99.1"}')
 
     def tag() -> dict[str, object]:
         return apply_tag_mutation(
@@ -703,8 +755,10 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
         lambda: list_workspaces(idx),
     ]
     for ask in (*readers, tag):
-        with pytest.raises(IndexUnavailableError, match="another version of siftd; run 'siftd ingest'"):
+        with pytest.raises(NewerIndexError if newer else IndexUnavailableError) as refused:
             ask()
+        assert ("newer siftd (99.1, and this is" in str(refused.value)) is newer
+        assert ("run 'siftd ingest'" in str(refused.value)) is not newer
     assert not read_annotations(ann_dir)
     ref = session_ref("claude_code", "kill-seed-00")
     kept = apply_tag_mutation(
@@ -712,9 +766,16 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     )
     assert kept["indexed"] is False
     health = get_health(idx)
-    assert (health["migration_pending"], health["conversations"]) == (True, 3)
+    assert (health["migration_pending"], "made_with" in health, health["conversations"]) == (not newer, newer, 3)
 
-    remake(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    where: dict[str, Any] = {"index_path": idx, "vault_dir": vault_dir, "annotations_dir": ann_dir}
+    if newer:
+        stood = idx.read_bytes()
+        with pytest.raises(NewerIndexError):
+            remake(**where, build_atlas=False)
+        assert idx.read_bytes() == stood
+        remake = functools.partial(rebuild_index, over_newer=True)
+    remake(**where, build_atlas=False)
     for ask in (*readers, tag):
         ask()
     assert {"kept", "t"} <= {t["name"] for t in list_tags(idx)["tags"]}

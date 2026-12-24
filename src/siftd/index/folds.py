@@ -28,14 +28,13 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     NO_MODEL,
-    SHELL_TOOL,
+    SHELL_TOOLS,
     Saying,
     Voice,
     aside_tag,
     canonical_tool_name,
     conversation_title,
     dump_json,
-    extract_file_path,
     extract_text,
     format_utc_z,
     heard,
@@ -48,6 +47,7 @@ from siftd.index._rules import (
     safe_utc_z,
     shell_tag_for_call,
     task_line,
+    touched_files,
 )
 from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
@@ -572,13 +572,12 @@ def fold_conversation(
                     turn_shell_tags[stag] += 1
                 if is_derivative_tool_call(canon_tname, tc.input):
                     derived_tags_set.add(DERIVATIVE_TAG)
-                if canon_tname in FILE_TOOLS:
-                    fpath = extract_file_path(tc.input, workspace_path=ws_path)
-                    unnamed_file_calls += 0 if fpath else 1
-                    if fpath:
-                        _record_file_touch(files_map, sess_id, fpath, FILE_TOOLS[canon_tname], turn_ord, tc_ts)
-                elif canon_tname == SHELL_TOOL:
-                    shell_commands += 1
+                touched = touched_files(canon_tname, tc.input, workspace_path=ws_path)
+                for fpath, op in touched.items():
+                    _record_file_touch(files_map, sess_id, fpath, op, turn_ord, tc_ts)
+                if not touched:
+                    unnamed_file_calls += canon_tname in FILE_TOOLS
+                    shell_commands += canon_tname in SHELL_TOOLS
                 _record_tc_attrs(attrs_out, sess_id, tc_eid, tc.attributes)
                 tc_in = dump_json(tc.input) if tc.input is not None else None
                 tc_res = dump_json(tc.result) if tc.result is not None else None

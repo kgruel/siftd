@@ -26,7 +26,11 @@ from siftd.index._db import (
     IndexBusyError,
     IndexUnavailableError,
     Kept,
+    NewerIndexError,
     file_identity,
+    leave_a_newer,
+    newer_index,
+    read_index_meta,
     resolve_event_row,
     resolve_session_row,
     ro_connection,
@@ -72,6 +76,7 @@ from siftd.index.changes import (
 )
 from siftd.index.fingerprints import (
     UnreadableAccount,
+    compute_build_stamp,
     fold_old_conversation,
     harness_versions,
     legacy_digest,
@@ -86,7 +91,7 @@ from siftd.index.tags import legacy_tags_to_events
 from siftd.index.workspaces import project_names
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
 from siftd.paths import account_dirs, pricing_override_file
-from siftd.pricing import PricingTable
+from siftd.pricing import PricingTable, load_pricing_reference
 
 __all__ = [
     "AmbiguousPrefixError",
@@ -120,15 +125,19 @@ def resolve_session_id(index_path: Path, ref_or_id: str) -> str | None:
 
 
 def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, Any]:
+    """What stands there, whoever made it. ``migration_pending``: an older siftd did, and the next ingest makes it anew.
+    ``made_with`` is there where a newer one did, and this one leaves it as it is."""
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
-    size_bytes, conversations, unread, migration_pending = 0, 0, 0, False
+    size_bytes, conversations, unread, migration_pending, newer = 0, 0, 0, False, None
     if index_path.is_file():
         size_bytes = index_path.stat().st_size
         with ro_connection(index_path, any_version=True) as conn:
-            migration_pending = read_schema_version(conn) != INDEX_SCHEMA_VERSION
+            other = read_schema_version(conn) != INDEX_SCHEMA_VERSION
+            newer = newer_index(read_index_meta(conn))
+            migration_pending = other and newer is None
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             conversations = int(row[0]) if row is not None else 0
-            if not migration_pending:
+            if not other:
                 row = conn.execute("SELECT COUNT(*) FROM source_ledger WHERE disposition = ?", (UNREAD,)).fetchone()
                 unread = int(row[0])
     return {
@@ -136,6 +145,7 @@ def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, An
         "status": "ok",
         "db_id": db_id,
         "migration_pending": migration_pending,
+        **({"made_with": newer.made_with} if newer else {}),
         **({"logs_left_out": unread} if unread else {}),
         **({"db_size_bytes": size_bytes, "conversations": conversations} if include_counts else {}),
     }
@@ -146,7 +156,8 @@ class IndexState:
     """Whether this siftd can answer from the index, whose files are in it, what harnesslog left out of them, and which
     of them are left out themselves."""
 
-    standing: Literal["current", "missing", "unreadable", "other-siftd", "other-harnesslog"]
+    standing: Literal["current", "missing", "unreadable", "newer", "other-siftd", "other-harnesslog"]
+    newer: NewerIndexError | None = None  # what to say of one that a newer siftd made
     accounts: frozenset[str | None] | None = None  # None where it does not say
     ledger: tuple[dict[str, Any], ...] = ()
     unread: tuple[UnreadLog, ...] = ()
@@ -167,24 +178,37 @@ def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
     return tuple(dict(row) for row in rows)
 
 
+def own_stamp() -> str:
+    """The build stamp of an index that this siftd would make of no stores: what it is made with, and nothing else."""
+    nowhere: dict[str, Any] = dict.fromkeys(("vault_dir", "accounts_dir", "vectors_dir", "embedder"))
+    return compute_build_stamp(pricing_entries=load_pricing_reference(), legacy_watermark=None, **nowhere)
+
+
+def require_none_newer(index_path: Path) -> None:
+    """Raise :class:`NewerIndexError` where a newer siftd made the index, so that this one's next update leaves it."""
+    leave_a_newer(index_path, own_stamp())
+
+
 def get_index_state(index_path: Path) -> IndexState:
     """Look at the index, whatever stands there. IndexBusyError alone is raised: then nobody can say."""
     if not index_path.is_file():
         return IndexState("missing")
     try:
         with ro_connection(index_path, any_version=True) as conn:
-            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            meta = read_index_meta(conn)
+            if newer := newer_index(meta, own_stamp()):
+                return IndexState("newer", newer)
             if read_schema_version(conn) != INDEX_SCHEMA_VERSION or meta.get("fold_version") != str(FOLD_VERSION):
                 return IndexState("other-siftd")
             states = parse_inc_states(meta)
             read_alike = json.loads(meta["build_stamp"])["harness_versions"] == harness_versions()
             return IndexState(
                 "current" if read_alike else "other-harnesslog",
-                frozenset(states) if states is not None else None,
-                tuple(build_ledger(conn)),
-                unread_logs(conn),
-                int(meta["from_legacy"]),
-                _unpriced_models(conn),
+                accounts=frozenset(states) if states is not None else None,
+                ledger=tuple(build_ledger(conn)),
+                unread=unread_logs(conn),
+                from_old_database=int(meta["from_legacy"]),
+                unpriced=_unpriced_models(conn),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
@@ -1119,7 +1143,7 @@ def shares_of_old_database(
     """
     over = accounts_dir if accounts_dir is not None and accounts_dir.is_dir() else None
     with ro_connection(index_path) as conn:
-        meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+        meta = read_index_meta(conn)
         only_there: dict[str | None, set[str]] = {}
         for ref, owner in conn.execute("SELECT canonical_ref, owner FROM sessions WHERE source_kind = 'legacy'"):
             only_there.setdefault(owner, set()).add(ref)

@@ -60,6 +60,8 @@ def run(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
         if (failed := _make(install.upgrade, install.how, tell)) == 0:
             _refresh_skill(install.how)
         return failed
+    except BrokenPipeError:  # nobody reads what is told
+        raise
     except (OSError, ValueError, httpx.HTTPError) as exc:
         stderr.write(f"error: {exc}\n")
         return 1

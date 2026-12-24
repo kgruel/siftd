@@ -1,7 +1,8 @@
 """Which conversations touched a file: what a written name means, and what is read of ``session_files`` by it.
 
-The table holds the paths that file tools named. A conversation that worked on a file through the shell alone names
-none (``sessions.files_recorded`` is 0), so an answer here is of recorded paths and never of all that was touched.
+The table holds the paths that file tools and applied patches named. A conversation that worked on a file through the
+shell alone names none (``sessions.files_recorded`` is 0), so an answer here is of recorded paths and never of all that
+was touched.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import sqlite3
 from collections.abc import Collection
 from typing import Any
 
-from siftd.index._rules import FILE_TOOLS, extract_file_path, reading_place
+from siftd.index._rules import FILE_TOOLS, PATCH_BEGINS, SHELL_TOOLS, reading_place, touched_files
 
 type Clause = tuple[str, tuple[Any, ...]]
 
@@ -109,20 +110,16 @@ def calls_on(
 ) -> dict[str, list[dict[str, Any]]]:
     """For each of these paths, the calls of one conversation that named it, in reading order."""
     calls: dict[str, list[dict[str, Any]]] = {path: [] for path in paths}
-    tools = [tool for tool, op in FILE_TOOLS.items() if op != "r" or not wrote]
     for ev in conn.execute(
         "SELECT id, turn, seq, tool_name, tool_input FROM events WHERE session_id = ? AND kind = 'tool_call' "
-        "AND tool_name IN (SELECT value FROM json_each(?)) ORDER BY turn, seq",
-        (session_row["id"], json.dumps(tools)),
+        "AND (tool_name IN (SELECT value FROM json_each(?)) OR tool_name IN (SELECT value FROM json_each(?)) "
+        "AND instr(tool_input, ?)) ORDER BY turn, seq",
+        (session_row["id"], json.dumps(list(FILE_TOOLS)), json.dumps(SHELL_TOOLS), PATCH_BEGINS),
     ):
-        path = extract_file_path(json.loads(ev["tool_input"] or "null"), workspace_path=session_row["workspace_path"])
-        if path in calls:
-            calls[path].append(
-                {
-                    "event_id": ev["id"],
-                    "turn": int(ev["turn"]),
-                    "ordinal": reading_place(int(ev["seq"])),
-                    "op": FILE_TOOLS[ev["tool_name"]],
-                }
-            )
+        given = json.loads(ev["tool_input"] or "null")
+        touched = touched_files(ev["tool_name"], given, workspace_path=session_row["workspace_path"])
+        for path in touched.keys() & calls.keys():
+            if (op := touched[path]) != "r" or not wrote:
+                place = {"turn": int(ev["turn"]), "ordinal": reading_place(int(ev["seq"]))}
+                calls[path].append({"event_id": ev["id"], **place, "op": op})
     return calls

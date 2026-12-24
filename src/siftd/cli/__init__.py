@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import signal
 import socket
 import sys
 import tomllib
@@ -26,8 +27,8 @@ from siftd import __version__
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
+from siftd.config import as_port, given_device_name
 from siftd.config import auth_config as load_auth_config
-from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.paths import config_file
@@ -369,19 +370,20 @@ def _due_survey(ctx: CallContext) -> list[str]:
     return _python(run, str(ctx.index_path))
 
 
-def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
+def _run_serve(
+    ns: argparse.Namespace, ctx: CallContext, *, command: Sequence[str] | None = None, stderr: TextIO
+) -> int:
     import uvicorn
 
     from siftd.serve.app import create_app
     from siftd.serve.auth import validate_auth_config
     from siftd.serve.origin import configured_hosts
-    from siftd.serve.refresh import Refresher
+    from siftd.serve.refresh import Refresher, Replaced
     from siftd.serve.ui_static import NO_PAGE, packaged_page
     from siftd.surface.live import LiveDesk
 
     cfg = load_serve_config(ctx.config_path)
     host = ns.host or str(cfg.get("host") or "127.0.0.1")
-    port = int(ns.port if ns.port is not None else (cfg.get("port") or 8484))
     auth_cfg = None if ns.no_auth else load_auth_config(ctx.config_path)
     if host not in _LOOPBACK_HOSTS and not auth_cfg and not ns.unsafe_public_no_auth:
         _err(
@@ -393,7 +395,11 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         )
         return 2
 
-    problems = []
+    problems, port = [], 0
+    try:
+        port = as_port(ns.port if ns.port is not None else (cfg.get("port") or 8484))
+    except ValueError as exc:
+        problems.append(str(exc))
     if auth_cfg:
         try:
             validate_auth_config(auth_cfg)
@@ -437,6 +443,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
     live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
     ui_dir = Path(str(ui_raw)).expanduser() if ui_raw else packaged_page()
+    replaced = Replaced(command) if command else None
     try:
         app = create_app(
             index_path=ctx.index_path,
@@ -457,6 +464,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
                 every=60 * every,
                 at_start=True,
             ),
+            replaced=replaced,
             names=(host, socket.gethostname(), *hosts),
         )
     except ValueError as exc:
@@ -474,7 +482,19 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         stderr.write(f"taking in this machine's logs {often}; --ingest-every 0 turns that off\n")
     stderr.flush()
     uvicorn.run(app, host=host, port=port, log_level="info")
+    if replaced is not None and replaced.by_another:
+        # Not left to whoever minds the process: a service may be told to start it again only when it fails, and a
+        # person in a terminal starts nothing.
+        os.execv(replaced.command[0], replaced.command)
     return 0
+
+
+def _as_it_was_typed() -> list[str]:
+    """The command that this process was started with. It goes by the name of siftd, where it has one: behind that may
+    be another one by now, with a Python of its own, and this one's gone."""
+    if os.path.isfile(sys.argv[0]) and os.access(sys.argv[0], os.X_OK):
+        return [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
+    return [sys.executable, *sys.orig_argv[1:]]
 
 
 def _run_mcp(ns: argparse.Namespace, ctx: CallContext) -> int:
@@ -505,9 +525,24 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
     ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
     ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
+
+    Once nobody reads the output any more, as after `| head`, it ends without a word, with the code a shell gives a
+    program that a closed pipe has ended.
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
-    args_list = _joined(sys.argv[1:] if argv is None else argv)
+    try:
+        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
+        out.flush()  # here, and not when Python ends, which could only complain
+        return code
+    except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        for stream in (out, err):
+            os.dup2(nowhere, stream.fileno())  # for what is still to be flushed when Python ends
+        return 128 + signal.SIGPIPE
+
+
+def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: bool) -> int:
+    """Run the command. Only one that is its whole process may put another in its place, as a server does."""
     catalog = build_faces()
     parser, ops_by_cmd = _build_parser(catalog)
     if not args_list:
@@ -535,12 +570,18 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
         return 2
+    except ValueError as exc:
+        if ns.command != "config":
+            _err(str(exc), stderr=err)
+            return 2
+        ns.device = "local"  # it needs none, and is what mends one that cannot be used
+        ctx = _context_from_args(ns)
     if ns.command == "auth":
         return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":
-        return _run_serve(ns, ctx, stderr=err)
+        return _run_serve(ns, ctx, command=_as_it_was_typed() if is_process else None, stderr=err)
     if ns.command == "mcp":
         return _run_mcp(ns, ctx)
 

@@ -19,7 +19,7 @@ from rawcask import Address, Vault, normalize_device
 
 from siftd.capture.vault import classify_vault_source, encode_segment, erase_sources
 from siftd.ids import imported_ref, parse_session_ref
-from siftd.index.query import Logged, logs_of_conversation
+from siftd.index.query import Logged, logs_of_conversation, require_none_newer
 from siftd.legacy.rows import still_in_old_database
 from siftd.paths import account_dirs
 from siftd.surface.render import counted
@@ -120,8 +120,9 @@ def erase_conversation(
     """Erase a conversation, and with ``agents`` those of the agents it sent, all of them or none.
 
     Raises what :func:`plan_erasure` raises, and :class:`CannotErase` where that refuses. The index is not touched: it
-    follows at its next update.
+    follows at its next update. Where a newer siftd made it, no update of this one's would, so that is raised first.
     """
+    require_none_newer(index_path)
     plan = plan_erasure(ref_or_id, index_path=index_path, legacy_db=legacy_db, agents=agents, only_of=only_of)
     if plan.refused:
         raise plan.refused

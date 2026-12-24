@@ -9,7 +9,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
@@ -40,6 +40,7 @@ from harnesslog.tree import (
 )
 from hypothesis import assume, event, example, given, reject, settings
 from hypothesis import strategies as st
+from packaging.version import Version
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
@@ -65,6 +66,7 @@ from siftd.index._rules import (
     OPENING_WINDOW,
     SHELL_TAG_PREFIX,
     SHELL_TOOL,
+    SHELL_TOOLS,
     SUGGESTION_TAG,
     TITLE_CHARS,
     UNANSWERED_TAG,
@@ -75,7 +77,6 @@ from siftd.index._rules import (
     conversation_title,
     cut_line,
     dump_json,
-    extract_file_path,
     extract_text,
     extract_thinking,
     extract_tool_result,
@@ -94,6 +95,7 @@ from siftd.index._rules import (
     shell_tag_for_call,
     texts_of,
     to_utc,
+    touched_files,
     unrecorded_file_note,
 )
 from siftd.index.changes import (
@@ -154,7 +156,9 @@ from siftd.index.stamp import (
     canonical_json,
     legacy_watermark_digest,
     made_otherwise,
+    made_with_newer,
     pricing_digest,
+    release_order,
     source_fingerprint,
 )
 from siftd.index.tags import (
@@ -370,8 +374,8 @@ def test_opening_cleaner_and_rules() -> None:
     with pytest.raises(ValueError):
         parse_date_bound("not-a-date")
 
-    assert extract_file_path({"file_path": "src/a.py"}, workspace_path="/repo") == "/repo/src/a.py"
-    assert extract_file_path({"path": "relative.py"}, workspace_path=None) is None
+    assert touched_files("file.edit", {"file_path": "src/a.py"}, workspace_path="/repo") == {"/repo/src/a.py": "e"}
+    assert touched_files("file.edit", {"path": "relative.py"}, workspace_path=None) == {}
 
 
 # How Claude Code asks for a guess at the next prompt, in its two wordings, each cut in the middle.
@@ -1125,7 +1129,7 @@ _BLOCK_ST = st.one_of(
 )
 _FILE_INPUT_ST = st.builds(
     lambda k, p, extra: {k: p, **extra},
-    st.sampled_from(["file_path", "path", "Path"]),
+    st.sampled_from(["file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile"]),
     st.sampled_from(["src/app.py", "/abs/b.py", "/abs/b.py/", "notes.txt", "/", "  ", "./x/../y.py"]),
     st.sampled_from([{}, {"limit": 5}]),
 )
@@ -1280,11 +1284,21 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
 
 
 _FOLD_ST = _folds()
-_FILE_CALL_ST = st.builds(
-    lambda name, path, stamp: ToolCall(name, {"file_path": path}, timestamp=stamp),
-    st.sampled_from(sorted(FILE_TOOLS)),
-    st.sampled_from(["/abs/a.py", "/abs/b.py", "/abs/b.py/", "/abs/b.py /", "src/a.py", "/", "/abs/APPENDIX", "  "]),
-    st.none() | _STAMP_ST,
+_PATH_ST = st.sampled_from(
+    ["/abs/a.py", "/abs/b.py", "/abs/b.py/", "/abs/b.py /", "src/a.py", "/", "/abs/APPENDIX", "  "]
+)
+_PATCH_ST = st.lists(
+    st.tuples(st.sampled_from(["Add File", "Update File", "Delete File", "Move to"]), _PATH_ST), max_size=3
+).map(lambda named: "\n".join(["*** Begin Patch", *(f"*** {how}: {path}\n+x" for how, path in named), "*** End Patch"]))
+_FILE_CALL_ST = st.one_of(
+    st.builds(
+        lambda name, path, stamp: ToolCall(name, {"file_path": path}, timestamp=stamp),
+        st.sampled_from(sorted(FILE_TOOLS)),
+        _PATH_ST,
+        st.none() | _STAMP_ST,
+    ),
+    st.builds(lambda patch: ToolCall("file.edit", {"raw": patch}), _PATCH_ST),
+    st.builds(lambda patch: ToolCall("shell.execute", {"cmd": f"apply_patch <<'P'\n{patch}\nP"}), _PATCH_ST),
 )
 
 
@@ -1605,13 +1619,12 @@ def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation,
     assert (DERIVATIVE_TAG in folded.derived_tags) == derivative
     assert not (calls and {WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG} & set(folded.derived_tags))
 
-    # A file call that names a path is one read, edit or write of it; the rest leave the files unrecorded
+    # A call that names files is one read, edit or write of each; the rest leave the files unrecorded
     touches = [
-        (extract_file_path(tc.input, workspace_path=cat["workspace_path"]), FILE_TOOLS[t], ev)
+        (t, touched_files(t, tc.input, workspace_path=cat["workspace_path"]), ev)
         for (tc, ev), t in zip(calls, tools, strict=True)
-        if t in FILE_TOOLS
     ]
-    named = [(path, op, ev) for path, op, ev in touches if path]
+    named = [(path, op, ev) for _, files, ev in touches for path, op in files.items()]
     assert [f["path"] for f in folded.files] == sorted({path for path, _, _ in named})
     for f in folded.files:
         mine = [(op, ev) for path, op, ev in named if path == f["path"]]
@@ -1621,7 +1634,7 @@ def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation,
         stamps = [(to_utc(ev["timestamp"]), i, ev["timestamp"]) for i, (_, ev) in enumerate(mine)]
         assert f["first_at"] == min(stamps)[2]  # the earliest, and the first of equals
         assert f["last_at"] == max(stamps, key=lambda s: (s[0], -s[1]))[2]
-    shell, unnamed = tools.count(SHELL_TOOL), len(touches) - len(named)
+    shell, unnamed = (sum(t in which and not files for t, files, _ in touches) for which in (SHELL_TOOLS, FILE_TOOLS))
     recorded = bool(named) or not (shell or unnamed)
     assert cat["files_recorded"] == int(recorded)
     internal = {a["key"]: a["value"] for a in folded.attributes if a["scope"] == "internal"}
@@ -2427,7 +2440,7 @@ def test_a_tool_result_reads_the_same_decoded_or_stored(block: dict[str, Any]) -
 
 @given(
     inputs=st.dictionaries(
-        st.sampled_from(["file_path", "path", "Path", "other"]),
+        st.sampled_from(["file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile", "other"]),
         st.sampled_from(
             [
                 "/abs/a.py",
@@ -2452,26 +2465,78 @@ def test_a_tool_result_reads_the_same_decoded_or_stored(block: dict[str, Any]) -
 def test_tool_input_rules_are_total_and_name_absolute_paths(
     inputs: dict[str, Any], workspace: str | None, tool: str, raw: Any
 ) -> None:
-    named = next(
-        (v.strip() for k in ("file_path", "path", "Path") if isinstance(v := inputs.get(k), str) and v.strip()), None
-    )
+    keys = ("file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile")
+    named = next((v.strip() for k in keys if isinstance(v := inputs.get(k), str) and v.strip()), None)
     if named is None:
         want = None
     elif named.startswith("/"):
         want = PurePosixPath(named)
     else:
         want = PurePosixPath(workspace) / named if workspace and workspace.startswith("/") else None
-    got = extract_file_path(inputs, workspace_path=workspace)
-    assert (got is None) == (want is None)
+    read = touched_files("file.read", inputs, workspace_path=workspace)
+    got = next(iter(read), None)
+    assert set(read.values()) <= {"r"} and len(read) == (got is not None) and (got is None) == (want is None)
     if got is not None:
         assert got.startswith("/") and (got == "/" or not got.endswith("/"))
         assert PurePosixPath(got) == want or (got == "/" and str(want) == "//")
     # Total on whatever a decoder hands over
     for value in (raw, {"command": raw}, {"cmd": raw, "skill": raw, "file_path": raw}, None):
         mapping = value if isinstance(value, dict) else None
-        assert extract_file_path(value) is None or str(extract_file_path(value)).startswith("/")
+        for any_tool in (tool, *FILE_TOOLS, *SHELL_TOOLS):
+            assert all(path.startswith("/") for path in touched_files(any_tool, mapping))
         assert shell_tag_for_call(tool, mapping) in AUTO_TAG_VOCABULARY | {None}
         assert is_derivative_tool_call(tool, mapping) in (True, False)
+
+
+_GIVES_A_PATCH: dict[str, tuple[str, str, Callable[[str], dict[str, Any]]]] = {
+    # what gives it, the tool, the folder that its paths start from, and the call
+    "its tool": ("file.edit", "/ws", lambda patch: {"raw": patch}),
+    "opencode": ("file.edit", "/ws", lambda patch: {"patchText": patch}),
+    "no alias": ("apply_patch", "/ws", lambda patch: {"input": patch}),
+    "shell": ("shell.execute", "/ws", lambda patch: {"cmd": f"apply_patch <<'EOF'\n{patch}\nEOF\npytest -q"}),
+    "elsewhere": ("shell.execute", "/other", lambda patch: {"cmd": f"apply_patch '{patch}'", "workdir": "/other"}),
+    "a folder": ("shell", "/a/b c", lambda p: {"command": ["sh", "-c", f'cd /a; cd "b c" && ls; apply_patch "{p}"']}),
+    "words": ("shell", "/ws", lambda patch: {"command": ["apply_patch", patch]}),
+    "a script": ("shell.execute", "/ws", lambda p: {"raw": f"text(await tools.apply_patch({json.dumps(p)}))"}),
+    "unknown folder": ("shell.execute", "", lambda patch: {"cmd": f"cd $TMP && apply_patch <<E\n{patch}\nE"}),
+}
+
+
+@given(
+    sections=st.lists(
+        st.tuples(
+            st.sampled_from(["Add", "Update", "Delete"]),
+            st.sampled_from(["", "", "moved to/"]),
+            st.lists(st.sampled_from(["+x", "-x", " x", "@@ def f():", "+*** Add File: no", " *** Move to: no", ""])),
+        ),
+        max_size=5,
+    ),
+    folders=st.lists(st.sampled_from(["", "/abs/", "src/it's/"]), min_size=5, max_size=5),
+    how=st.sampled_from(sorted(_GIVES_A_PATCH)),
+)
+def test_a_patch_names_the_files_it_changes_however_it_is_given(
+    sections: list[tuple[str, str, list[str]]], folders: list[str], how: str
+) -> None:
+    """Each once: one that is new is written, others are edited, and one that is moved is written where it goes. What
+    stands in the files names none, nor does a command that has a patch in it and does not apply it."""
+    tool, base, call = _GIVES_A_PATCH[how]
+    lines, want = ["*** Begin Patch"], dict[str, str]()
+    for n, ((does, moved, body), folder) in enumerate(zip(sections, folders, strict=False)):
+        path = f"{folder}{n}.py"
+        lines += [f"*** {does} File: {path}", *([f"*** Move to: {moved}{path}"] if moved else []), *body]
+        want[path] = "w" if does == "Add" else "e"
+        if moved:
+            want[f"{moved}{path}"] = "w"
+    patch = "\n".join([*lines, "*** End Patch"])
+    assert touched_files(tool, call(patch), workspace_path="/ws") == {
+        str(PurePosixPath(base or "/") / path): op for path, op in want.items() if base or path.startswith("/")
+    }
+    for command in (
+        f"cat > a.patch <<'EOF'\n{patch}\nEOF",
+        f"rg '{patch}' apply_patch.md",
+        "apply_patch < a.patch",
+    ):
+        assert touched_files("shell.execute", {"command": command}, workspace_path="/ws") == {}
 
 
 @given(
@@ -2807,6 +2872,73 @@ def test_build_stamp_is_order_independent_and_sensitive(
         assert made_otherwise(stamp, build_stamp(**{**kw, field: alt, "fold_version": fold_ver + 1})) is None
 
 
+_NUMBER = st.integers(0, 12)
+_RELEASES = st.builds(
+    lambda numbers, stage, post, dev: ".".join(map(str, numbers)) + stage + post + dev,
+    st.lists(_NUMBER, min_size=1, max_size=3),
+    st.sampled_from(["", "", "a1", "b1", "b2", "rc1", "rc10"]),
+    st.sampled_from(["", "", ".post1"]),
+    st.sampled_from(["", "", ".dev0", ".dev3"]),
+)
+
+
+@given(releases=st.lists(_RELEASES, min_size=2, max_size=6))
+@example(releases=["0.18.0", "0.18.0.dev0", "0.18", "0.18.1", "0.18.0rc1", "0.18.0rc1.dev0", "0.9"])
+def test_releases_are_ordered_as_python_orders_them(releases: list[str]) -> None:
+    for one, other in itertools.product(releases, repeat=2):
+        assert (release_order(one) < release_order(other)) is (Version(one) < Version(other))
+    assert all(release_order(said) < release_order(releases[0]) for said in ("", "main", "0.18.0-dirty"))
+
+
+@st.composite
+def _makers(draw: st.DrawFn) -> dict[str, Any]:
+    """A siftd as its indexes note it: the numbers of its form, its prices, how it reads logs, and the releases."""
+    ascending = st.sampled_from(["0.18.0.dev0", "0.18.0", "0.18.1", "0.19.0"])
+    return {
+        "numbers": (draw(st.integers(4, 5)), draw(st.integers(11, 12))),
+        "prices": draw(st.sampled_from("ab")),
+        "reads": draw(st.sampled_from([1, 2])),
+        "made_by": {"siftd": draw(ascending), "harnesslog": draw(ascending)},
+    }
+
+
+@given(one=_makers(), other=_makers(), here=st.sampled_from([None, "/vault/a"]))
+def test_of_two_siftds_that_share_an_index_one_leaves_it_to_the_other(
+    one: dict[str, Any], other: dict[str, Any], here: str | None
+) -> None:
+    """Else they would make it anew in turns, for as long as both run. Which one goes by what the difference is; where
+    the stores or a person's settings make it, or two releases are the same, neither is newer."""
+
+    def stamp(of: dict[str, Any], vault: str | None) -> str:
+        schema, fold = of["numbers"]
+        common: dict[str, Any] = dict.fromkeys(("legacy_digest", "accounts_key", "vectors_cfg"))
+        made = {"pricing_sha": of["prices"], "ir_version": 1, "harness_versions": {"aider": of["reads"]}}
+        return build_stamp(schema_version=schema, fold_version=fold, vault_key=vault, **made, **common)
+
+    def leaves(own: dict[str, Any], made: dict[str, Any]) -> str | None:
+        schema, fold = made["numbers"]
+        meta = {"schema_version": str(schema), "fold_version": str(fold), "build_stamp": stamp(made, here)}
+        assert made_with_newer(meta, stamp=stamp(own, None), releases=own["made_by"]) in (
+            (None, "siftd") if made["numbers"] > own["numbers"] else (None,)
+        )  # one that does not say who made it goes by its numbers
+        meta["made_by"] = json.dumps(made["made_by"])
+        return made_with_newer(meta, stamp=stamp(own, None), releases=own["made_by"])
+
+    differ = {
+        name: [release_order(maker["made_by"][name]) for maker in (one, other)]
+        for name, what in (("siftd", "prices"), ("harnesslog", "reads"))
+        if one[what] != other[what]
+    }
+    if one["numbers"] != other["numbers"]:
+        assert (leaves(one, other), leaves(other, one)) == (
+            (None, "siftd") if one["numbers"] > other["numbers"] else ("siftd", None)
+        )
+    else:
+        assert leaves(one, other) == next((name for name, (own, made) in differ.items() if made > own), None)
+        ordered = any(own != made for own, made in differ.values())
+        assert bool(leaves(one, other) or leaves(other, one)) is ordered
+
+
 @given(
     primary_ik=st.sampled_from(["ik-a", "ik-b"]),
     primary_path=st.sampled_from([None, "/logs/a.jsonl", "/logs/b.jsonl"]),
@@ -2858,7 +2990,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 12
+    assert FOLD_VERSION == 13
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")

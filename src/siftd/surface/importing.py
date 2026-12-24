@@ -36,7 +36,13 @@ from siftd.index import require_stores
 from siftd.index._rules import Saying
 from siftd.index.fingerprints import reading
 from siftd.index.folds import said_in
-from siftd.index.query import OldShare, get_index_state, only_in_old_database, shares_of_old_database
+from siftd.index.query import (
+    OldShare,
+    get_index_state,
+    only_in_old_database,
+    require_none_newer,
+    shares_of_old_database,
+)
 from siftd.index.rebuild import StoreDirs, store_dirs
 from siftd.legacy.reader import read_legacy_db
 from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
@@ -92,6 +98,7 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
         accounts_dir=ctx.accounts_dir,
         legacy_db=legacy_db,
     )
+    require_none_newer(ctx.index_path)
     shares = None
     if get_index_state(ctx.index_path).standing == "current":
         shares = shares_of_old_database(
