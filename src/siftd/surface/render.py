@@ -399,6 +399,28 @@ def _doctor_unknown(answer: Mapping[str, Any]) -> list[str]:
     return [f"{who}. What they say may be missing here:", "", *_doctor_entries(unknown), *then]
 
 
+_MOST_UNPRICED = 5
+
+
+def _doctor_unpriced(unpriced: Mapping[str, Any]) -> list[str]:
+    models: Sequence[Mapping[str, Any]] = unpriced["models"]
+    lines = []
+    for m in models[:_MOST_UNPRICED]:
+        served = f", served by {m['provider']}" if m["provider"] else ""
+        count = f"{counted(m['conversations'], 'conversation')}, {counted(m['tokens'], 'token')}"
+        lines.append(f"- {m['model']}{served}: {count}")
+    if (more := len(models) - _MOST_UNPRICED) > 0:
+        lines.append(f"- and {more:,} more: --json lists them all")
+    return [
+        "No price is known for these, so no cost that siftd shows counts their tokens:",
+        "",
+        *lines,
+        "",
+        f"The newest price that comes with siftd is from {unpriced['prices_as_of']}. Prices of your own go in",
+        f"{unpriced['own_prices']}, and the next ingest makes the index anew with them.",
+    ]
+
+
 def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
     """The answer of `siftd doctor` in lines, which read the same in a terminal and as Markdown."""
     parts: list[list[str]] = []
@@ -417,6 +439,8 @@ def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
             "stopped, records whose other half is not in the log, and token counts that a log leaves open.",
         ]
         parts.append([*why, "", *_doctor_entries(usual)])
+    if answer["unpriced"]["models"]:
+        parts.append(_doctor_unpriced(answer["unpriced"]))
     return [line for part in parts for line in ("", *part)][1:]
 
 

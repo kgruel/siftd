@@ -27,6 +27,7 @@ from siftd.ids import canonical_sid, event_id, normalize_workspace_path, session
 from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
+    NO_MODEL,
     SHELL_TOOL,
     Voice,
     aside_tag,
@@ -274,13 +275,9 @@ def _apply_session_usage(
     return sess_models, final_cost
 
 
-# The model Claude Code names where it answers itself: an API error, an expired login. No model wrote that.
-_NO_MODEL = "<synthetic>"
-
-
 def _replied(resp: Response) -> bool:
     """Whether a model said anything in a response, or thought it."""
-    return resp.model != _NO_MODEL and any(
+    return resp.model != NO_MODEL and any(
         b.block_type != "text" or extract_text(b.content).strip() for b in resp.content
     )
 
@@ -453,7 +450,7 @@ def fold_conversation(
             turn_later.append(resp_ts)
 
             sel_model, _ = parse_model_name(resp.model)
-            if resp.model != _NO_MODEL:
+            if resp.model != NO_MODEL:
                 selected_models[sel_model] += 1
             if sel_model and sel_model not in turn_models:
                 turn_models.append(sel_model)

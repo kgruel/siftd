@@ -70,9 +70,10 @@ from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
-from siftd.paths import account_dirs, credential_file
+from siftd.paths import account_dirs, credential_file, pricing_override_file
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
+from siftd.pricing import load_pricing_reference
 from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
@@ -598,12 +599,27 @@ def _odd_log(path: Path, sid: str, *kinds: str, cut: bool = False) -> Path:
     return path
 
 
+def _replies_log(path: Path, sid: str, *replies: tuple[str | None, int]) -> Path:
+    """A conversation with one reply of each model, with that many tokens, or with no count of them where it is 0."""
+    said = {"sessionId": sid, "cwd": "/w", "timestamp": "2026-05-03T10:00:00Z"}
+    lines = [{**said, "type": "user", "uuid": f"{sid}-u", "message": {"role": "user", "content": f"hello from {sid}"}}]
+    for i, (model, tokens) in enumerate(replies):
+        usage = {"usage": {"input_tokens": tokens - 1, "output_tokens": 1}} if tokens else {}
+        reply = {"id": f"{sid}-m{i}", "role": "assistant", "content": [{"type": "text", "text": "marzipan"}], **usage}
+        reply |= {"model": model} if model else {}
+        lines.append({**said, "type": "assistant", "uuid": f"{sid}-a{i}", "message": reply})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    return path
+
+
 def test_doctor_says_what_an_ingest_said_and_touches_nothing(
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a server with an account: from before there is an index until an unknown record is erased, the doctor names
     each kind once with where to look, and what an ingest has to say besides. It writes no file anywhere, asks for no
-    embedder and opens no connection, and nothing that a log says is in its answer or in the index's rows."""
+    embedder and opens no connection, and nothing that a log says is in its answer or in the index's rows. It names
+    the models that have tokens and no price, which is no fault."""
     ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
     assert ctx.accounts_dir is not None and ctx.config_path is not None
     claude = next(h for h in HARNESSES if h.name == "claude_code")
@@ -634,8 +650,26 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
 
     own, ada = Vault(ctx.vault_dir, "laptop"), Vault(account_dirs(ctx.accounts_dir, "ada")[0], "bench")
     capture_vault.capture_source(own, claude, _odd_log(tmp_path / "a/plain.jsonl", "plain", cut=True), force=True)
+    local = [(f"local-{n}", 100 - n) for n in range(7)]
+    no_price_needed = [("<synthetic>", 500), (None, 500), ("local-silent", 0), ("claude-sonnet-4-5", 500)]
+    for log in (
+        _replies_log(tmp_path / "a/local.jsonl", "local", *local, *no_price_needed),
+        _replies_log(tmp_path / "a/again.jsonl", "again", local[-1]),
+    ):
+        capture_vault.capture_source(own, claude, log, force=True)
     assert ingest() == []
     calm = json.loads(ask("--json"))
+    unpriced = calm["unpriced"]
+    assert [(m["model"], m["conversations"], m["tokens"]) for m in unpriced["models"]] == [
+        ("local-6", 2, 188),
+        *((model, 1, tokens) for model, tokens in local[:-1]),
+    ]
+    assert unpriced["own_prices"] == str(pricing_override_file())
+    assert unpriced["prices_as_of"] == max(e.as_of for e in load_pricing_reference() if e.as_of)
+    for text in (ask(), ask("--md")):
+        assert "- local-6, served by anthropic: 2 conversations, 188 tokens\n" in text
+        assert "local-3," in text and "local-4" not in text and "- and 2 more: --json lists them all" in text
+        assert unpriced["own_prices"] in text and unpriced["prices_as_of"] in text
     assert calm["ok"] and [(e["reason"], e["example"]) for e in calm["left_out"]] == [
         ("malformed", "cap:laptop/claude_code/plain@1:2")
     ]
