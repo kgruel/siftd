@@ -9,6 +9,8 @@ Each line is compact canonical JSON, and says one of two things. That something 
 Or which one project it is in:
     {"at": ..., "by": ..., "edge": "edge:placed:<target>", "project": "<name>", "state": "present",
      "target": "session:<h>/<sid>" | "folder:/home/ada/work" | "repository:github.com/acme"}
+Where an agent says that of a session, over MCP, the edge is ``edge:placed-by-agent:<target>``. A text that it read may
+have talked it into that, so it is never taken for a person's word (:mod:`siftd.index.projects`).
 What takes that back is ``"absent"`` with ``"project": null``: it names no project, so that it can be told to a server
 that is to hear of some projects only (:mod:`siftd.capture.exchange`).
 
@@ -41,7 +43,7 @@ from siftd.ids import annotation_edge_ref, is_project_name, placement_edge_ref
 AnnotationState = Literal["present", "absent"]
 _VALID_STATES = ("present", "absent")
 _EDGE_KIND = re.compile(r"edge:([a-z][a-z0-9_-]{0,31}):[^\s]+\Z")
-_OUR_KINDS = frozenset({"tagged", "placed"})
+_OUR_KINDS = frozenset({"tagged", "placed", "placed-by-agent"})
 
 
 class AnnotationLogError(ValueError):
@@ -63,8 +65,11 @@ class AnnotationEvent:
     at: str  # UTC ISO-8601 instant ending in 'Z'
     by: str
     project: str | None = None
+    by_agent: bool = False  # an agent said so, and no person
 
     def __post_init__(self) -> None:
+        if self.by_agent and self.tag is not None:
+            raise ValueError("a line that says a tag does not tell whether an agent said so")
         _ = self.edge
         if self.state not in _VALID_STATES:
             raise ValueError(f"invalid annotation state: {self.state!r}")
@@ -77,15 +82,16 @@ class AnnotationEvent:
             raise ValueError(f"invalid annotation actor 'by': {self.by!r}")
 
     @classmethod
-    def placing(cls, target: str, project: str | None, *, at: str, by: str) -> AnnotationEvent:
+    def placing(cls, target: str, project: str | None, *, at: str, by: str, by_agent: bool = False) -> AnnotationEvent:
         """That ``target`` is in ``project``, or with None in none by what was said of it."""
-        return cls(target, None, "absent" if project is None else "present", at, by, project)
+        return cls(target, None, "absent" if project is None else "present", at, by, project, by_agent)
 
     @property
     def edge(self) -> str:
-        """Canonical sln edge ref ``edge:tagged:<target>:<tag>``, or ``edge:placed:<target>``."""
+        """Canonical sln edge ref ``edge:tagged:<target>:<tag>``, or ``edge:placed:<target>`` as a person or an agent
+        said it."""
         if self.tag is None:
-            return placement_edge_ref(self.target)
+            return placement_edge_ref(self.target, by_agent=self.by_agent)
         return annotation_edge_ref(self.target, self.tag)
 
     def to_dict(self) -> dict[str, str | None]:
@@ -119,8 +125,11 @@ class AnnotationEvent:
         else:
             raise ValueError(f"invalid annotation state: {state!r}")
         tag, project = (None, what) if "project" in raw else (what, None)
-        ev = cls(target=target, tag=tag, state=lit_state, at=at, by=by, project=project)
         edge = raw.get("edge")
+        if edge is None and tag is None:
+            raise ValueError("a line that says a project has an edge, which tells a person's word from an agent's")
+        by_agent = isinstance(edge, str) and edge.startswith("edge:placed-by-agent:")
+        ev = cls(target=target, tag=tag, state=lit_state, at=at, by=by, project=project, by_agent=by_agent)
         if edge is not None and edge != ev.edge:
             raise ValueError(f"annotation edge {edge!r} does not match {ev.edge!r}")
         return ev
@@ -257,14 +266,18 @@ def _event_rank(ev: AnnotationEvent) -> tuple[datetime, int, str, str]:
     return (parse_utc_instant(ev.at), 1 if ev.state == "present" else 0, ev.by, ev.project or "")
 
 
-def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str | None], AnnotationEvent]:
+def fold_annotations(
+    events: Iterable[AnnotationEvent], *, by_agents: bool = False
+) -> dict[tuple[str, str | None], AnnotationEvent]:
     """Pure, order-independent LWW-element-set fold of annotation events.
 
-    Returns the winning :class:`AnnotationEvent` for each ``(target, tag)``, and for each target that a project was said
-    of, under ``(target, None)``.
+    Returns the winning :class:`AnnotationEvent` for each ``(target, tag)``, and for each target that a person said a
+    project of, under ``(target, None)``. ``by_agents``: instead the last that an agent said of each.
     """
     winners: dict[tuple[str, str | None], AnnotationEvent] = {}
     for ev in events:
+        if ev.by_agent is not by_agents:
+            continue
         key = (ev.target, ev.tag)
         prev = winners.get(key)
         if prev is None or _event_rank(ev) > _event_rank(prev):

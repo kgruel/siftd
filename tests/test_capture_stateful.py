@@ -1414,6 +1414,14 @@ class ExchangeMachine(RuleBasedStateMachine):
         if project is not None:
             self._say(name, AnnotationEvent.placing(target, project, at=at, by=name))
 
+    @rule(name=st.sampled_from([*_SPOKES, "hub"]), project=st.sampled_from(["open", "secret", None]))
+    def an_agent_says_a_project(self, name: str, project: str | None) -> None:
+        """Of the session that both have. Whatever it says, work is sent no more than it was."""
+        at, was = self._now(), self._is_open(name)
+        for word in (None, project)[: 1 + bool(project)]:
+            self._say(name, AnnotationEvent.placing(f"session:{_OPEN}", word, at=at, by=name, by_agent=True))
+        assert was or not self._is_open(name) or project is None
+
     def _now(self) -> str:
         self.clock += 1
         return f"2026-12-22T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
@@ -1424,9 +1432,10 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     def _is_open(self, name: str) -> bool:
         """Whether the shared session is in the project that work is sent, by what this machine has heard."""
-        said = Said.of(read_annotations(self.stores[name].annotations))
+        said, ref = Said.of(read_annotations(self.stores[name].annotations)), f"session:{_OPEN}"
         by_folder = said.of_folder("/w/open")
-        return said.sessions.get(f"session:{_OPEN}", by_folder.project if by_folder else "open") == "open"
+        by_person = said.sessions.get(ref, by_folder.project if by_folder else None)
+        return (by_person or said.by_agents.get(ref, "open")) == "open"
 
     @rule(name=st.sampled_from(_SPOKES))
     def index(self, name: str) -> None:
@@ -1512,7 +1521,8 @@ class ExchangeMachine(RuleBasedStateMachine):
             said = [line for by, line in self.lines if by not in others and (by != "work" or line.tag is not None)]
             if name != "work":
                 heard = [line for line in read_annotations(store.annotations) if line not in self.made_up]
-                assert fold_annotations(heard) == fold_annotations(said)
+                for by_agents in (False, True):
+                    assert fold_annotations(heard, by_agents=by_agents) == fold_annotations(said, by_agents=by_agents)
         if self.is_honest:
             self._work_heard_what_is_for_it(there != [])
         for store in (one for name, one in self.stores.items() if name != "work" or self.is_honest):
@@ -1528,9 +1538,10 @@ class ExchangeMachine(RuleBasedStateMachine):
         said = [line for by, line in self.lines if by in _SPOKES]
         for_it = {project_ref("open"), *([f"session:{_OPEN}"] if open_ else [])}
         assert {line for line in said if line.tag is not None and line.target in for_it} <= at_work
-        now = fold_annotations(said)
-        for key, line in fold_annotations(at_work).items():
-            assert line.project is None or now[key] == line
+        for by_agents in (False, True):
+            now = fold_annotations(said, by_agents=by_agents)
+            for key, line in fold_annotations(at_work, by_agents=by_agents).items():
+                assert line.project is None or now[key] == line
 
     def _rows_go_with_the_conversation(self, hub: Reader, unsure: set[Address]) -> None:
         """Where all that a machine has of it is erased, no machine keeps any rows of it; where it is erased in part, or
@@ -1638,6 +1649,7 @@ def _words(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     tagged = st.sampled_from([*_OVER, "project:open", "project:secret"])
     step = st.one_of(
         st.tuples(st.just("say"), who, st.sampled_from(of), st.sampled_from(["open", "open", "secret", None])),
+        st.tuples(st.just("agent"), who, st.sampled_from([*_OVER]), st.sampled_from(["open", "secret", None])),
         st.tuples(st.just("tag"), who, tagged, st.sampled_from("ab")),
         st.tuples(st.sampled_from(["push", "push", "exchange"]), st.sampled_from(_SPOKES)),
     )
@@ -1654,7 +1666,8 @@ def _moved(target: str) -> list[tuple[Any, ...]]:
 @example(steps=_moved(folder_ref("/w/open")))
 @settings(max_examples=200, deadline=None)
 def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(steps: list[tuple[Any, ...]]) -> None:
-    """Two machines hold three conversations and say of them, and of what they ran in, which project they are in; they
+    """Two machines hold three conversations and say of them, and of what they ran in, which project they are in, or an
+    agent does of a conversation; they
     exchange that with a hub, and push to a server that is sent the project called open. Every line there is about a
     conversation that was known to be of that project when it came, or about what that ran in, and names no other. All
     such lines of a machine are there once it has pushed, and none is in effect there that it has taken back."""
@@ -1683,10 +1696,11 @@ def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(ste
             events = read_annotations(here.annotations)
             if step == "tag":
                 append_annotations(here.annotations, name, [AnnotationEvent(words[0], words[1], "present", at, name)])
-            elif step == "say":
+            elif step in ("say", "agent"):
                 target, project = words
                 said = [
-                    AnnotationEvent.placing(target, p, at=at, by=name) for p in (None, project)[: 1 + bool(project)]
+                    AnnotationEvent.placing(target, p, at=at, by=name, by_agent=step == "agent")
+                    for p in (None, project)[: 1 + bool(project)]
                 ]
                 append_annotations(here.annotations, name, said)
             elif step == "exchange":
@@ -1702,17 +1716,21 @@ def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(ste
                 }
                 chosen = choose([], conversations, ["open"], device=name, server="work").chosen
                 known = {r for r, c in conversations.items() if c.place.project == "open" and c.place.by in KNOWN}
+                by_people = place_all(ran, Said.of(ev for ev in events if not ev.by_agent), lambda _sids: {})
+                assert known <= {one.ref for sid, one in ran.items() if by_people[sid].project == "open"}
                 hears = {"project:open", *known, *(at for ref in known for at in _OVER[ref])}
                 may_hear |= hears
                 push(here, stores["work"], chosen)
-                there, now = read_annotations(stores["work"].annotations), fold_annotations(events)
+                there = read_annotations(stores["work"].annotations)
                 assert {line.project for line in there} <= {"open", None}
                 assert {line.target for line in there} <= may_hear
                 own = {line for line in events if line.by == name}
                 assert {line for line in own if line.target in hears and line.project in (None, "open")} <= {*there}
-                for key, line in fold_annotations(there).items():
-                    if line.project is not None and line in events and now[key] in own:
-                        assert now[key].project == "open", "it goes on by what was taken back"
+                for by_agents in (False, True):
+                    now = fold_annotations(events, by_agents=by_agents)
+                    for key, line in fold_annotations(there, by_agents=by_agents).items():
+                        if line.project is not None and line in events and now[key] in own:
+                            assert now[key].project == "open", "it goes on by what was taken back"
 
 
 @pytest.mark.parametrize("lines", [0, 2], ids=["names alone", "a log that goes on"])

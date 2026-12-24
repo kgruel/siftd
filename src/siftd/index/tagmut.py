@@ -63,11 +63,15 @@ class _Word(NamedTuple):
     target: str
     tags: tuple[tuple[str, AnnotationState], ...] = ()
     projects: tuple[str | None, ...] = ()
+    by_agent: bool = False
 
     def events(self, *, at: str, by: str) -> list[AnnotationEvent]:
         return [
             *(AnnotationEvent(self.target, tag, state, at, by) for tag, state in self.tags),
-            *(AnnotationEvent.placing(self.target, project, at=at, by=by) for project in self.projects),
+            *(
+                AnnotationEvent.placing(self.target, project, at=at, by=by, by_agent=self.by_agent)
+                for project in self.projects
+            ),
         ]
 
 
@@ -99,12 +103,13 @@ class _Logs:
         """Write each in its account's log, or refuse before any is written; what is said in those accounts then."""
         words = list(words)
         heard, now = self.heard(dict.fromkeys(word.account for word in words)), datetime.now(UTC)
-        last = {account: fold_annotations(events) for account, events in heard.items()}
+        last = {account: (fold_annotations(ev), fold_annotations(ev, by_agents=True)) for account, ev in heard.items()}
         new: dict[str | None, list[AnnotationEvent]] = {account: [] for account in heard}
-        for account, target, tags, projects in words:
-            keys = [(target, tag) for tag, _ in tags] + [(target, None)] * bool(projects)
-            at = max([now, *(_just_after(last[account][key]) for key in keys if key in last[account])])
-            new[account] += _Word(account, target, tags, projects).events(at=format_utc_instant(at), by=self.actor)
+        for word in words:
+            keys = [(word.target, tag) for tag, _ in word.tags] + [(word.target, None)] * bool(word.projects)
+            before = [said[key] for said in last[word.account] for key in keys if key in said]
+            at = max([now, *map(_just_after, before)])
+            new[word.account] += word.events(at=format_utc_instant(at), by=self.actor)
         for account, events in new.items():
             append_annotations(self._folder(account), self.device, events)
         return {account: [*heard[account], *events] for account, events in new.items()}
@@ -380,20 +385,19 @@ def apply_tag_mutation(
         return _mutate_global_tag(conn, logs, eff_action, old_name, new_name, tag_name)
 
 
-def _said_directly(heard: _Heard, account: str | None, target: str) -> str | None:
-    """The project that is said of ``target`` itself."""
-    last = fold_annotations(event for event in heard[account] if event.target == target).get((target, None))
-    return last.project if last is not None else None
-
-
-def _placing(heard: _Heard, account: str | None, target: str, project: str | None) -> _Word | None:
+def _placing(heard: _Heard, account: str | None, target: str, project: str | None, *, by_agent: bool) -> _Word | None:
     """What is to be said so that ``target`` is in ``project``, or with None in none by a word of its own; None when
-    that is said already. Whatever was said before is taken back at the same instant, also by a machine that has not
-    heard of it: a server that is not to hear of this project still hears that another is over
-    (:mod:`siftd.capture.exchange`)."""
-    if _said_directly(heard, account, target) == project:
+    that is said already, or when it is an agent that would say it and a person has. Whatever was said before is taken
+    back at the same instant, also by a machine that has not heard of it: a server that is not to hear of this project
+    still hears that another is over (:mod:`siftd.capture.exchange`)."""
+    about = [event for event in heard[account] if event.target == target]
+    last = fold_annotations(about).get((target, None))
+    person, agent = last.project if last is not None else None, Said.of(about).by_agents.get(target)
+    if by_agent and (person is not None or agent == project):
         return None
-    return _Word(account, target, projects=(None,) if project is None else (None, project))
+    if not by_agent and person == project and (project is not None or agent is None):
+        return None
+    return _Word(account, target, projects=(None,) if project is None else (None, project), by_agent=by_agent)
 
 
 def _found(conn: sqlite3.Connection, ids: Iterable[str], only_of: str | None) -> list[sqlite3.Row]:
@@ -420,9 +424,13 @@ def say_project(
     places: Sequence[str] = (),
     accounts_dir: Path | None = None,
     only_of: str | None = None,
+    by_agent: bool = False,
 ) -> dict[str, Any]:
     """Say that ``conversations`` and ``places`` are in ``project``, all of them or none; with None, that what was said
     of each before holds no more, and it is where it is without that.
+
+    ``by_agent``: an agent says so, which it may of conversations alone. Where a person has put one of them, by itself
+    or with others, nothing is said of it; and what an agent takes back is what agents said.
 
     A conversation is found in the index by its id; ``own_ref`` is the whole reference of one of this machine's own
     instead, which need not be in there. A place is the reference of a folder or of a repository's address, with all
@@ -437,13 +445,21 @@ def say_project(
         project_ref(project)
     if not (conversations or own_ref or places):
         raise ValueError("name the conversations, the folder or the repository that this is about")
+    if by_agent and places:
+        raise ValueError("an agent says of a conversation which project it is in, not of a folder or a repository")
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
     with index_to_change(index_path, may_lack=not conversations) as conn:
         rows = _found(conn, conversations, only_of) if conn is not None else []
         about = [(row["owner"], str(row["canonical_ref"])) for row in rows]
         about += [(only_of, ref) for ref in (*([own_ref] if own_ref else ()), *places)]
         heard = logs.heard(dict.fromkeys(account for account, _ in about))
-        words = [word for account, ref in about if (word := _placing(heard, account, ref, project)) is not None]
+        by_people = {str(row["canonical_ref"]) for row in rows if row["project_by"] in ("said", "place")}
+        words = [
+            word
+            for account, ref in about
+            if not (by_agent and project is not None and ref in by_people)
+            and (word := _placing(heard, account, ref, project, by_agent=by_agent)) is not None
+        ]
         moved = 0
         if words:
             heard = logs.write(words)

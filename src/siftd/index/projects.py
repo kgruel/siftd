@@ -3,20 +3,25 @@ and what a server is sent all go by :func:`place_all`.
 
 A conversation is in one project at most. What decides it is the first of these that says anything:
 
-1. what is said of the conversation, or else of the one that sent it, the nearest first (``said``);
-2. what is said of its folder, of the folder of its repository, or of its repository's address, each with all that is
-   below it: the nearest wins, and a folder before an address (``place``);
-3. the repository it ran in, by its name (``repository``);
-4. where its folder is a place for worktrees, the project that the path of it names (``folder``);
-5. for an agent, whatever the conversation that sent it is in (``sender``);
-6. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
-7. its folder: what another log says of that which is no witness for the first six, such as one from ``siftd.db``; or,
+1. what a person says of the conversation, or else of the one that sent it, the nearest first (``said``);
+2. what a person says of its folder, of the folder of its repository, or of its repository's address, each with all that
+   is below it: the nearest wins, and a folder before an address (``place``);
+3. what an agent says of the conversation, or else of the one that sent it (``agent``), unless it says what is known;
+4. the repository it ran in, by its name (``repository``);
+5. where its folder is a place for worktrees, the project that the path of it names (``folder``);
+6. for an agent, whatever the conversation that sent it is in (``sender``);
+7. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
+8. its folder: what another log says of that which is no witness for the first seven, such as one from ``siftd.db``; or,
    where no log says so much as that there is no repository, what the folder is called (``folder``).
 
-The first three are known, and the others are guesses. That there is a repository is known from git, which was asked
-when the log was captured, from a remote or a branch that a log names, or from the folder above. What git says goes
-before what a path looks like, and a folder that is in no repository names no project. A path that is spelled so that it
-may lead elsewhere, as ``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
+What a person says is known, and so is the repository; the others are guesses. An agent's word is one too, for a text
+that it read may have talked it into that: it stands wherever the project is shown, and no server is sent anything for
+it. A person who takes back what was said takes back what agents said before that as well.
+
+That there is a repository is known from git, which was asked when the log was captured, from a remote or a branch that
+a log names, or from the folder above. What git says goes before what a path looks like, and a folder that is in no
+repository names no project. A path that is spelled so that it may lead elsewhere, as ``/w/api/../notes`` does, is no
+known folder: no rule is about it, and it has no name.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
 asked about it (:class:`Folders`). A log that came here from a server that is sent some projects only is no
@@ -32,11 +37,11 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
 
-from siftd.annotations import AnnotationEvent, fold_annotations
+from siftd.annotations import AnnotationEvent, fold_annotations, parse_utc_instant
 from siftd.ids import folder_ref, parse_target, repository_address, repository_ref
 from siftd.index.lineage import SessionIdentity, build_identity_lookup, candidate_parent_refs
 
-By = Literal["said", "place", "repository", "sender", "files", "folder", "elsewhere"]
+By = Literal["said", "place", "agent", "repository", "sender", "files", "folder", "elsewhere"]
 #: By what a project is known. What is not known by one of these is held back from a server for named projects.
 KNOWN: frozenset[str] = frozenset({"said", "place", "repository"})
 
@@ -142,22 +147,32 @@ class Placed:
     at: str | None = None
 
 
+def _is_after(word: AnnotationEvent, person: AnnotationEvent | None) -> bool:
+    """Whether an agent's ``word`` still counts beside what a ``person`` said last of the same conversation."""
+    if person is None:
+        return True
+    return person.project is None and parse_utc_instant(word.at) > parse_utc_instant(person.at)
+
+
 @dataclass(frozen=True, slots=True)
 class Said:
-    """What people say of projects, the last word on each thing."""
+    """What people say of projects, the last word on each thing; and what agents say where no person does."""
 
     sessions: Mapping[str, str] = field(default_factory=dict)  # the project, by the conversation's reference
     folders: Mapping[str, str] = field(default_factory=dict)
     repositories: Mapping[str, str] = field(default_factory=dict)  # by address
     tags: Mapping[str, Mapping[str, AnnotationEvent]] = field(default_factory=dict)  # by project
     rules: tuple[AnnotationEvent, ...] = ()  # of the folders and the repositories
+    by_agents: Mapping[str, str] = field(default_factory=dict)  # the project, by the conversation's reference
 
     @classmethod
     def of(cls, events: Iterable[AnnotationEvent]) -> Said:
+        events = list(events)
         placed: dict[str, dict[str, str]] = {"session": {}, "folder": {}, "repository": {}}
         tags: dict[str, dict[str, AnnotationEvent]] = {}
         rules: list[AnnotationEvent] = []
-        last = (ev for ev in fold_annotations(events).values() if ev.state == "present")
+        people = fold_annotations(events)
+        last = (ev for ev in people.values() if ev.state == "present")
         for ev in sorted(last, key=lambda ev: (ev.target, ev.tag or "")):
             if ev.tag is not None and ev.target.startswith("session:"):
                 continue
@@ -167,7 +182,12 @@ class Said:
             elif ev.project is not None:
                 placed[kind][name] = ev.project
                 rules += [ev] if kind != "session" else []
-        return cls(placed["session"], placed["folder"], placed["repository"], tags, tuple(rules))
+        by_agents = {
+            ev.target: ev.project
+            for ev in fold_annotations(events, by_agents=True).values()
+            if ev.project is not None and _is_after(ev, people.get((ev.target, None)))
+        }
+        return cls(placed["session"], placed["folder"], placed["repository"], tags, tuple(rules), by_agents)
 
     def of_folder(self, folder: str) -> Placed | None:
         """What the nearest rule says of ``folder``."""
@@ -342,7 +362,7 @@ class _Placing:
         self._ran_in: dict[tuple[object, ...], Placed | None] = {}
         self._of_folder: dict[tuple[str, str], str | None] = {}
         self._senders = _senders(facts)
-        self._said_above: dict[str, tuple[Placed | None, bool]] = {}
+        self._said_above: dict[By, dict[str, tuple[Placed | None, bool]]] = {"said": {}, "agent": {}}
 
     def all(
         self, files_of: Callable[[Collection[str]], Mapping[str, Touched]], wanted: Iterable[str]
@@ -370,40 +390,50 @@ class _Placing:
         """What is known of a conversation, or None when only a guess is left."""
         if (project := self._said.sessions.get(one.ref)) is not None:
             return Placed(project, "said", one.ref)
-        found, doubtful = self._said_of_senders(sid)
+        found, doubtful = self._said_of_senders(sid, self._said.sessions, "said")
         found = found or self._by_folder(one)
+        if (found is None or found.by == "repository") and self._said.by_agents:
+            word = self._by_an_agent(sid)
+            if word is not None and (found is None or word.project != found.project):
+                return word
         return replace(found, by="elsewhere") if found is not None and (doubtful or one.elsewhere) else found
 
-    def _said_of_senders(self, sid: str) -> tuple[Placed | None, bool]:
-        """What is said of the nearest conversation above this one of which anything is; and whether that is no more
+    def _by_an_agent(self, sid: str) -> Placed | None:
+        if (project := self._said.by_agents.get(ref := self._facts[sid].ref)) is not None:
+            return Placed(project, "agent", ref)
+        return self._said_of_senders(sid, self._said.by_agents, "agent")[0]
+
+    def _said_of_senders(self, sid: str, words: Mapping[str, str], by: By) -> tuple[Placed | None, bool]:
+        """What ``words`` say of the nearest conversation above this one of which they do; and whether that is no more
         than another machine's log makes of it. Of a log that came from a server that is sent some projects only,
         nobody knows what it said before, so with one of these on the way it is doubtful too that nothing is said."""
+        known = self._said_above[by]
         line, at, found = dict[str, None](), sid, None  # from this one up to the first that is known of
-        while found is None and at not in self._said_above and at not in line:
+        while found is None and at not in known and at not in line:
             line[at] = None
             up = self._senders[at]
-            if (ref := next((ref for ref in up.refs if ref in self._said.sessions), None)) is not None:
-                found = Placed(self._said.sessions[ref], "said", ref), False
+            if (ref := next((ref for ref in up.refs if ref in words), None)) is not None:
+                found = Placed(words[ref], by, ref), False
             elif up.sid is None:
                 found = None, False
-            elif (ref := self._facts[up.sid].ref) in self._said.sessions:
-                found = Placed(self._said.sessions[ref], "said", ref), up.foreign
+            elif (ref := self._facts[up.sid].ref) in words:
+                found = Placed(words[ref], by, ref), up.foreign
             else:
                 at = up.sid
         steps = list(line)
         if found is not None:
-            self._said_above[steps.pop()] = found
+            known[steps.pop()] = found
         elif at in line:  # They sent each other, and nothing is said of any.
             ring = steps[steps.index(at) :]
             del steps[-len(ring) :]
             received = any(self._facts[one].elsewhere for one in ring)
-            self._said_above |= dict.fromkeys(ring, (None, received))
+            known |= dict.fromkeys(ring, (None, received))
         for one in reversed(steps):
             up = self._senders[one]
-            place, doubtful = self._said_above[str(up.sid)]
+            place, doubtful = known[str(up.sid)]
             more = up.foreign if place is not None else self._facts[str(up.sid)].elsewhere
-            self._said_above[one] = place, doubtful or more
-        return self._said_above[sid]
+            known[one] = place, doubtful or more
+        return known[sid]
 
     def _by_folder(self, one: Facts) -> Placed | None:
         key = (one.device, one.folder, one.remote, one.repository, one.in_repository, one.outside, one.old)

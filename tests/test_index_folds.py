@@ -3879,6 +3879,14 @@ _LINES_ST = st.lists(
         st.sampled_from(["work", "home", "api", None]),
         at=st.integers(10, 20).map(lambda s: f"2026-12-09T12:00:{s}Z"),
         by=st.just("ada"),
+    )
+    | st.builds(
+        AnnotationEvent.placing,
+        st.integers(0, 6).map(lambda i: session_ref("claude_code", f"c{i}")),
+        st.sampled_from(["work", "home", "api", None]),
+        at=st.integers(10, 20).map(lambda s: f"2026-12-09T12:00:{s}Z"),
+        by=st.just("mcp"),
+        by_agent=st.just(True),
     ),
     max_size=6,
 )
@@ -3977,15 +3985,25 @@ def _goes_by_the_nearest_rule(
 )
 def test_the_last_word_on_each_thing_is_what_is_said(lines: list[AnnotationEvent]) -> None:
     """Of projects: which each conversation, folder and address is in, and what each project is tagged. Of two at one
-    instant, the one that names something holds. What a conversation is tagged is not said of a project."""
+    instant, the one that names something holds. What a conversation is tagged is not said of a project. What an agent
+    says counts where no person has said anything, or has taken back before that what was said."""
     last: dict[tuple[str, str | None], AnnotationEvent] = {}
+    of_agents: dict[str, AnnotationEvent] = {}
     for line in sorted(lines, key=lambda ev: (ev.at, ev.state == "present", ev.project or "")):
-        last[line.target, line.tag] = line
+        if line.by_agent:
+            of_agents[line.target] = line
+        else:
+            last[line.target, line.tag] = line
     there = [last[key] for key in sorted(last, key=repr) if last[key].state == "present"]
     said, places = Said.of(lines), [ev for ev in there if ev.tag is None]
     for kind, by_name in (("session", said.sessions), ("folder", said.folders), ("repository", said.repositories)):
         of_kind = [(parse_target(ev.target), ev.project) for ev in places]
         assert by_name == {name: project for (at, name), project in of_kind if at == kind}
+    assert said.by_agents == {
+        ref: ev.project
+        for ref, ev in of_agents.items()
+        if ev.project and ((person := last.get((ref, None))) is None or (not person.project and person.at < ev.at))
+    }
     assert set(said.rules) == {ev for ev in places if not ev.target.startswith("session:")}
     of_projects = [ev for ev in there if ev.target.startswith("project:")]
     assert {(name, tag): ev for name, tags in said.tags.items() for tag, ev in tags.items()} == {
@@ -3999,13 +4017,16 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
     drawn: list[dict[str, Any]], lines: list[AnnotationEvent], order: Any
 ) -> None:
     """Said of it, or else of the nearest that sent it; the nearest rule for its folder, for that of its repository, for
-    an address; the repository; the one that its folder would be a worktree of; whatever its sender is in; the files
-    most of its work was on, the changed ones first; and what its folder is called. Written here in the plainest way,
-    over an archive whose folders are known from logs of their own."""
+    an address; what an agent said of it, or else of the nearest that sent it; the repository; the one that its folder
+    would be a worktree of; whatever its sender is in; the files most of its work was on, the changed ones first; and
+    what its folder is called. Written here in the plainest way, over an archive whose folders are known from logs of
+    their own."""
     last: dict[str, AnnotationEvent] = {}
     for line in sorted(lines, key=lambda ev: (ev.at, ev.project is not None, ev.project or "")):
-        last[line.target] = line
+        if not line.by_agent:
+            last[line.target] = line
     said = {ref: ev.project for ref, ev in last.items() if ev.project is not None}
+    by_agents = Said.of(lines).by_agents  # test_the_last_word_on_each_thing_is_what_is_said
     folders = {ref.removeprefix("folder:"): name for ref, name in said.items() if ref.startswith("folder:")}
     addresses = {ref.removeprefix("repository:"): name for ref, name in said.items() if ref.startswith("repository:")}
     ref_of = [session_ref("claude_code", f"c{i}") for i in range(len(drawn))]
@@ -4032,14 +4053,20 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
         folder = path.rpartition("/")[0]
         return in_worktree() if folder == _WORKTREE else in_place(folder)
 
-    def known(i: int) -> Placed:
+    def spoken_of(i: int, words: Any, by: Any) -> Placed:
         up, seen = i, set()
         while up is not None and up not in seen:
-            if (project := said.get(of := session_ref("claude_code", f"c{up}"))) is not None:
-                return Placed(project, "said", of)
+            if (project := words.get(of := session_ref("claude_code", f"c{up}"))) is not None:
+                return Placed(project, by, of)
             seen.add(up)
             up = sender(up)
-        return in_place(drawn[i]["folder"]) if i < len(drawn) else Placed()
+        return Placed()
+
+    def known(i: int) -> Placed:
+        by_people, ran_in = spoken_of(i, said, "said"), in_place(drawn[i]["folder"]) if i < len(drawn) else Placed()
+        found = by_people if by_people.project else ran_in
+        word = spoken_of(i, by_agents, "agent") if found.by in (None, "repository") else Placed()
+        return word if word.project not in (None, found.project) else found
 
     def by_files(i: int) -> str | None:
         files = [path for path, changed in drawn[i]["files"] if changed] or [path for path, _ in drawn[i]["files"]]
@@ -4182,6 +4209,19 @@ def test_no_log_from_elsewhere_makes_a_project_known(
     for one in theirs:
         if one.elsewhere and one.ref not in Said.of(lines).sessions:
             assert placed[one.ref].by not in KNOWN
+
+
+@given(own=st.lists(_FORGED_ST, max_size=6, unique_by=lambda one: one.ref), lines=_LINES_ST)
+@settings(max_examples=400, deadline=None)
+def test_no_agent_makes_a_project_known_nor_speaks_over_a_person(
+    own: list[Facts], lines: list[AnnotationEvent]
+) -> None:
+    """Whatever agents say, beside what people do: what is known then was known without them, and what people said
+    stands. So no server is sent more, and nothing a person said is undone."""
+    people = [line for line in lines if not line.by_agent]
+    alone, placed = _placed(own, people), _placed(own, lines)
+    for ref, place in placed.items():
+        assert place == alone[ref] or (place.by not in KNOWN and alone[ref].by not in ("said", "place"))
 
 
 @given(
