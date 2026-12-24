@@ -1177,6 +1177,8 @@ def update_index(
     build_atlas: bool = True,
     survey: bool = True,
     on_whole: Callable[[WholeReason], None] | None = None,
+    stands_at: Path | None = None,
+    anew: Callable[..., RebuildResult] | None = None,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
@@ -1188,10 +1190,13 @@ def update_index(
     update that makes it.
 
     ``on_whole``: told, before a rebuild begins, why there is one where only this can say (:data:`WholeReason`).
+
+    A rebuild brings the index it has staged up to date with it: ``stands_at`` is where that is to stand, and ``anew``
+    is what makes the whole index instead of :func:`siftd.index.rebuild.rebuild_index`.
     """
 
     def _fallback() -> RebuildResult:
-        return idx_rebuild.rebuild_index(
+        return (anew or idx_rebuild.rebuild_index)(
             index_path=index_path,
             vault_dir=vault_dir,
             annotations_dir=annotations_dir,
@@ -1279,7 +1284,7 @@ def update_index(
         )
     except VaultError:
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
-    db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
+    db_id = hashlib.sha256(str((stands_at or index_path).resolve()).encode("utf-8")).hexdigest()
     leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     if (
         meta0.get("db_id") == db_id

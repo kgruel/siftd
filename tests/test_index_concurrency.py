@@ -31,7 +31,7 @@ from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Vault, VaultError
 from test_index_oracle import assert_indexes_equal
-from verify.helpers import DeterministicHashEmbedder, damage_account
+from verify.helpers import DeterministicHashEmbedder, HeldBuild, damage_account
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
@@ -287,6 +287,132 @@ def test_a_tag_on_an_empty_conversation_that_changes_meanwhile_counts_at_the_nex
     assert idx.stat().st_ino == stood
     rebuild_index(index_path=oracle, **where)
     assert_indexes_equal(idx, oracle)
+
+
+@pytest.mark.parametrize("whole", [rebuild_index, update_index])
+@pytest.mark.parametrize("what", ["erased", "captured and erased", "an account that went"])
+def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_before_it(
+    tmp_path: Path, whole: Callable[..., Any], what: str
+) -> None:
+    """Somebody was told that it is gone. The whole index is made in minutes, a rebuild's or an ingest's that finds an
+    index of another version, and what it had read by then is older than what stands."""
+    accounts, idx, oracle = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "oracle.db"
+    own, ada = Vault(tmp_path / "vault", "laptop"), Vault(account_dirs(accounts, "ada")[0], "laptop")
+    where: dict[str, Any] = {"vault_dir": own.root, "accounts_dir": accounts, "build_atlas": False}
+
+    def capture(vault: Vault, sid: str) -> Address:
+        log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, "Hold the lease", "2026-04-02T10:00:00Z")
+        return Address("laptop", capture_source(vault, claude_code.HARNESS, log, force=True).source)
+
+    said = [capture(own, sid) for sid in ("one", "two", "three")]
+    account_dirs(accounts, "bob")[0].mkdir(parents=True)
+    rebuild_index(index_path=idx, **where)
+    if what == "an account that went":
+        capture(ada, "hers")
+    elif what == "captured and erased":
+        said.append(capture(own, "late"))
+        update_index(index_path=idx, **where)
+    if whole is update_index:
+        with contextlib.closing(open_index_rw(idx, ensure_schema=False)) as conn, conn:
+            conn.execute("UPDATE index_meta SET value = '0' WHERE key = 'fold_version'")
+
+    build = HeldBuild(lambda: whole(index_path=idx, **where))
+    rebuild_index(index_path=idx, **where)
+    if what == "an account that went":
+        shutil.rmtree(ada.root.parent)
+    else:
+        erase_source(own, said[-1], reason="made up")
+    update_index(index_path=idx, **where)
+    told = {row["id"] for row in list_conversations(idx)["conversations"]}
+    made = build.go_on()
+    assert {row["id"] for row in list_conversations(idx)["conversations"]} == told
+    assert made.sessions_indexed == len(told) == (2 if what == "erased" else 3)
+    rebuild_index(index_path=oracle, **where)
+    assert_indexes_equal(idx, oracle)
+    stood = idx.stat().st_ino
+    update_index(index_path=idx, **where)
+    assert idx.stat().st_ino == stood
+
+
+def _is_held(idx: Path) -> bool:
+    with index_lock_path(idx).open("r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def test_a_rebuild_ends_however_steadily_the_index_changes_and_an_erasure_waits_for_no_more_than_an_update(
+    tmp_path: Path,
+) -> None:
+    """Each time it is told what has changed, something else is erased. The last time that waits, for this one update;
+    the logs that are as they were are read once."""
+    idx, oracle, vault = tmp_path / "index.db", tmp_path / "oracle.db", Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"vault_dir": vault.root, "annotations_dir": tmp_path / "tags", "build_atlas": False}
+    for i in range(8):
+        log = _write_cc_session(tmp_path / f"s{i}.jsonl", f"s{i}", "Hold the lease", "2026-04-02T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    left = [Address("laptop", f"claude_code/s{i}") for i in range(4)]
+    rounds: list[str] = []
+    waiting: list[Any] = []
+
+    def erase() -> None:
+        erase_source(vault, left.pop(), reason="made up")
+        update_index(index_path=idx, **where)
+
+    def telling(**inputs: Any) -> Any:
+        rounds.append("held" if _is_held(idx) else "beside")
+        told = update_index(**inputs)
+        if rounds[-1] == "beside":
+            erase()
+        else:
+            waiting.append(others.submit(erase))
+        return told
+
+    rebuild_index(index_path=idx, **where)
+    build = HeldBuild(lambda: rebuild_index(index_path=idx, **where))
+    erase()
+    with ThreadPoolExecutor(1) as others, patch("siftd.index.update.update_index", side_effect=telling):
+        made = build.go_on()
+        waiting[0].result(timeout=30)
+    assert (rounds, made.sessions_indexed, left) == (["beside", "beside", "held"], 5, [])
+    rebuild_index(index_path=oracle, **where)
+    assert_indexes_equal(idx, oracle)
+
+
+def test_an_index_that_nobody_can_bring_up_to_date_is_made_anew_and_after_three_times_left_as_it_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New prices are for a whole build alone, and here somebody sets them each time one was made with the old."""
+    vault_dir, ann_dir, _logs, idx, _sources = _seed_kill_corpus(tmp_path, count=2)
+    where: dict[str, Any] = {"vault_dir": vault_dir, "annotations_dir": ann_dir, "build_atlas": False}
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    prices = tmp_path / "config" / "siftd" / "pricing.toml"
+    prices.parent.mkdir(parents=True)
+    rises: list[int] = []
+
+    def meanwhile(*args: Any, **kwargs: Any) -> None:
+        if len(rises) < often:
+            rises.append(len(rises) + 1)
+            prices.write_text(
+                f'[[price]]\nmodel = "claude-sonnet-4-5-20250929"\nprovider = "anthropic"\n'
+                f"input_per_mtok = {rises[-1]}\noutput_per_mtok = 1\n"
+            )
+            with patch("siftd.index.schema.finalize_and_swap_index", finalize_and_swap_index):
+                rebuild_index(index_path=idx, **where)
+        finalize_and_swap_index(*args, **kwargs)
+
+    for often in (2, 5):
+        with patch("siftd.index.schema.finalize_and_swap_index", side_effect=meanwhile):
+            if often == 2:
+                assert rebuild_index(index_path=idx, **where).sessions_indexed == 2
+            else:
+                with pytest.raises(IndexBusyError, match="as it was left"):
+                    rebuild_index(index_path=idx, **where)
+        rebuild_index(index_path=tmp_path / "oracle.db", **where)
+        assert_indexes_equal(idx, tmp_path / "oracle.db")
+    assert rises == [1, 2, 3, 4, 5]
 
 
 @_MAKERS
