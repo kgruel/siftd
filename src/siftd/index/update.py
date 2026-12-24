@@ -16,7 +16,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1176,6 +1176,8 @@ def update_index(
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
     survey: bool = True,
+    stands_at: Path | None = None,
+    anew: Callable[..., RebuildResult] | None = None,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
@@ -1185,10 +1187,13 @@ def update_index(
     Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
     is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
     update that makes it.
+
+    A rebuild brings the index it has staged up to date with it: ``stands_at`` is where that is to stand, and ``anew``
+    is what makes the whole index instead of :func:`siftd.index.rebuild.rebuild_index`.
     """
 
     def _fallback() -> RebuildResult:
-        return idx_rebuild.rebuild_index(
+        return (anew or idx_rebuild.rebuild_index)(
             index_path=index_path,
             vault_dir=vault_dir,
             annotations_dir=annotations_dir,
@@ -1272,7 +1277,7 @@ def update_index(
         )
     except VaultError:
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
-    db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
+    db_id = hashlib.sha256(str((stands_at or index_path).resolve()).encode("utf-8")).hexdigest()
     leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     if (
         meta0.get("db_id") == db_id
