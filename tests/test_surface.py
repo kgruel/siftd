@@ -505,7 +505,9 @@ def test_a_log_that_cannot_be_read_is_left_out_and_said_each_time(
     assert (answer["ok"], entry["kind"], entry.get("owner")) == (False, LOG_DAMAGES[how], whose)
     assert entry["address"] in told["note"] and entry["address"] in siftd("doctor") and entry["why"] in siftd("doctor")
     if whose is None:
-        (held,) = [log for log in idx_query.captured_logs(index, folder, "hub")[0] if not log.current]
+        (held,) = [
+            log for log in idx_query.captured_logs(index, folder, tmp_path / "tags", "hub")[0] if not log.current
+        ]
         assert held.source == Address.parse(entry["address"]).source
 
     if how == "chunk":  # Nothing but reading the log again shows that its text is back.
@@ -1785,9 +1787,10 @@ def test_what_the_index_knows_of_a_log_goes_stale_and_never_speaks_for_a_copy(tm
         capture_vault.capture_source(Vault(vault_dir, device), HARNESSES[0], log, force=True)
 
     def known() -> dict[str, tuple[tuple[str | None, ...], bool]]:
-        logs, placed = idx_query.captured_logs(index, vault_dir, "laptop")
-        assert {place.project for place in placed.values()} >= {"api"}
-        return {log.source: (log.projects, log.current) for log in logs}
+        logs, conversations = idx_query.captured_logs(index, vault_dir, tmp_path / "tags", "laptop")
+        assert {one.place.project for one in conversations.values()} >= {"api"}
+        places = {log.source: [p.project if p.by != "elsewhere" else None for p in log.places] for log in logs}
+        return {log.source: (tuple(places[log.source]), log.current) for log in logs}
 
     assert HARNESSES[0].name == "claude_code"
     capture("laptop", "Capital", "/code/api", "one")

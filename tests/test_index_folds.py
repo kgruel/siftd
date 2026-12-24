@@ -9,7 +9,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
@@ -3584,9 +3584,12 @@ def _ran(folder: str | None, remote: str | None = None, branch: bool | None = No
     return Facts(ref=ref, harness="claude_code", external_id=ref, sid=str(name).replace("/", "."), **given_)
 
 
-def _placed(ran: Iterable[Facts], said: Iterable[AnnotationEvent] = (), **files: Any) -> dict[str, Placed]:
+def _placed(
+    ran: Iterable[Facts], said: Iterable[AnnotationEvent] = (), *, lost: Collection[str] = (), **files: Any
+) -> dict[str, Placed]:
     """Where each of ``ran`` is, by its reference, given the files that each touched."""
-    return place_all({one.ref: one for one in ran}, Said.of(said), lambda refs: {ref: files[ref] for ref in files})
+    by_ref = {one.ref: one for one in ran}
+    return place_all(by_ref, Said.of(said), lambda refs: {ref: files[ref] for ref in files}, lost=lost)
 
 
 @given(
@@ -3810,20 +3813,37 @@ _FORGED_ST = st.builds(
 @given(
     own=st.lists(_FORGED_ST, max_size=5, unique_by=lambda one: one.ref),
     forged=st.lists(
-        st.tuples(_FORGED_ST, st.sampled_from(["laptop", "bench"])), max_size=5, unique_by=lambda one: one[0].ref
+        st.tuples(_FORGED_ST, st.sampled_from(["laptop", "bench"]), st.booleans()),
+        max_size=5,
+        unique_by=lambda one: one[0].ref,
     ),
+    goes_on=st.booleans(),
     lines=_LINES_ST,
+)
+@example(  # Who sent c1 decided where c0 is, by what is said of c2, until the server put another log in its place.
+    own=[_ran("/c/api", name="c0", sent_by="c1"), _ran("/c/api", name="c1", sent_by="c2")],
+    forged=[(_ran("/c/api", name="c1"), "laptop", True)],
+    goes_on=True,
+    lines=[
+        AnnotationEvent.placing(at, project, at="2026-12-09T12:00:10Z", by="ada")
+        for at, project in ((session_ref("claude_code", "c2"), "home"), (folder_ref("/c/api"), "work"))
+    ],
 )
 @settings(max_examples=400, deadline=None)
 def test_no_log_from_elsewhere_makes_a_project_known(
-    own: list[Facts], forged: list[tuple[Facts, str]], lines: list[AnnotationEvent]
+    own: list[Facts], forged: list[tuple[Facts, str, bool]], goes_on: bool, lines: list[AnnotationEvent]
 ) -> None:
-    """Whatever a server that is sent some projects only gives this machine for its own logs, or for another machine's:
-    what is known here of a conversation is what would be without them, or less. Of theirs, only what a person says."""
+    """Whatever a server that is sent some projects only gives this machine for its own logs, or for another machine's,
+    also by way of a server that is sent everything, or puts in the place of what a log of this machine said: what is
+    known here of a conversation is what would be without them, or less. Of theirs, only what a person says."""
     alone = _placed(own, lines)
     refs = {one.ref for one in own}
-    theirs = [replace(one, device=at, elsewhere=at == "laptop") for one, at in forged if one.ref not in refs]
-    placed = _placed([*theirs, *own], lines)
+    theirs = [
+        replace(one, device=at, elsewhere=at == "laptop" or noted) for one, at, noted in forged if one.ref not in refs
+    ]
+    instead = {one.ref: replace(one, elsewhere=True) for one, _, _ in forged if goes_on}
+    lost = {"laptop"} if instead.keys() & refs else ()
+    placed = _placed([*theirs, *(instead.get(one.ref, one) for one in own)], lines, lost=lost)
     for ref, place in alone.items():
         assert placed[ref] == place or placed[ref].by not in KNOWN, "a log from elsewhere put it in a project"
     for one in theirs:

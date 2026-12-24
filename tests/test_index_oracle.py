@@ -38,8 +38,9 @@ from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
 from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_account, damage_store
 
-from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
+from siftd.capture.exchange import RECEIVED
 from siftd.capture.vault import spread_erasures
 from siftd.ids import (
     OLD_ROWS,
@@ -2197,14 +2198,14 @@ class NukeIndexMachine(RuleBasedStateMachine):
             append_annotations(self.here.ann_dir, device, [line])
         self._finish_durable_change(sync_now, only_new=True)
 
-    @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
-    def log_came_from_a_server_for_some_projects(self, pick: int, sync_now: bool) -> None:
-        """A log is noted to have come back from a server that is sent some projects only: it is no witness any more."""
+    @in_a_store(pick=st.integers(0, 30), whole=st.booleans(), sync_now=st.sampled_from([True, True, False]))
+    def log_came_from_a_server_for_some_projects(self, pick: int, whole: bool, sync_now: bool) -> None:
+        """A log is noted to have come from a server that is sent some projects only: it is no witness any more."""
         there = [(c.device, c.source) for s in self.here.vault_sessions.values() for c in s.copies.values()]
         if there:
             device, source = there[pick % len(there)]
-            with (self.here.vault_dir / "devices" / device / "returned.jsonl").open("a") as noted:
-                noted.write(json.dumps({"source": source}) + "\n")
+            with (self.here.vault_dir / "devices" / "laptop" / RECEIVED).open("a") as noted:
+                noted.write(json.dumps({"device": device, "source": source, "from": "work", "whole": whole}) + "\n")
             self._finish_durable_change(sync_now, only_new=True)
 
     @precondition(lambda self: self.index_path.is_file())
@@ -2463,6 +2464,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if ids or places:
             told = say_project(**who, project=project, conversations=ids, places=places)
             assert {one["id"] for one in told["conversations"]} == set(ids) and told["indexed"]
+            # Each takes back what was said before, in a line of its own: who is not told the project hears that.
+            lines = read_device_log(self.here.ann_dir / f"{SERVER}.jsonl")[-told["changed"] * (1 + bool(project)) :]
+            taken_back = {(line.target, line.at) for line in lines if line.project is None}
+            assert not told["changed"] or {(line.target, line.at) for line in lines} == taken_back
             if project is not None:
                 assert {(one["project"], one["project_by"]) for one in told["conversations"]} <= {(project, "said")}
             again = say_project(**who, project=project, conversations=ids, places=places)

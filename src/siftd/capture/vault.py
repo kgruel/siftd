@@ -992,15 +992,6 @@ def _read_erasures(vault: Reader) -> _Erasures:
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
 
 
-def returned_logs(vault_dir: Path | None) -> frozenset[tuple[str, str]]:
-    """The logs, each by its device and source, that came back here from a server that is sent some projects only, under
-    the name of the machine that captured them. What such a one says is no more than what that server says."""
-    found = set()
-    for path in vault_dir.glob("devices/*/returned.jsonl") if vault_dir is not None else ():
-        found |= {(path.parent.name, json.loads(line)["source"]) for line in path.read_bytes().splitlines()}
-    return frozenset(found)
-
-
 def erased_from(vault: Reader) -> set[tuple[str, str]]:
     """The sources that something was erased from, were it a line of an older generation, by device and source."""
     return {(gen.address.device, gen.address.source) for gen in _read_erasures(vault).generations}

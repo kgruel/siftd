@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO
@@ -16,7 +18,7 @@ from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import render_json
-from siftd.surface.sync import Choice, Pulled, Pushed, pull_from, push_to
+from siftd.surface.sync import GUESSED_BY, Choice, Guess, Pulled, Pushed, pull_from, push_to
 
 _OWN = "what this machine itself captured and tagged"
 
@@ -47,7 +49,8 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         description=(
             "Send a siftd server what this machine has captured, tagged and erased since the last push. What the "
             'server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
-            "projects by name. What was erased here is erased there too."
+            "projects by name. Such a server is not sent a conversation whose project is a guess, nor told the name of "
+            "any other project. What was erased here is erased there too."
         ),
         parents=[shared],
     )
@@ -168,17 +171,30 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     said = [f"{left.why}: it was left out" for left in done.left_out]
     if choice and choice.unknown:
         said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
-    if choice and choice.held_back:
+    if choice and choice.unread:
         said.append(
-            f"{choice.held_back:,} log{'' if choice.held_back == 1 else 's'} not sent, as the index does not say of "
-            "which project all of it is: `siftd ingest` reads what is new"
+            f"{_logs(choice.unread)} not sent, as the index has not read all of {_it(choice.unread)}: `siftd ingest` "
+            "reads what is new"
         )
     if choice and choice.mixed:
         said.append(
-            f"{choice.mixed:,} log{'' if choice.mixed == 1 else 's'} not sent, with sessions of these projects and "
-            "of others, or room for them (OpenCode keeps all of a person's in one file): siftd sends a log whole"
+            f"{_logs(choice.mixed)} not sent, with sessions of these projects and of others, or room for them "
+            "(OpenCode keeps all of a person's in one file): siftd sends a log whole"
+        )
+    if choice and choice.guesses and isinstance(done, Pushed) and not done.dry_run:
+        said.append(
+            f"{_conversations(len(choice.guesses))} not sent, as the project of {_it(len(choice.guesses))} is a guess: "
+            f"`siftd db push {done.remote} --dry-run` says which"
         )
     return said
+
+
+def _logs(count: int) -> str:
+    return f"{count:,} log{'' if count == 1 else 's'}"
+
+
+def _it(count: int) -> str:
+    return "it" if count == 1 else "them"
 
 
 def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
@@ -191,10 +207,16 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
     if isinstance(done, Pushed):
         out["dry_run"] = done.dry_run
     else:
-        out["erased"] = [asdict(log) for log in done.erased]
+        out["erased"], out["not_heard"] = [asdict(log) for log in done.erased], done.not_heard
     if choice:
         out["projects"] = [asdict(project) for project in choice.projects]
-        out["unknown_projects"], out["held_back"], out["mixed"] = choice.unknown, choice.held_back, choice.mixed
+        out["unknown_projects"] = choice.unknown
+        out["held_back"] = {
+            "unread": choice.unread,
+            "mixed": choice.mixed,
+            "in_no_project": choice.in_none,
+            "guessed": [asdict(guess) for guess in choice.guesses],
+        }
     return out
 
 
@@ -207,6 +229,12 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
             why = f": {log.reason}" if log.reason else ""
             what = f"some of {log.source}" if log.part else log.source
             lines.append(f"  {log.by} erased {what} on {done.remote}, and it is gone here too{why}")
+        if done.not_heard:
+            times = "once" if done.not_heard == 1 else f"{done.not_heard:,} times"
+            lines.append(
+                f"  Not taken in: {times} it says which project something is in. That decides what is sent to a server "
+                "for some projects, so only one that gets everything may say it"
+            )
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:
@@ -216,7 +244,29 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         for project in choice.projects:
             lines.append(f"  {project.name}: {project.sessions:,} here")
             lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
+        lines += _said_of_guesses(choice)
+        if choice.in_none:
+            lines.append(f"{_logs(choice.in_none)} here {'is' if choice.in_none == 1 else 'are'} in no project")
     return lines
+
+
+def _said_of_guesses(choice: Choice) -> list[str]:
+    if not choice.guesses:
+        return []
+    lines = ["Not to be sent, as it is a guess that they are of these projects:"]
+    for (project, by), found in sorted(_together(choice.guesses).items()):
+        lines.append(f"  {project}: {_conversations(len(found))} {GUESSED_BY[by]}")
+        folders = Counter(guess.folder for guess in found if guess.folder)
+        lines += [f"    {count:,} in {folder}" for folder, count in sorted(folders.items())]
+    lines.append("`siftd project NAME --folder PATH` says it of all in a folder, and `siftd project NAME ID` of one")
+    return lines
+
+
+def _together(guesses: Iterable[Guess]) -> dict[tuple[str, str], list[Guess]]:
+    found: dict[tuple[str, str], list[Guess]] = {}
+    for guess in guesses:
+        found.setdefault((guess.project, guess.project_by), []).append(guess)
+    return found
 
 
 def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:

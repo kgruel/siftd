@@ -35,19 +35,21 @@ from unittest.mock import patch
 
 import pytest
 from harnesslog.decoders import claude_code, codex_cli
-from hypothesis import event, given, settings
+from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Reader, Vault
 from rawcask.address import disk_name
 from verify.helpers import DAMAGES, LOG_DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
-from siftd.ids import account_folder, session_id, session_ref, workspace_id
-from siftd.index import RebuildResult, rebuild_index, resolve_session_id
+from siftd.capture.exchange import Chosen, ExchangeError, Store, pull, push
+from siftd.ids import account_folder, folder_ref, repository_ref, session_id, session_ref, workspace_id
+from siftd.index import RebuildResult, rebuild_index, resolve_session_id, update_index
 from siftd.index.query import (
     AmbiguousPrefixError,
     UnreadLog,
+    captured_logs,
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
@@ -66,6 +68,7 @@ from siftd.paths import account_dirs
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.sync import choose
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -1851,3 +1854,117 @@ def test_row_order_independence(case: tuple[Corpus, int]) -> None:
             assert get_workspace_detail(original, wid) == get_workspace_detail(shuffled, wid), path
         for model in models:
             assert get_stats_economy(original, model=model) == get_stats_economy(shuffled, model=model), model
+
+
+# --- What a server for some projects is sent ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Ran:
+    """A conversation of Claude Code, where it ran, and what git said of that when it was captured. One with a
+    ``parent`` is an agent that another sent."""
+
+    n: int
+    folder: str
+    parent: int | None
+    branch: str | None
+    remote: str | None
+    repository: str | None
+
+    @property
+    def ref(self) -> str:
+        return session_ref("claude_code", f"s{self.n}" if self.parent is None else f"s{self.parent}.a{self.n}")
+
+    def capture(self, root: Path, vault_dir: Path, device: str, turns: int = 1) -> tuple[str, str]:
+        """Captured by ``device``, which has its log under ``root``. The log's device and source."""
+        said = {"type": "user", "cwd": self.folder, "gitBranch": self.branch, "timestamp": "2026-04-01T10:00:00Z"}
+        who, name = {"sessionId": f"s{self.n}"}, f"s{self.n}.jsonl"
+        if self.parent is not None:
+            who = {"sessionId": f"s{self.parent}", "agentId": f"a{self.n}"}
+            name = f"s{self.parent}/subagents/agent-a{self.n}.jsonl"
+        log = root / device / "projects" / "-w" / name
+        log.parent.mkdir(parents=True, exist_ok=True)
+        message = {"role": "user", "content": f"Hold {self.n}"}
+        log.write_bytes(_jsonl({**said, **who, "uuid": f"u{self.n}-{t}", "message": message} for t in range(turns)))
+        facts = HostFacts(self.remote, repository=self.repository)
+        harness = HARNESSES["claude_code"]
+        return device, capture_source(Vault(vault_dir, device), harness, log, host_facts=facts, force=True).source
+
+
+def _ran(n: int, **known: str) -> Ran:
+    return Ran(n, "/w/api", None, **{"branch": None, "remote": None, "repository": None} | known)
+
+
+_RAN_ST = st.builds(
+    Ran,
+    n=st.integers(0, 4),
+    folder=st.sampled_from(["/w/api", "/w/api/docs", "/w/diary", "/w/diary/api", "/w/loose", "/tmp/x"]),
+    parent=st.sampled_from([None, None, None, 0, 1, 2]),
+    branch=st.sampled_from([None, "main"]),
+    remote=st.sampled_from([None, None, "git@host:me/api.git", "git@host:me/diary.git"]),
+    repository=st.sampled_from([None, None, "/w/api", "/w/diary"]),
+).filter(lambda ran: ran.n != ran.parent)
+_SAYS_ST = st.lists(
+    st.builds(
+        AnnotationEvent.placing,
+        st.integers(0, 4).map(lambda n: session_ref("claude_code", f"s{n}"))
+        | st.sampled_from(["/w", "/w/api", "/w/diary", "/w/loose"]).map(folder_ref)
+        | st.sampled_from(["host/me", "host/me/diary"]).map(repository_ref),
+        st.sampled_from(["api", "diary", None]),
+        at=st.integers(10, 59).map(lambda s: f"2026-04-02T12:00:{s}Z"),
+        by=st.just("ada"),
+    ),
+    max_size=4,
+)
+
+
+@given(
+    own=st.lists(_RAN_ST, min_size=1, max_size=5, unique_by=lambda ran: ran.n),
+    says=_SAYS_ST,
+    knows=st.booleans(),
+    forged=st.lists(st.tuples(_RAN_ST, st.sampled_from(["laptop", "bench"])), min_size=1, max_size=4),
+    forged_says=_SAYS_ST,
+)
+@example(  # One log says that the folder of the other is in another repository, until the server goes on in it.
+    own=[_ran(0, repository="/w/diary"), _ran(1, branch="main")],
+    says=[],
+    knows=True,
+    forged=[(_ran(0), "laptop")],
+    forged_says=[],
+)
+@settings(max_examples=60, deadline=None)
+def test_a_server_never_widens_what_it_is_sent(
+    own: list[Ran], says: list[AnnotationEvent], knows: bool, forged: list[tuple[Ran, str]], forged_says: list[Any]
+) -> None:
+    """Whatever it makes up and gives this machine, in the name of any: conversations, also as more of a log that it
+    has or as an agent's of one that it was not sent; where they ran; and lines of who said what is in which project.
+    Then it is sent no log, told of no conversation and of no folder that it would not have been before, but for tags
+    of the conversations that are here from nowhere else."""
+    with workdir() as root:
+        store = Store(root / "vault", root / "annotations", "laptop")
+        work = Store(root / "work" / "vault", root / "work" / "annotations", "work")
+        where = {"index_path": root / "index.db", "vault_dir": store.vault, "annotations_dir": store.annotations}
+        Vault(work.vault, "work")
+        kept = {ran.capture(root / "logs", store.vault, "laptop") for ran in own}
+        append_annotations(store.annotations, "laptop", says)
+        rebuild_index(**where, build_atlas=False)
+
+        def chosen() -> Chosen:
+            logs, conversations = captured_logs(**where, device="laptop")
+            return choose(logs, conversations, ["api"], device="laptop", server="work").chosen
+
+        before = chosen()
+        event(f"sent {len(before.logs)} of {len(kept)}, and it knows all names: {knows}")
+        # At worst it has every byte that this machine has, and so can go on where any log ends.
+        push(store, work, Chosen(kept, ()) if knows else before)
+        for ran, device in forged:
+            ran.capture(root / "logs", work.vault, device, turns=2)
+        for device in ("laptop", "bench", "work"):
+            append_annotations(work.annotations, device, forged_says)
+        with contextlib.suppress(ExchangeError):  # when it says something else of a log than this machine does
+            pull(store, work, sent_some="work")
+        update_index(**where, build_atlas=False)
+
+        after, refs = chosen(), {ran.ref for ran in own}
+        assert after.logs & kept <= before.logs and after.places <= before.places
+        assert after.refs & refs <= before.refs

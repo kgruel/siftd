@@ -64,7 +64,8 @@ from siftd.ids import (
     session_ref,
     workspace_id,
 )
-from siftd.index.query import CapturedLog, Placed
+from siftd.index.projects import KNOWN, Placed
+from siftd.index.query import CapturedLog, OwnConversation
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
     finalize_and_swap_index,
@@ -1002,41 +1003,59 @@ def test_a_client_that_runs_twice_in_a_sign_ins_life_renews_it_before_it_ends(
     assert not credential.due(began) and credential.due(began + life)
 
 
-_PLACED = st.dictionaries(
-    st.sampled_from("abcdef"),
-    st.sampled_from(["api", "notes", None]).map(lambda name: Placed(name, f"/code/{name}" if name else None, None)),
+_PLACE_ST = st.just(Placed()) | st.builds(
+    Placed, st.sampled_from(["api", "notes"]), st.sampled_from([*KNOWN, "sender", "files", "folder", "elsewhere"])
 )
 
 
 @given(
     logs=st.lists(
         st.builds(
-            CapturedLog,
+            lambda source, held, current: CapturedLog(source, tuple(held.values()), tuple(held), current),
             source=st.sampled_from(["claude_code/a", "claude_code/b", "aider/path-c", "opencode/d"]),
-            projects=st.lists(st.sampled_from(["api", "notes", None]), max_size=3).map(tuple),
+            held=st.dictionaries(st.sampled_from([f"session:x/{c}" for c in "abc"]), _PLACE_ST),
             current=st.booleans(),
         ),
         max_size=4,
         unique_by=lambda log: log.source,
     ),
-    placed=_PLACED,
+    conversations=st.fixed_dictionaries(
+        {
+            f"session:x/{c}": st.builds(
+                OwnConversation,
+                _PLACE_ST,
+                ran_in=st.frozensets(st.sampled_from(["folder:/w", "folder:/w/api", "repository:host"])),
+                given_by=st.frozensets(st.sampled_from(["work", "other"])),
+            )
+            for c in "abc"
+        }
+    ),
     names=st.sets(st.sampled_from(["api", "notes", "gone"]), min_size=1).map(sorted),
 )
 def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
-    logs: list[CapturedLog], placed: dict[str, Placed], names: list[str]
+    logs: list[CapturedLog], conversations: dict[str, OwnConversation], names: list[str]
 ) -> None:
-    choice = choose(logs, placed, names, device="laptop")
+    """And it is told of a conversation only what that has to do with: where it ran, and the names it was given. What
+    is not sent and is not plainly another project's is counted. A guess is said to be one, with its conversation."""
+    choice = choose(logs, conversations, names, device="laptop", server="work")
     silent = 0
     for log in logs:
-        projects = log.projects
-        known = log.current and None not in projects and not log.source.startswith("opencode/")
-        assert (("laptop", log.source) in choice.chosen.logs) is (
-            known and bool(projects) and set(projects) <= set(names)
-        )
-        silent += (known or log.source.startswith("opencode/")) and set(projects).isdisjoint(names)
-    # What is not sent and is not plainly another project's is counted
-    assert len(choice.chosen.logs) + choice.held_back + choice.mixed + silent == len(logs)
-    assert choice.chosen.refs == {ref for ref, place in placed.items() if place.project in names}
-    counts = {name: sum(place.project == name for place in placed.values()) for name in names}
+        projects = {place.project for place in log.places}
+        of_many = log.source.startswith("opencode/")  # which keeps the sessions of every project in one file
+        theirs = log.current and not of_many and bool(projects) and projects <= set(names)
+        known = all(place.by in KNOWN for place in log.places)
+        assert (("laptop", log.source) in choice.chosen.logs) is (theirs and known)
+        guessed = {session_id(ref) for ref, place in zip(log.refs, log.places, strict=True) if place.by not in KNOWN}
+        assert not theirs or guessed <= {guess.id for guess in choice.guesses}
+        plainly_not = projects.isdisjoint(names) and (of_many or (log.current and None not in projects))
+        silent += plainly_not or (theirs and not known)
+    assert len(choice.chosen.logs) + choice.unread + choice.mixed + choice.in_none + silent == len(logs)
+    assert all(guess.project in names and guess.project_by not in KNOWN for guess in choice.guesses)
+
+    of_them = {r: c for r, c in conversations.items() if c.place.project in names and c.place.by in KNOWN}
+    assert choice.chosen.refs == of_them.keys() | {r for r, c in conversations.items() if "work" in c.given_by}
+    assert choice.chosen.places == frozenset().union(*(c.ran_in for c in of_them.values()))
+    assert choice.chosen.projects == set(names)
+    counts = {name: sum(c.place.project == name for c in of_them.values()) for name in names}
     assert {p.name: p.sessions for p in choice.projects} == {name: count for name, count in counts.items() if count}
-    assert set(choice.unknown) == {name for name, count in counts.items() if not count}
+    assert set(choice.unknown) == set(names) - {c.place.project for c in conversations.values()}

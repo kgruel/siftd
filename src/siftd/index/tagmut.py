@@ -430,12 +430,12 @@ def _said_directly(heard: _Heard, account: str | None, target: str) -> str | Non
 
 def _placing(heard: _Heard, account: str | None, target: str, project: str | None) -> _Word | None:
     """What is to be said so that ``target`` is in ``project``, or with None in none by a word of its own; None when
-    that is said already. One project after another takes the first back too, at the same instant: a server that is not
-    to hear of the second still hears that the first is over (:mod:`siftd.capture.exchange`)."""
-    had = _said_directly(heard, account, target)
-    if had == project:
+    that is said already. Whatever was said before is taken back at the same instant, also by a machine that has not
+    heard of it: a server that is not to hear of this project still hears that another is over
+    (:mod:`siftd.capture.exchange`)."""
+    if _said_directly(heard, account, target) == project:
         return None
-    return _Word(account, target, projects=(project,) if had is None or project is None else (None, project))
+    return _Word(account, target, projects=(None,) if project is None else (None, project))
 
 
 def _found(conn: sqlite3.Connection, ids: Iterable[str], only_of: str | None) -> list[sqlite3.Row]:

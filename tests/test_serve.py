@@ -1494,7 +1494,8 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert not (tmp_path / "hub" / "accounts").exists()
 
         rc, out, _err = siftd("laptop", "db", "push", "hub", "--json")
-        assert rc == 0 and (json.loads(out)["sessions"], json.loads(out)["held_back"]) == (1, 0)
+        assert rc == 0 and json.loads(out)["sessions"] == 1
+        assert json.loads(out)["held_back"] == {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []}
         assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
@@ -1549,7 +1550,8 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert siftd("laptop", "db", "import")["conversations"] == 7
 
         sent = siftd("laptop", "db", "push", "hub")
-        assert (sent["sessions"], sent["held_back"], sent["mixed"]) == (4, 1, 0)  # one ran in no known repository
+        held_back = {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []}  # one is guessed to be in another
+        assert (sent["sessions"], sent["held_back"]) == (4, held_back)
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))
         assert siftd("bench", "db", "pull", "hub")["sessions"] == 4
@@ -1560,7 +1562,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         siftd("laptop", "ingest", "--skip-capture", "--no-atlas")
         assert [len(listed(m, "shared")) for m in ("laptop", "bench")] == [4, 4]
         sent = siftd("laptop", "db", "push", "hub")
-        assert (sent["sessions"], sent["held_back"]) == (1, 1)
+        assert (sent["sessions"], sent["held_back"]) == (1, held_back)
         assert siftd("laptop", "db", "push", "hub")["bytes"] == 0
 
         anyio.run(updates.updated)

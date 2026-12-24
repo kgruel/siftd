@@ -29,7 +29,13 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 from rawcask import Address, Generation, Reader, Vault, VaultError
 from verify.helpers import RoamSession
 
-from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
+from siftd.annotations import (
+    AnnotationEvent,
+    append_annotation,
+    append_annotations,
+    fold_annotations,
+    read_annotations,
+)
 from siftd.capture import (
     capture_source,
     encode_segment,
@@ -63,10 +69,13 @@ from siftd.capture.wire import (
     refusal_from_json,
     refusal_to_json,
 )
-from siftd.ids import OLD_KINDS, imported_source
+from siftd.ids import OLD_KINDS, folder_ref, imported_source, project_ref, repository_ref, session_id
+from siftd.index.projects import KNOWN, Facts, Said, place_all, places_over, where_it_ran
+from siftd.index.query import OwnConversation
 from siftd.paths import account_dirs
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.sync import choose
 
 PEOPLE = ("ada", "Bob B")  # who have an account on a server
 
@@ -1153,15 +1162,24 @@ class _Unreliable:
 
 _IMPORTS = _ROWS, _OLD_NAMES, _MORE = tuple(imported_source(f"session:{_OPEN}", kind) for kind in OLD_KINDS)
 _SHARED = (_OPEN, *_IMPORTS)
+#: What people say of projects, and the projects they may say of each: "open" is the one that work is sent. The open
+#: session ran in /w/open and the others in /w/secret, so of these and what is over them nobody says that they are open.
+_SAID_OF = {
+    f"session:{_OPEN}": ("open", "secret", None),
+    folder_ref("/w/open"): ("open", "secret", None),
+    folder_ref("/w"): ("secret", None),
+    folder_ref("/w/secret"): ("secret", None),
+    **{f"session:claude_code/{name}": ("secret", None) for name in _SPOKES},
+}
 
 
 class ExchangeMachine(RuleBasedStateMachine):
     """Two machines write, capture, import, erase, tag, push and pull, and are cut off at any point.
 
     Both have a session of their own and a copy of one session. Every line is written once, so its text names it. They
-    exchange with a hub that holds everything, and with ``work``, which may hold that one session only. Either may
-    import what an old database had of that session: its rows, whose text nobody can compare with the log's, by
-    themselves or beside the log, or its names alone.
+    exchange with a hub that holds everything, and with ``work``, which is sent one project: that one session's, until
+    somebody says that it is in another. Either may import what an old database had of that session: its rows, whose
+    text nobody can compare with the log's, by themselves or beside the log, or its names alone.
     """
 
     def __init__(self) -> None:
@@ -1177,7 +1195,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.count = 0
         self.written: dict[tuple[str, str], list[bytes]] = {}
         self.erased: set[bytes] = set()
-        self.tagged: list[AnnotationEvent] = []
+        self.lines: list[tuple[str, AnnotationEvent]] = []
+        self.clock = 0
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
 
     _names = (*_SPOKES, "hub", "work")
@@ -1267,9 +1286,36 @@ class ExchangeMachine(RuleBasedStateMachine):
     def tag_session(self, name: str, sid: str, tag: str, state: Literal["present", "absent"]) -> None:
         if name == "work" and sid != "Both":
             return  # nobody there sees another
-        at = f"2026-12-22T10:{len(self.tagged) // 60:02d}:{len(self.tagged) % 60:02d}Z"
-        args = {"target": f"session:claude_code/{sid}", "tag": tag, "state": state, "by": name, "at": at}
-        self.tagged.append(append_annotation(self.stores[name].annotations, name, **args))
+        self._say(name, AnnotationEvent(f"session:claude_code/{sid}", tag, state, self._now(), name))
+
+    @rule(name=st.sampled_from(_names), project=st.sampled_from(["open", "secret"]), tag=st.sampled_from("ab"))
+    def tag_project(self, name: str, project: str, tag: str) -> None:
+        if name != "work" or project == "open":
+            self._say(name, AnnotationEvent(project_ref(project), tag, "present", self._now(), name))
+
+    @rule(name=st.sampled_from(_names), said=st.sampled_from([(at, p) for at, all_ in _SAID_OF.items() for p in all_]))
+    def say_project(self, name: str, said: tuple[str, str | None]) -> None:
+        """As siftd says it: it takes back first what anybody said before, without a name."""
+        (target, project), at = said, self._now()
+        if name == "work" and (project == "secret" or "secret" in target or target.endswith(_SPOKES)):
+            return  # nobody there knows of it
+        self._say(name, AnnotationEvent.placing(target, None, at=at, by=name))
+        if project is not None:
+            self._say(name, AnnotationEvent.placing(target, project, at=at, by=name))
+
+    def _now(self) -> str:
+        self.clock += 1
+        return f"2026-12-22T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
+
+    def _say(self, name: str, line: AnnotationEvent) -> None:
+        append_annotations(self.stores[name].annotations, name, [line])
+        self.lines.append((name, line))
+
+    def _is_open(self, name: str) -> bool:
+        """Whether the shared session is in the project that work is sent, by what this machine has heard."""
+        said = Said.of(read_annotations(self.stores[name].annotations))
+        by_folder = said.of_folder("/w/open")
+        return said.sessions.get(f"session:{_OPEN}", by_folder.project if by_folder else "open") == "open"
 
     @rule(name=st.sampled_from(_SPOKES))
     def index(self, name: str) -> None:
@@ -1280,10 +1326,11 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     def _exchange(self, name: str, server: str, last: int = 0, *, answered: bool = True) -> None:
         there = cast(Store, _Unreliable(self.stores[server], last, answered=answered))
-        chosen = {at for at in self.indexed[name] if at[1] in _SHARED}
-        chosen = Chosen(logs=chosen, refs={f"session:{_OPEN}"} if chosen else set())
+        logs = {at for at in self.indexed[name] if at[1] in _SHARED and self._is_open(name)}
+        refs, places = ({f"session:{_OPEN}"}, {*map(folder_ref, ("/w/open", "/w", "/"))}) if logs else ((), ())
+        chosen = Chosen(logs, refs, projects=("open",), places=places)
         assert not push(self.stores[name], there, chosen if server == "work" else None).left_out
-        assert not pull(self.stores[name], there).left_out
+        assert not pull(self.stores[name], there, sent_some="work" if server == "work" else None).left_out
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1317,20 +1364,35 @@ class ExchangeMachine(RuleBasedStateMachine):
         reader = Reader(hub.vault)
         shared = [at for at in reader.sources() if at.source in _SHARED]
         there = [at for at in shared if any(text is not None for text in self._texts(reader, at))]
+        there = there if self._is_open("laptop") else []
         for at in there:
             assert self._texts(Reader(work.vault), at) == self._texts(reader, at)
         self._rows_go_with_the_conversation(reader, unsure)
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(self._texts(reader, at)))}
         for name, store in self.stores.items():
-            # A tag set on one server is told to the machines, and by them to no other server
-            other = {"hub": "work", "work": "hub"}.get(name)
-            said = [t for t in self.tagged if t.by != other and (name != "work" or t.target == f"session:{_OPEN}")]
-            if name != "work" or there:
+            # A tag set on one server is told to the machines, and by them to no other server. What work says of
+            # projects is told to nobody
+            others = {"hub": {"work"}, "work": {"hub"}}.get(name, set())
+            said = [line for by, line in self.lines if by not in others and (by != "work" or line.tag is not None)]
+            if name != "work":
                 assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(said)
+        self._work_heard_what_is_for_it(there != [])
+        for store in self.stores.values():
             Vault(store.vault, store.device).settle()
             for zst in store.vault.glob("chunks/*/*.zst"):
                 kept = set(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
                 assert not kept & (self.erased - spared)
+
+    def _work_heard_what_is_for_it(self, open_: bool) -> None:
+        """All the tags of the open project, and of its session; and it goes by no line about a project that a machine
+        has taken back since."""
+        at_work = {line for line in read_annotations(self.stores["work"].annotations) if line.by != "work"}
+        said = [line for by, line in self.lines if by in _SPOKES]
+        for_it = {project_ref("open"), *([f"session:{_OPEN}"] if open_ else [])}
+        assert {line for line in said if line.tag is not None and line.target in for_it} <= at_work
+        now = fold_annotations(said)
+        for key, line in fold_annotations(at_work).items():
+            assert line.project is None or now[key] == line
 
     def _rows_go_with_the_conversation(self, hub: Reader, unsure: set[Address]) -> None:
         """Where all that a machine has of it is erased, no machine keeps any rows of it; where it is erased in part, or
@@ -1364,10 +1426,13 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     @invariant()
     def work_hears_of_one_session_only(self) -> None:
-        """At any time, cut off or not: not a line, a tag or an erasure of another, not even in a chunk kept aside."""
+        """At any time, cut off or not: not a line, a tag or an erasure of another, not even in a chunk kept aside. Nor
+        the name of another project, or of a folder of one."""
         work = self.stores["work"]
         assert {at.source for at in Reader(work.vault).sources()} <= set(_SHARED)
-        assert {event.target for event in read_annotations(work.annotations)} <= {f"session:{_OPEN}"}
+        places = {folder_ref("/w/open"), folder_ref("/w"), project_ref("open")}
+        assert {event.target for event in read_annotations(work.annotations)} <= {f"session:{_OPEN}", *places}
+        assert not any(b"secret" in path.read_bytes() for path in work.annotations.glob("*"))
         logs = [path.read_text() for path in work.vault.glob(f"devices/*/{ERASURES}")]
         assert not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
         others = {text for (_, source), said in self.written.items() if source not in _SHARED for text in said}
@@ -1377,6 +1442,104 @@ class ExchangeMachine(RuleBasedStateMachine):
 
 TestExchange = ExchangeMachine.TestCase
 TestExchange.settings = settings(max_examples=60, stateful_step_count=25, deadline=None)
+
+
+#: Three conversations and all that they ran in, by its references: the first two in repositories of their own, and of
+#: the third no more is known than its folder, which is called as the first's project is.
+_RAN = {
+    "mine": ("/", "/w", "/w/open", "host", "host/org", "host/org/open"),
+    "hers": ("/", "/w", "/w/secret", "host", "host/org", "host/org/secret"),
+    "lost": ("/", "/x", "/x/open"),
+}
+_OVER = {
+    f"session:claude_code/{sid}": {(folder_ref if at.startswith("/") else repository_ref)(at) for at in over}
+    for sid, over in _RAN.items()
+}
+
+
+@st.composite
+def _words(draw: st.DrawFn) -> list[tuple[Any, ...]]:
+    """What people say of a few things, and where it goes meanwhile."""
+    of = draw(st.lists(st.sampled_from([*_OVER, *sorted(set().union(*_OVER.values()))]), min_size=1, max_size=3))
+    who = st.sampled_from([*_SPOKES, "hub"])
+    tagged = st.sampled_from([*_OVER, "project:open", "project:secret"])
+    step = st.one_of(
+        st.tuples(st.just("say"), who, st.sampled_from(of), st.sampled_from(["open", "open", "secret", None])),
+        st.tuples(st.just("tag"), who, tagged, st.sampled_from("ab")),
+        st.tuples(st.sampled_from(["push", "push", "exchange"]), st.sampled_from(_SPOKES)),
+    )
+    return draw(st.lists(step, min_size=3, max_size=16))
+
+
+def _moved(target: str) -> list[tuple[Any, ...]]:
+    push = ("push", "laptop")
+    return [("say", "laptop", target, "open"), push, ("say", "laptop", target, "secret"), push]
+
+
+@given(steps=_words())
+@example(steps=_moved("session:claude_code/mine"))
+@example(steps=_moved(folder_ref("/w/open")))
+@settings(max_examples=200, deadline=None)
+def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(steps: list[tuple[Any, ...]]) -> None:
+    """Two machines hold three conversations and say of them, and of what they ran in, which project they are in; they
+    exchange that with a hub, and push to a server that is sent the project called open. Every line there is about a
+    conversation that was known to be of that project when it came, or about what that ran in, and names no other. All
+    such lines of a machine are there once it has pushed, and none is in effect there that it has taken back."""
+    ran = {
+        session_id(ref): Facts(
+            **{"ref": ref, "harness": "claude_code", "external_id": sid, "sid": sid, "device": "laptop"},
+            **where_it_ran(
+                folder,
+                remote=None if sid == "lost" else f"git@host:org/{folder.rpartition('/')[2]}.git",
+                branch=None if sid == "lost" else "main",
+                repository=None,
+            ),
+        )
+        for sid, folder in (("mine", "/w/open"), ("hers", "/w/secret"), ("lost", "/x/open"))
+        for ref in (f"session:claude_code/{sid}",)
+    }
+    with tempfile.TemporaryDirectory(prefix="siftd_words_") as tmp:
+        stores = {
+            name: Store(Path(tmp, name, "vault"), Path(tmp, name, "tags"), name) for name in (*_SPOKES, "hub", "work")
+        }
+        for name, store in stores.items():
+            Vault(store.vault, name)
+        may_hear: set[str] = set()
+        for number, (step, name, *words) in enumerate(steps):
+            at, here = f"2026-12-22T10:00:{number:02d}Z", stores[name]
+            events = read_annotations(here.annotations)
+            if step == "tag":
+                append_annotations(here.annotations, name, [AnnotationEvent(words[0], words[1], "present", at, name)])
+            elif step == "say":
+                target, project = words
+                said = [
+                    AnnotationEvent.placing(target, p, at=at, by=name) for p in (None, project)[: 1 + bool(project)]
+                ]
+                append_annotations(here.annotations, name, said)
+            elif step == "exchange":
+                push(here, stores["hub"])
+                pull(here, stores["hub"])
+            else:
+                placed = place_all(ran, Said.of(events), lambda _sids: {})
+                conversations = {
+                    one.ref: OwnConversation(
+                        placed[sid], one.folder, one.remote, frozenset(places_over(one.folder, None, one.remote))
+                    )
+                    for sid, one in ran.items()
+                }
+                chosen = choose([], conversations, ["open"], device=name, server="work").chosen
+                known = {r for r, c in conversations.items() if c.place.project == "open" and c.place.by in KNOWN}
+                hears = {"project:open", *known, *(at for ref in known for at in _OVER[ref])}
+                may_hear |= hears
+                push(here, stores["work"], chosen)
+                there, now = read_annotations(stores["work"].annotations), fold_annotations(events)
+                assert {line.project for line in there} <= {"open", None}
+                assert {line.target for line in there} <= may_hear
+                own = {line for line in events if line.by == name}
+                assert {line for line in own if line.target in hears and line.project in (None, "open")} <= {*there}
+                for key, line in fold_annotations(there).items():
+                    if line.project is not None and line in events and now[key] in own:
+                        assert now[key].project == "open", "it goes on by what was taken back"
 
 
 _ROAM_STEPS = st.one_of(

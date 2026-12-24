@@ -526,7 +526,11 @@ def test_what_was_erased_is_not_shown_from_elsewhere_while_its_log_cannot_be_rea
         step(what)
     assert not listed()
     assert [log.kind for log in get_index_state(index).unread] == ["UnicodeEncodeError"]
-    (kept,) = [log for log in captured_logs(index, laptop.root, "laptop")[0] if log.source == source]
+    (kept,) = [
+        log
+        for log in captured_logs(index, laptop.root, laptop.root.parent / "tags", "laptop")[0]
+        if log.source == source
+    ]
     assert not kept.current  # so a push of some projects holds it back, and says so
     now = laptop.generation(Address("laptop", source))
     laptop.erase(replace(now.address, line=now.through_line), reason="the line that nobody can read")

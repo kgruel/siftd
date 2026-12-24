@@ -15,7 +15,7 @@ A conversation is in one project at most. What decides it is the first of these 
 The first three are known, and the others are guesses. A folder that is in no repository names no project.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
-asked about it (:class:`Folders`). A log that came back here from a server that is sent some projects only is no
+asked about it (:class:`Folders`). A log that came here from a server that is sent some projects only is no
 witness: what it says itself decides nothing that such a server is sent (``elsewhere``), and of folders it says nothing.
 """
 
@@ -87,7 +87,7 @@ class Facts:
     repository: str | None = None  # the folder of it, as git said when the log was captured
     in_repository: bool | None = None  # whether there is one, as far as anybody said when it ran or was captured
     old: bool = False  # from siftd.db: with a remote, its folder may be another checkout of the repository
-    elsewhere: bool = False  # the log came back from a server that is sent some projects only
+    elsewhere: bool = False  # the log came from a server that is sent some projects only
     sent_by: str | None = None  # what the log calls the conversation that sent this one, an agent
 
 
@@ -109,6 +109,15 @@ def where_it_ran(
         "repository": repository or None,
         "in_repository": True if named or repository else False if said_none else None,
     }
+
+
+def places_over(folder: str | None, repository: str | None, remote: str | None) -> Iterator[str]:
+    """The references of what a conversation ran in: its folder, that of its repository, the address of that, and all
+    that these are in. What is said of any of them may be said of the conversation."""
+    for path in (folder, repository):
+        yield from (ref for up in _upwards(path) if (ref := _ref(folder_ref, up))) if path else ()
+    if address := repository_address(remote):
+        yield from map(repository_ref, _upwards(address))
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,17 +303,19 @@ def place_all(
     files_of: Callable[[Collection[str]], Mapping[str, Touched]],
     *,
     only: Collection[str] | None = None,
+    lost: Collection[str] = (),
 ) -> dict[str, Placed]:
     """The project of each conversation of one account, by its id, or of ``only`` some of them by all that is known.
     ``files_of`` is asked once, for those that nothing else places. The order they come in decides which log is asked
-    first of a folder that two say different things of."""
-    placed = _Placing(facts, said).all(files_of, facts if only is None else only)
+    first of a folder that two say different things of. Of the machines that something is ``lost`` of that a log said of
+    a folder, only what people say is known."""
+    placed = _Placing(facts, said, lost).all(files_of, facts if only is None else only)
     return placed if only is None else {sid: placed[sid] for sid in only}
 
 
 class _Placing:
-    def __init__(self, facts: Mapping[str, Facts], said: Said) -> None:
-        self._facts, self._said = facts, said
+    def __init__(self, facts: Mapping[str, Facts], said: Said, lost: Collection[str]) -> None:
+        self._facts, self._said, self._lost = facts, said, lost
         self._of_device: dict[str, list[Facts]] = {}
         for one in facts.values():
             self._of_device.setdefault(one.device, []).append(one)
@@ -340,23 +351,25 @@ class _Placing:
         if (project := self._said.sessions.get(one.ref)) is not None:
             return Placed(project, "said", one.ref)
         found, doubtful = self._said_of_senders(sid)
-        found = found or self._by_folder(one)
+        if found is None and (found := self._by_folder(one)) is not None:
+            by_word = one.folder is not None and self._said.of_folder(one.folder) is not None
+            doubtful |= one.device in self._lost and not by_word
         return replace(found, by="elsewhere") if found is not None and (doubtful or one.elsewhere) else found
 
     def _said_of_senders(self, sid: str) -> tuple[Placed | None, bool]:
         """What is said of the nearest conversation above this one of which anything is; and whether that is no more
-        than another machine's log makes of it. Of a log that came back from a server that is sent some projects only,
+        than another machine's log makes of it. Of a log that came from a server that is sent some projects only,
         nobody knows what it said before, so with one of these on the way it is doubtful too that nothing is said."""
-        foreign, came_back, seen = False, False, {sid}
+        foreign, received, seen = False, False, {sid}
         while True:
             up = self._senders[sid]
             for ref in up.refs:
                 if ref in self._said.sessions:
                     return Placed(self._said.sessions[ref], "said", ref), foreign
             if up.sid is None or up.sid in seen:
-                return None, came_back
+                return None, received
             seen.add(sid := up.sid)
-            foreign, came_back = foreign or up.foreign, came_back or self._facts[sid].elsewhere
+            foreign, received = foreign or up.foreign, received or self._facts[sid].elsewhere
             if (ref := self._facts[sid].ref) in self._said.sessions:
                 return Placed(self._said.sessions[ref], "said", ref), foreign
 
@@ -457,7 +470,7 @@ class _Sender:
 
     refs: tuple[str, ...] = ()  # what it may be called, by the log of the one it sent
     sid: str | None = None  # which it is, if it is here
-    foreign: bool = False  # here only as another machine captured it, or as it came back
+    foreign: bool = False  # here only as another machine captured it, or as a server gave it
 
 
 def _senders(facts: Mapping[str, Facts]) -> dict[str, _Sender]:

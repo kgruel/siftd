@@ -16,7 +16,7 @@ from typing import Any
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent
-from siftd.capture.vault import returned_logs
+from siftd.capture.exchange import received_logs
 from siftd.ids import parse_target, project_ref, session_id
 from siftd.index.projects import Facts, Placed, Said, Touched, place_all, where_it_ran
 
@@ -27,7 +27,7 @@ _Line = tuple[str, str | None, str | None, str, str]  # the target, the tag or t
 def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str, vault_dir: Path | None) -> dict[str, Facts]:
     """Where each of ``account``'s conversations ran, by its id. What is read from ``siftd.db`` itself is of ``device``,
     this machine, as it is once that is imported."""
-    came_back = returned_logs(vault_dir)
+    received = received_logs(vault_dir)
     rows = conn.execute(
         "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.source_ref, "
         "s.workspace_path, s.git_remote, s.old_remote, s.repository, s.branch, "
@@ -53,7 +53,7 @@ def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str, vaul
                 repository=row["repository"],
             ),
             old=row["source_kind"] in _OLD_KINDS,
-            elsewhere=(row["source_device"], row["source_ref"]) in came_back,
+            elsewhere=(row["source_device"], row["source_ref"]) in received,
             sent_by=row["sent_by"],
         )
         for row in rows

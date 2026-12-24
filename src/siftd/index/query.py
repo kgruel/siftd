@@ -8,7 +8,7 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +18,7 @@ from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent, fold_annotations
+from siftd.capture.exchange import received_logs
 from siftd.capture.journal import journaled
 from siftd.capture.vault import erased_from
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
@@ -72,7 +73,7 @@ from siftd.index.fingerprints import (
 from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
 from siftd.index.placing import facts_of, told_of, touched_by_each
-from siftd.index.projects import KNOWN, Facts, Said, place_all
+from siftd.index.projects import Facts, Placed, Said, place_all, places_over
 from siftd.index.rebuild import tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
@@ -964,41 +965,90 @@ class CapturedLog:
     """What the index knows of one log that this machine captured."""
 
     source: str
-    #: The project of each conversation in it that something is said in. None where that is a guess, or the index knows
-    #: it from another copy of the log: that one may have been written in another folder. What was imported from
-    #: siftd.db is of the project its conversation is, whichever copy that goes by.
-    projects: tuple[str | None, ...]
+    #: Where each conversation in it is that something is said in. It is ``elsewhere`` that says so when the index goes
+    #: by another copy of the log, unless a person said it: that one may have been written in another folder. What was
+    #: imported from siftd.db is where its conversation is, whichever copy that goes by.
+    places: tuple[Placed, ...]
+    refs: tuple[str, ...]  # and the references of these
     current: bool  # whether that is what the vault holds of the log now, all of it: not of one that cannot be read
 
 
 @dataclass(frozen=True)
-class Placed:
-    """The project of a conversation of this machine's own index, None where that is a guess, and the folder and git
-    remote it goes by."""
+class OwnConversation:
+    """A conversation of this machine's own index, for whoever sends some of them to a server."""
 
-    project: str | None
-    folder: str | None
-    remote: str | None
+    place: Placed
+    folder: str | None = None
+    remote: str | None = None
+    ran_in: frozenset[str] = frozenset()  # the references of the folders and repositories that a rule may name
+    given_by: frozenset[str] = frozenset()  # the servers that all there is of it here came from, by their names here
 
 
-def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[CapturedLog], dict[str, Placed]]:
-    """The logs that ``device``, this machine, holds in its vault, and where each conversation of the index is placed,
-    by the reference that tags name it by. A log that is erased altogether is left out.
+def _ran_in(one: Facts, place: Placed) -> frozenset[str]:
+    """What a rule for a conversation may be about, and the one that put it in ``place``. Where its log is from a server
+    that is sent some projects only, that would be what the server says."""
+    if one.elsewhere:
+        return frozenset()
+    rule = {place.at} if place.by == "place" and place.at is not None else set()
+    return frozenset({*places_over(one.folder, one.repository, one.remote), *rule})
+
+
+def _of_servers(
+    received: Mapping[tuple[str, str], frozenset[str]], sources: Mapping[str, Any], facts: Iterable[Facts]
+) -> tuple[dict[str, frozenset[str]], set[str]]:
+    """Of logs that came from servers that are sent some projects only (:func:`received_logs`): the servers that all
+    there is of a conversation came from, by its reference; and the machines of which such a log stands in the index in
+    the place of one that this machine had, for that may have said more of a folder."""
+    if not received:
+        return {}, set()
+    given_by: dict[str, frozenset[str]] = {}
+    had: dict[str, set[str]] = {}
+    for key, kept in sources.items():
+        at, source = split_source_key(key)
+        for ref in decode_source_entry(source, kept).refs:
+            servers = received.get((at, source), frozenset())
+            given_by[ref] = given_by.get(ref, servers) & servers
+            had.setdefault(ref, set()).update(() if (at, source) in received else (at,))
+    lost = {device for (device, _), servers in received.items() if not servers}
+    return given_by, lost.union(*(had.get(one.ref, ()) for one in facts if one.elsewhere))
+
+
+def captured_logs(
+    index_path: Path, vault_dir: Path, annotations_dir: Path, device: str
+) -> tuple[list[CapturedLog], dict[str, OwnConversation]]:
+    """The logs that ``device``, this machine, holds in its vault, and each conversation of the index by the reference
+    that tags name it by. A log that is erased altogether is left out. Where they are goes by what people have said by
+    now, which the index may not have yet.
 
     IndexUnavailableError when the index could not note where its conversations came from: the next ingest does.
     """
+    said, received = Said.of(tag_events(None, annotations_dir, (), server=device)), received_logs(vault_dir)
     with ro_connection(index_path) as conn:
         record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
-        rows = conn.execute(
-            "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, s.project, s.project_by, s.workspace_path, "
-            "COALESCE(s.git_remote, s.old_remote) AS git_remote FROM sessions s WHERE s.owner IS NULL"
-        ).fetchall()
+        if (state := parse_inc_state(str(record[0]) if record else None)) is None:
+            raise IndexUnavailableError(_UNNOTED)
+        facts = facts_of(conn, None, device=device, vault_dir=vault_dir)
+        given_by, lost = _of_servers(received, state["sources"], facts.values())
+        places = place_all(facts, said, lambda sids: touched_by_each(conn, sids), lost=lost)
+        rows = conn.execute("SELECT id, source_device, source_ref FROM sessions WHERE owner IS NULL").fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
-    known = {str(row["ref"]): row["project"] if row["project_by"] in KNOWN else None for row in rows}
-    placed = {str(row["ref"]): Placed(known[row["ref"]], row["workspace_path"], row["git_remote"]) for row in rows}
-    read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): known[row["ref"]] for row in rows}
-    if (state := parse_inc_state(str(record[0]) if record else None)) is None:
-        raise IndexUnavailableError(_UNNOTED)
+    placed = {
+        one.ref: OwnConversation(
+            places[sid],
+            one.folder,
+            one.remote,
+            _ran_in(one, places[sid]),
+            given_by.get(one.ref, frozenset()),
+        )
+        for sid, one in facts.items()
+    }
+    read_from = {(row[1], row[2], facts[str(row[0])].ref) for row in rows}
+
+    def place_in(source: str, ref: str) -> Placed:
+        place = placed[ref].place if ref in placed else Placed()
+        by_this = place.by == "said" or (device, source, ref) in read_from or imported_ref(source) is not None
+        return place if by_this or place.by is None else replace(place, by="elsewhere")
+
     logs = []
     for key, now in scan_vault_fingerprints(vault_dir).fingerprints.items():
         at, source = split_source_key(key)
@@ -1006,14 +1056,10 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
             continue
         entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
         if entry is None or not entry.erased or (at, source) in unread:
-            said = entry.refs if entry is not None and not entry.erased else ()
-            refs = [ref for ref in said if ref not in state["unsaid"]]
-            if imported_ref(source) is not None:
-                projects = tuple(placed[ref].project for ref in refs if ref in placed)
-            else:
-                projects = tuple(read_from.get((device, source, ref)) for ref in refs)
+            named = entry.refs if entry is not None and not entry.erased else ()
+            refs = tuple(ref for ref in named if ref not in state["unsaid"])
             current = entry is not None and entry.fingerprint == now and (at, source) not in unread
-            logs.append(CapturedLog(source, projects, current))
+            logs.append(CapturedLog(source, tuple(place_in(source, ref) for ref in refs), refs, current))
     return logs, placed
 
 
