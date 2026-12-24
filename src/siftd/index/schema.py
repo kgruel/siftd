@@ -282,7 +282,6 @@ CREATE TABLE IF NOT EXISTS events (
     seq             INTEGER NOT NULL,             -- strict total order within session
     parent_event_id TEXT,
     external_id     TEXT,
-    capture_ref     TEXT,                         -- cap:<device>/<source>@<gen>:<line> or NULL
     timestamp       TEXT NOT NULL,                -- UTC Z
     model           TEXT,
     provider        TEXT,

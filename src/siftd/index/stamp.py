@@ -21,7 +21,8 @@ from siftd.pricing import PriceEntry
 # 9: and the logs that could not be read, which are left out.
 # 10: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
 #     siftd.db say of its repository.
-FOLD_VERSION = 10
+# 11: an event without an id of its own goes by its time, no longer by its place.
+FOLD_VERSION = 11
 
 
 def canonical_json(obj: Any) -> str:
