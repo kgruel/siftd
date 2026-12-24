@@ -37,7 +37,7 @@ from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.config import device_name
-from siftd.ids import canonical_sid, clean_remote, session_id, session_ref
+from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
@@ -461,7 +461,7 @@ def _read_legacy_session(
     if is_taken or cref not in account.old_names_erased:
         if ls.legacy_id and ls.legacy_id != sess_id:
             account.legacy_aliases[ls.legacy_id] = sess_id
-        if (remote := clean_remote(ls.git_remote)) is not None:
+        if (remote := ls.git_remote) is not None:
             account.old_remotes[cref] = min(remote, account.old_remotes.get(cref, remote))
         if ls.derived_tags:
             account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from siftd.ids import canonical_sid, session_ref
+from siftd.ids import canonical_sid, clean_remote, session_ref
 from siftd.legacy.reader import LegacySession, open_legacy_ro, read_legacy_conversations
 
 ROWS_VERSION = 1
@@ -191,6 +191,11 @@ class OldDatabase:
                 f"WHERE {of_kind}{column} IN ({', '.join('?' * len(part))})",
                 (*kinds, *part),
             )
+        if table == "workspaces" and "git_remote" in columns:  # The one cell that may hold a password.
+            at = columns.index("git_remote")
+            rows = [
+                (*row[:at], clean_remote(row[at]) if isinstance(row[at], str) else None, *row[at + 1 :]) for row in rows
+            ]
         return _Table(columns, rows)
 
 

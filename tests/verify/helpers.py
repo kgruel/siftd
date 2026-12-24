@@ -934,10 +934,10 @@ class RoamSession:
 
     TABLES = ("conversations", "entries", "tasks", "submissions")
 
-    def __init__(self, workers: Path, sid: str, *, folder: str = "/work/roam") -> None:
+    def __init__(self, workers: Path, sid: str, *, folder: str = "/work/roam", machine: str = "shed") -> None:
         self.path = workers / sid / "store.sqlite"
         self.path.parent.mkdir(parents=True)
-        self.folder, self._next = folder, 1
+        self.folder, self.machine, self._next = folder, machine, 1
         with self._commit() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE chord_store_schema (singleton INTEGER PRIMARY KEY, version INTEGER)")
@@ -973,7 +973,7 @@ class RoamSession:
         """Begin a conversation: the main one, or an agent's that ``by`` sent."""
         number = self._next
         self._put("conversations", None, {"id": number, **({"owner": {"conversationId": by}} if by else {})})
-        where = f"<machine>\nTools run on shed, in {self.folder}.\n</machine>"
+        where = f"<machine>\nTools run on {self.machine}, in {self.folder}.\n</machine>"
         message = {"role": "system", "content": "", "sections": {"machine": where}, "timestamp": self._at(self._next)}
         self._put("entries", number, {"kind": "pi.system", "model": [message]})
         return number

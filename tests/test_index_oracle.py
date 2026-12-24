@@ -1745,10 +1745,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @in_a_store(
-        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "erase_facts"]),
+        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "git_says_where", "erase_facts"]),
         pick=st.integers(0, 30),
         new_ws=st.sampled_from(WORKSPACES),
         new_remote=st.sampled_from(REMOTES),
+        new_repository=st.sampled_from([*WORKSPACES, "/work", "/home/ada", ""]),
         new_branch=st.sampled_from(BRANCHES),
         sync_now=st.sampled_from([True, False, False]),
     )
@@ -1758,6 +1759,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         pick: int,
         new_ws: str,
         new_remote: str | None,
+        new_repository: str,
         new_branch: str | None,
         sync_now: bool,
     ) -> None:
@@ -1802,6 +1804,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 extra_read_turn0=copy.extra_read_turn0,
                 turn0_end_sec=copy.turn0_end_sec,
             )
+        elif mode == "git_says_where":
+            vault, facts = Vault(self.here.vault_dir, copy.device), f"{copy.source}/facts.json"
+            with contextlib.suppress(VaultError):  # unless its facts are erased
+                doc = json.loads(vault.read(Address(copy.device, facts)))
+                doc["host_facts"]["repository"] = new_repository
+                vault.put(facts, json.dumps(doc).encode())
         else:
             vault = Vault(self.here.vault_dir, copy.device)
             erase_source(vault, Address(copy.device, f"{copy.source}/facts.json"), reason="oracle: erase facts")

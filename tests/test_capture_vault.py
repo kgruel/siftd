@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import gc
 import hashlib
 import json
@@ -960,39 +961,167 @@ def test_capture_all_discovers_all_nine_harnesses_and_respects_empty_roots(tmp_p
     assert len([*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="laptop")]) == 1
 
 
-def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> None:
-    non_git = tmp_path / "plain"
-    non_git.mkdir()
-    assert collect_host_facts(non_git, tz=ZoneInfo("UTC")) == HostFacts(None, None, ZoneInfo("UTC"))
-    assert collect_host_facts(None) == HostFacts()
+def _git(folder: Path, *args: str) -> None:
+    who = [flag for name in ("name=Test", "email=t@example.com") for flag in ("-c", f"user.{name}")]
+    subprocess.run(["git", *who, "-C", str(folder), *args], check=True, capture_output=True)
 
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "t@example.com",
-    }
-    subprocess.run(["git", "-C", str(repo), "init", "-b", "feat/envelope"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/repo.git"],
-        check=True,
-        capture_output=True,
+
+def _repository(folder: Path, remote: str | None = None, branch: str = "main") -> Path:
+    """A git repository with one commit."""
+    folder.mkdir(parents=True)
+    _git(folder, "init", "-b", branch)
+    if remote is not None:
+        _git(folder, "remote", "add", "origin", remote)
+    _git(folder, "commit", "--allow-empty", "-m", "init")
+    return folder
+
+
+def test_git_says_which_repository_a_folder_is_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The main folder of it, wherever a worktree of it stands. That there is none is something to know too, and is not
+    said where git cannot tell: the folder is gone."""
+    remote = "https://example.com/org/repo.git"
+    repo = _repository(tmp_path / "repo", remote, "feat/envelope")
+    (repo / "docs").mkdir()
+    _git(repo, "worktree", "add", str(tmp_path / "else" / "fix"))
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(_repository(tmp_path / "part")), "part")
+    _git(tmp_path, "clone", "--bare", str(repo), str(tmp_path / "bare.git"))
+    _git(tmp_path, "clone", "--bare", str(repo), str(tmp_path / "flat" / ".bare"))
+    for bare, work in ((tmp_path / "bare.git", tmp_path / "of-bare"), (tmp_path / "flat/.bare", tmp_path / "flat/fix")):
+        _git(bare, "worktree", "add", "-b", "other", str(work))
+    (tmp_path / "plain").mkdir()
+    places = (
+        ("repo", "repo"),
+        ("repo/docs", "repo"),
+        ("else/fix", "repo"),
+        ("repo/part", "repo/part"),
+        ("bare.git", "bare.git"),
+        ("of-bare", "bare.git"),
+        ("flat/fix", "flat"),
+        ("plain", ""),
+        ("gone", None),
     )
-    (repo / "README.md").write_text("hi\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=env)
+    for of_the_caller in (None, str(tmp_path / "part" / ".git")):  # as a hook of that repository would have it
+        with monkeypatch.context() as patched:
+            patched.setenv("GIT_DIR", of_the_caller) if of_the_caller else None
+            told = {folder: collect_host_facts(tmp_path / folder).repository for folder, _ in places}
+        assert told == {folder: str(tmp_path / at) if at else at for folder, at in places}
+    with (
+        monkeypatch.context() as patched
+    ):  # Of somebody else's repository git says nothing, which is not that none is there.
+        patched.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        assert collect_host_facts(repo) == HostFacts()
+    zone = ZoneInfo("UTC")
+    assert collect_host_facts(tmp_path / "plain", tz=zone) == HostFacts(tz=zone, repository="")
+    assert collect_host_facts(None) == collect_host_facts(tmp_path / "gone") == HostFacts()
+    assert collect_host_facts(repo, tz=zone) == HostFacts(remote, "feat/envelope", zone, str(repo))
+    _git(repo, "checkout", "--detach", "HEAD")
+    assert collect_host_facts(repo) == HostFacts(remote, None, None, str(repo))
 
-    hf = collect_host_facts(repo, tz=ZoneInfo("UTC"))
-    assert hf == HostFacts(git_remote="https://example.com/org/repo.git", branch="feat/envelope", tz=ZoneInfo("UTC"))
 
-    # Detached HEAD reports branch=None rather than literal "HEAD"
-    subprocess.run(["git", "-C", str(repo), "checkout", "--detach", "HEAD"], check=True, capture_output=True)
-    hf_detached = collect_host_facts(repo)
-    assert hf_detached.git_remote == "https://example.com/org/repo.git"
-    assert hf_detached.branch is None
+def _every_byte(vault_dir: Path) -> bytes:
+    """All that a vault has, also what it keeps compressed."""
+    vault = Reader(vault_dir)
+    kept = [
+        vault.read(replace(at, generation=n + 1))
+        for at in vault.sources()
+        for n in range(vault.generation(at).address.generation)
+    ]
+    return b"\n".join([*kept, *(path.read_bytes() for path in vault_dir.rglob("*") if path.is_file())])
+
+
+def test_where_a_conversation_ran_is_asked_when_its_log_is_captured_and_kept(tmp_path: Path) -> None:
+    """Of every harness whose logs say a folder, whichever way they do. It stays known when the folder is gone, and for
+    the lines that come after. The address of the remote is kept without the token that stands in it: that is in no
+    file of the vault, of the index, or of a server that is sent all of it."""
+    token = "ghp_" + "Zx81Qw" * 6
+    remote = "https://example.com/org/siftd.git"
+    repo = _repository(tmp_path / "code" / "siftd", remote.replace("//", f"//ada:{token}@"))
+    ran_in = tmp_path / "else" / "fix"
+    _git(repo, "worktree", "add", str(ran_in))
+    logs = tmp_path / "logs"
+    corpus = {name: path for name, (path, _) in _build_all_9_harness_corpus(logs).items()}
+    stated = ("/home/dev/app", "/test/workspace", "/work/ag-repo", "/work/vs-proj")
+    for path in [*logs.rglob("*.json*")]:
+        path.write_text(functools.reduce(lambda text, at: text.replace(at, str(ran_in)), stated, path.read_text()))
+    corpus["aider"] = Path(shutil.move(corpus["aider"], ran_in))
+    for name, machine in (("pi_roam", "This device"), ("elsewhere", "shed")):
+        roam = RoamSession(tmp_path / name, name, folder=str(ran_in), machine=machine)
+        roam.ask(1, "Count the trays")
+        roam.answer(1, "Twelve")
+        corpus[name] = roam.path
+
+    vault = Vault(tmp_path / "vault", device="laptop")
+    harnesses = {harness.name: harness for harness in HARNESSES}
+
+    def captured() -> dict[str, HostFacts]:
+        told = {}
+        for name, path in corpus.items():
+            harness = harnesses["pi_roam" if name == "elsewhere" else name]
+            done = capture_source(vault, harness, path, force=True)
+            told[name] = replace(reconstruct_bundle(vault, harness, done.address).host_facts, tz=None)
+        return told
+
+    first = captured()
+    none = {"opencode": HostFacts(), "elsewhere": HostFacts()}  # Which of its folders, and on which machine.
+    branch = {name: "fix" for name in ("aider", "antigravity_cli", "vscode")}  # The other logs say it, or nobody did.
+    assert first == {name: HostFacts(remote, branch.get(name), None, str(repo)) for name in corpus} | none
+    before = _every_byte(vault.root)
+    assert captured() == first and _every_byte(vault.root) == before
+
+    kept = shutil.move(corpus["aider"], logs)
+    _git(repo, "worktree", "remove", "--force", str(ran_in))
+    corpus.pop("aider"), first.pop("aider"), shutil.rmtree(repo)
+    with corpus["claude_code"].open("ab") as log:
+        log.write(corpus["claude_code"].read_bytes().splitlines()[-1].replace(b'"sa-1"', b'"sa-2"') + b"\n")
+    assert Path(kept).is_file() and captured() == first
+
+    server = Store(tmp_path / "server" / "vault", tmp_path / "server" / "tags", "server")
+    push(Store(vault.root, tmp_path / "tags", "laptop"), server)
+    assert b"example.com/org/siftd" in _every_byte(server.vault)
+    for vault_dir in (vault.root, server.vault):
+        assert token.encode() not in _every_byte(vault_dir)
+
+
+def test_git_is_asked_once_and_again_of_a_log_that_goes_on(tmp_path: Path) -> None:
+    """What was so when a conversation ran is not what is so today, so an idle log keeps what was said, and nothing
+    that was known is lost to an answer that says less. Of a log that was erased git is not asked, until that goes on;
+    of one that a siftd captured which did not ask, it is."""
+    repo, path = _repository(tmp_path / "repo", "git@example.com:org/one.git"), tmp_path / "s.jsonl"
+    vault = Vault(tmp_path / "vault", device="laptop")
+
+    def said(*, goes_on: bool = False) -> tuple[str | None, str | None]:
+        if goes_on:
+            line = {"type": "user", "uuid": f"u{path.exists() and path.stat().st_size}", "sessionId": "s"}
+            line |= {"cwd": str(repo), "message": {"role": "user", "content": "go on"}}
+            with path.open("ab") as log:
+                log.write(_jsonl_bytes([line | {"timestamp": "2026-12-09T10:00:00Z"}]))
+        done = capture_source(vault, claude_code.HARNESS, path, force=True)
+        facts = reconstruct_bundle(vault, claude_code.HARNESS, done.address).host_facts
+        return facts.git_remote, facts.repository
+
+    one, two = (("git@example.com:org/one.git", str(repo)), ("git@example.com:org/two.git", str(repo)))
+    assert said(goes_on=True) == one
+    _git(repo, "remote", "set-url", "origin", two[0])
+    assert (said(), said(goes_on=True)) == (one, two)
+    shutil.rmtree(repo / ".git")
+    assert (said(goes_on=True), said()) == (two, two)
+
+    facts = Address("laptop", "claude_code/s/facts.json")
+    doc = json.loads(vault.read(facts))
+    doc["host_facts"] = {"git_remote": "https://ada:hunter2@example.com/org/old.git", "branch": None, "tz": None}
+    vault.put(facts.source, json.dumps(doc).encode())
+    assert said() == ("https://example.com/org/old.git", "")
+    assert b"hunter2" not in vault.read(facts)
+
+    _git(repo, "init")
+    erase_source(vault, Address("laptop", "claude_code/s"), reason="test")
+    assert (said(), said(goes_on=True)) == ((None, None), (None, str(repo)))
+    path, log = repo / ".aider.chat.history.md", Address("laptop", "aider/x")  # which says by where it is where it ran
+    shutil.copy2(FIXTURES / path.name, path)
+    for at in (str(repo), None):
+        done = capture_source(vault, aider.HARNESS, path, source_id="x", force=True)
+        assert reconstruct_bundle(vault, aider.HARNESS, done.address).host_facts.repository == at
+        erase_source(vault, log, reason="test")
 
 
 def test_missing_file_and_naming_helpers(tmp_path: Path) -> None:
@@ -1721,25 +1850,9 @@ def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Pa
 
 
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
-    repo = tmp_path / "git_proj"
-    repo.mkdir()
-    git_env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "t@example.com",
-    }
-    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "remote", "add", "origin", "git@example.com:team/proj.git"],
-        check=True,
-        capture_output=True,
-    )
+    repo = _repository(tmp_path / "git_proj", "git@example.com:team/proj.git")
     aider_file = repo / ".aider.chat.history.md"
     shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
-    subprocess.run(["git", "-C", str(repo), "add", ".aider.chat.history.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=git_env)
 
     # VS Code session pointing at the same git repo via workspace.json
     vs_root = tmp_path / "vs" / "workspaceStorage"
@@ -1761,7 +1874,7 @@ def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tm
     for item in res:
         h = aider.HARNESS if item.source.startswith("aider/") else vscode.HARNESS
         env = reconstruct_bundle(vault, h, item.address)
-        assert env.host_facts == HostFacts(git_remote="git@example.com:team/proj.git", branch="main", tz=tz)
+        assert env.host_facts == HostFacts("git@example.com:team/proj.git", "main", tz, str(repo))
 
     # Explicit identity_path override round-trips identically to open_file
     custom_id_path = "/canonical/team/proj/.aider.chat.history.md"

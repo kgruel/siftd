@@ -2055,6 +2055,16 @@ def test_a_worktree_is_in_its_project_once_the_archive_knows_the_project(tmp_pat
     assert {r["workspace"]: r.get("git_remote") for r in rows} == remotes
     assert not any("git_remote" in r for r in list_conversations(index)["conversations"])
 
+    # What git said of the folder when the log was captured, by a siftd that kept the address with its credentials.
+    facts = Address("laptop", f"{capture('d', '/else/spike')}/facts.json")
+    doc = json.loads(vault.read(facts))
+    doc["host_facts"] |= {"repository": "/w/pile", "git_remote": "https://ada:hunter2@github.com/org/bpile"}
+    vault.put(facts.source, json.dumps(doc).encode())
+    assert projects() == {place: [], "/w/pile": ["pile"], "/else/spike": ["pile"]}
+    remotes = {w["path"]: w["git_remote"] for w in list_workspaces(index)["workspaces"]}
+    assert remotes["/else/spike"] == "https://github.com/org/bpile"
+    assert b"hunter2" not in index.read_bytes()
+
     # A running session is where it will be once it is in the index: by what that knows of the folders, or as it has it.
     said = {"ref": session_ref("claude_code", "new"), "harness": "claude_code", "external_id": "new", "sid": "new"}
     new = Facts(**said, device="laptop", folder="/w/pile/src")

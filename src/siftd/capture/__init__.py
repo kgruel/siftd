@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from siftd.capture.host import HostFacts, collect_host_facts
 from siftd.capture.vault import (
     ENVELOPE_VERSION,
     IMPORTS,
@@ -10,13 +11,11 @@ from siftd.capture.vault import (
     DecodedEnvelope,
     ErasedPolicy,
     Format,
-    HostFacts,
     OldRows,
     ScannedSource,
     capture_all,
     capture_source,
     classify_vault_source,
-    collect_host_facts,
     encode_segment,
     erase_source,
     erase_sources,

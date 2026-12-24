@@ -26,7 +26,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from typing import Literal
+from typing import Any, Literal
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.ids import folder_ref, parse_target, repository_address, repository_ref
@@ -89,6 +89,26 @@ class Facts:
     old: bool = False  # from siftd.db: with a remote, its folder may be another checkout of the repository
     elsewhere: bool = False  # the log came back from a server that is sent some projects only
     sent_by: str | None = None  # what the log calls the conversation that sent this one, an agent
+
+
+def where_it_ran(
+    folder: str | None, *, remote: str | None, branch: str | None, repository: str | None
+) -> dict[str, Any]:
+    """What is known of the place of a conversation, as :class:`Facts` take it: from the ``branch`` its log names, and
+    from what git said of the folder when the log was captured, where ``repository`` is no text for none.
+
+    What is in a home folder that is a repository is not of that one, so neither is that one's remote its own."""
+    if repository and folder and folder != repository and _HOME.fullmatch(repository):
+        if repository in _upwards(folder):
+            remote, repository = None, None
+    named = branch not in (None, "", NO_BRANCH)
+    said_none = branch == NO_BRANCH or repository == ""
+    return {
+        "folder": folder,
+        "remote": remote,
+        "repository": repository or None,
+        "in_repository": True if named or repository else False if said_none else None,
+    }
 
 
 @dataclass(frozen=True, slots=True)

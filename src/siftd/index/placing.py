@@ -18,18 +18,10 @@ from rawcask import normalize_device
 from siftd.annotations import AnnotationEvent
 from siftd.capture.vault import returned_logs
 from siftd.ids import parse_target, project_ref, session_id
-from siftd.index.projects import NO_BRANCH, Facts, Placed, Said, Touched, place_all
+from siftd.index.projects import Facts, Placed, Said, Touched, place_all, where_it_ran
 
 _OLD_KINDS = ("legacy", "imported")
 _Line = tuple[str, str | None, str | None, str, str]  # the target, the tag or the project, when, and by whom
-
-
-def in_repository(branch: str | None, repository: str | None = None) -> bool | None:
-    """Whether a conversation ran in a repository: by the branch its log names, or by what git said of its folder when
-    the log was captured, which is no text where there is none. None when neither says."""
-    if branch and branch != NO_BRANCH:
-        return True
-    return False if branch or repository == "" else None if repository is None else True
 
 
 def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str, vault_dir: Path | None) -> dict[str, Facts]:
@@ -51,13 +43,15 @@ def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str, vaul
             external_id=str(row["external_id"]),
             sid=str(row["sid"]),
             device=str(row["source_device"] or here),
-            folder=row["workspace_path"],
-            # Of a row that was imported from siftd.db, what that said last.
-            remote=(row["old_remote"] if row["source_kind"] in _OLD_KINDS else None)
-            or row["git_remote"]
-            or row["old_remote"],
-            repository=row["repository"] or None,
-            in_repository=in_repository(row["branch"], row["repository"]),
+            **where_it_ran(
+                row["workspace_path"],
+                # Of a row that was imported from siftd.db, what that said last.
+                remote=(row["old_remote"] if row["source_kind"] in _OLD_KINDS else None)
+                or row["git_remote"]
+                or row["old_remote"],
+                branch=row["branch"],
+                repository=row["repository"],
+            ),
             old=row["source_kind"] in _OLD_KINDS,
             elsewhere=(row["source_device"], row["source_ref"]) in came_back,
             sent_by=row["sent_by"],

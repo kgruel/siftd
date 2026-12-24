@@ -147,7 +147,7 @@ from siftd.index.lineage import (
     resolve_session_links,
     select_primary_parent,
 )
-from siftd.index.projects import KNOWN, Facts, Placed, Said, place_all
+from siftd.index.projects import KNOWN, Facts, Placed, Said, place_all, where_it_ran
 from siftd.index.stamp import (
     FOLD_VERSION,
     build_stamp,
@@ -3616,6 +3616,30 @@ def test_a_dashed_name_that_spells_two_folders_is_neither() -> None:
     )
     assert _placed([place, one, other])[place.ref] == Placed()
     assert _placed([place, other])[place.ref].project == "a-b"
+
+
+def test_where_a_conversation_ran_is_told_by_its_log_and_by_git() -> None:
+    """The branch that a log names, and where git said the repository is, or that there is none. A home folder that is
+    a repository has only itself in it, and worktrees of it elsewhere."""
+    remote, silent = "host/me/dots", {"repository": None, "in_repository": None}
+    for folder, branch, repository, told in (
+        ("/w/x", None, None, silent),
+        ("/w/x", "main", None, silent | {"in_repository": True}),
+        ("/w/x", "HEAD", None, silent | {"in_repository": False}),
+        ("/w/x", None, "", silent | {"in_repository": False}),
+        ("/w/x", "main", "", silent | {"in_repository": True}),
+        ("/w/x", "HEAD", "/w", {"repository": "/w", "in_repository": True}),
+        ("/home/ada", None, "/home/ada", {"repository": "/home/ada", "in_repository": True}),
+        ("/tmp/fix", None, "/home/ada", {"repository": "/home/ada", "in_repository": True}),
+        ("/home/ada/notes", None, "/home/ada", silent),
+        ("/home/ada/notes", "main", "/home/ada", silent | {"in_repository": True}),
+        (None, None, None, silent),
+    ):
+        its_own = remote if folder != "/home/ada/notes" else None
+        assert where_it_ran(folder, remote=remote, branch=branch, repository=repository) == {
+            **{"folder": folder, "remote": its_own},
+            **told,
+        }
 
 
 def test_a_folder_goes_by_what_siftd_db_says_of_it_as_a_guess() -> None:

@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 from rawcask import normalize_device
 
+from siftd.capture.host import Git
 from siftd.ids import normalize_workspace_path, parse_session_ref
 from siftd.index._rules import (
     conversation_title,
@@ -24,8 +25,7 @@ from siftd.index._rules import (
     task_line,
 )
 from siftd.index.lineage import SentAgent
-from siftd.index.placing import in_repository
-from siftd.index.projects import Facts
+from siftd.index.projects import Facts, where_it_ran
 from siftd.index.query import places_of_running
 from siftd.index.single import SessionIndex
 from siftd.peek.board import WATCH_S, WINDOW_S, LiveBoard, LiveReading, LiveRow
@@ -43,6 +43,7 @@ class Archive(NamedTuple):
     annotations_dir: Path
     vault_dir: Path | None
     device: str
+    git: Git = Git(keep_s=60)  # which says of the folder of a running conversation what will be captured with its log
 
     def places(self, running: Collection[Facts]) -> dict[str, dict[str, Any]]:
         return places_of_running(
@@ -53,19 +54,21 @@ class Archive(NamedTuple):
             device=self.device,
         )
 
-    def facts(self, ref: str, *, folder: str | None, branch: str | None, sent_by: str | None, **known: Any) -> Facts:
+    def facts(
+        self, ref: str, *, folder: str | None, branch: str | None, sent_by: str | None, remote: str | None = None
+    ) -> Facts:
         """What is known of where a running session runs, as the archive will know it."""
         harness, sid = parse_session_ref(ref)
+        folder = normalize_workspace_path(folder) if folder and folder.strip() else None
+        here = self.git.of(Path(folder) if folder is not None else None)
         return Facts(
             ref=ref,
             harness=harness,
             external_id=sid,
             sid=sid,
             device=normalize_device(self.device),
-            folder=normalize_workspace_path(folder) if folder and folder.strip() else None,
-            in_repository=in_repository(branch),
             sent_by=sent_by,
-            **known,
+            **where_it_ran(folder, remote=remote or here.git_remote, branch=branch, repository=here.repository),
         )
 
 

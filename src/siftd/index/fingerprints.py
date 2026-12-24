@@ -20,7 +20,7 @@ from rawcask import Address, Generation, Reader, VaultError
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
 from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, name_of
-from siftd.ids import OLD_NAMES, clean_remote, imported_ref, parse_session_ref
+from siftd.ids import OLD_NAMES, imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
     OldNames,
@@ -330,6 +330,7 @@ def fold_conversations(
             cache_key=ckey,
             git_remote=env.host_facts.git_remote,
             fallback_branch=env.host_facts.branch,
+            repository=env.host_facts.repository,
             erased_lines=len(env.erased_lines),
             account=account,
         )
@@ -382,9 +383,13 @@ def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account:
     found = read_rows(vault.read(log.generation.address if log.generation is not None else addr))
     of_what = 1 if addr.source.partition("/")[0] == OLD_NAMES else 2
     said = [
-        OldNames(ref, (old.legacy_id,), old.derived_tags, ((of_what, addr.device, remote),) if remote else ())
+        OldNames(
+            ref,
+            (old.legacy_id,),
+            old.derived_tags,
+            ((of_what, addr.device, remote),) if (remote := old.git_remote) else (),
+        )
         for old in found
-        for remote in (clean_remote(old.git_remote),)
     ]
     sessions = (
         fold_old_conversation(old, pricing, ref=ref, kind="imported", at=(addr.device, addr.source), account=account)
