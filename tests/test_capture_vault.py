@@ -67,6 +67,7 @@ from siftd.capture.exchange import (
 )
 from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
 from siftd.ids import OLD_NAMES, OLD_ROWS, imported_source
+from siftd.index.fingerprints import scan_vault_fingerprints
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -790,7 +791,9 @@ def test_whole_source_erase_sweeps_envelope_children_and_blobs(tmp_path: Path) -
     assert exc_info.value.code == "erased"
 
 
-def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(tmp_path: Path) -> None:
+def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ag_root = tmp_path / "ag_root"
     cid = "bbbbbbbb-1111-2222-3333-444444444444"
     logs_dir = ag_root / "brain" / cid / ".system_generated" / "logs"
@@ -826,6 +829,12 @@ def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
     with pytest.raises(VaultError) as exc_info:
         reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, erased_policy="error")
     assert exc_info.value.code == "erased"
+
+    # The index has seen what stands beside each log, and does not go through the whole vault for each again
+    (log,) = scan_vault_fingerprints(vault.root).logs.values()
+    monkeypatch.setattr(Reader, "sources", lambda *_, **__: pytest.fail("the whole vault for one log"))
+    env_known = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, beside=log.beside)
+    assert env_known.bundle.side == env_fallback.bundle.side
 
 
 # ---------------------------------------------------------------------------

@@ -646,11 +646,13 @@ def _read_side(
     declared_roles: set[str],
     side_manifest: dict[str, dict[str, Any]] | None,
     *,
+    beside: Iterable[Address] | None,
     erased_policy: ErasedPolicy,
     lay_out: Mapping[str, Path] = MappingProxyType({}),
 ) -> tuple[dict[str, bytes | dict[str, bytes] | None], tuple[str, ...]]:
     """What stands beside the log at ``at``, by role, and what of it is erased. A role in ``lay_out`` goes into the
-    file named there, as large as a log may be; of all the others no more is held than :data:`MAX_BESIDE`."""
+    file named there, as large as a log may be; of all the others no more is held than :data:`MAX_BESIDE`. The
+    sources are looked for in the whole vault unless the manifest names them, or whoever knows them all does."""
     side: dict[str, bytes | dict[str, bytes] | None] = {role: None for role in declared_roles}
     erased_roles: list[str] = []
     room = MAX_BESIDE
@@ -695,7 +697,7 @@ def _read_side(
         return side, tuple(erased_roles)
 
     side_prefix = f"{at.source}/side/"
-    for side_at in vault.sources(device=at.device, prefix=side_prefix):
+    for side_at in vault.sources(device=at.device, prefix=side_prefix) if beside is None else beside:
         parts = side_at.source[len(side_prefix) :].split("/")
         if len(parts) == 1:
             role = unquote(parts[0])
@@ -724,6 +726,7 @@ def _reconstruct_blob_bundle(
     source_path_str: str | None,
     host_facts: HostFacts,
     side_manifest: dict[str, dict[str, Any]] | None,
+    beside: Iterable[Address] | None,
     erased_policy: ErasedPolicy,
 ) -> DecodedEnvelope:
     if gen.shape != "blob":
@@ -742,11 +745,13 @@ def _reconstruct_blob_bundle(
         staged_path.parent.mkdir(parents=True, exist_ok=True)
         with open(staged_path, "wb") as out:
             out.writelines(blocks)
-        beside = {
+        lay_out = {
             "opencode": {"wal": staged_path.with_name(staged_path.name + "-wal")},
             "vscode": {"workspace": root_dir / "workspace.json"},
         }.get(harness.name, {})
-        _, erased_side_roles = _read_side(vault, at, set(), side_manifest, erased_policy=erased_policy, lay_out=beside)
+        _, erased_side_roles = _read_side(
+            vault, at, set(), side_manifest, beside=beside, erased_policy=erased_policy, lay_out=lay_out
+        )
         bundle = Bundle(harness=harness, path=staged_path)
     except BaseException:
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -765,9 +770,11 @@ def reconstruct_bundle(
     peel_unterminated: bool = True,
     erased_policy: ErasedPolicy = "tombstone",
     generation: Generation | None = None,
+    beside: Iterable[Address] | None = None,
 ) -> DecodedEnvelope:
     """Reconstruct a :class:`harnesslog.Bundle` purely from ``vault`` (headless when ``tail=False``). Only a
-    :class:`rawcask.Vault` knows of a tail."""
+    :class:`rawcask.Vault` knows of a tail. Whoever has scanned the vault knows the sources ``beside`` this one, and
+    saves going through all of them for each log."""
     if erased_policy not in ("tombstone", "error"):
         raise ValueError(f"unknown erased_policy: {erased_policy!r}")
     if generation is not None and (generation.address.device != at.device or generation.address.source != at.source):
@@ -786,6 +793,7 @@ def reconstruct_bundle(
             source_path_str=source_path_str,
             host_facts=host_facts,
             side_manifest=side_manifest,
+            beside=beside,
             erased_policy=erased_policy,
         )
     if gen.shape != "lines":
@@ -823,7 +831,7 @@ def reconstruct_bundle(
     erased_lines.sort()
 
     side, erased_side_roles = _read_side(
-        vault, at, set(harness.side_inputs(source_path)), side_manifest, erased_policy=erased_policy
+        vault, at, set(harness.side_inputs(source_path)), side_manifest, beside=beside, erased_policy=erased_policy
     )
     bundle = Bundle(
         harness,
@@ -893,9 +901,12 @@ def _compared(
         for at in vault.sources():
             for name in _copy_names(at.source) & wanted:
                 named.setdefault(name, []).append(at)
+    copies: dict[Address, list[Generation]] = {}  # by source: a database has one for each time that it was captured
     for gen in gens:
         for at in dict.fromkeys(at for name in sorted(_copy_names(gen.address.source)) for at in named.get(name, ())):
-            for copy in _unless_damaged(vault, at, unsure, _generations, at):
+            if at not in copies:
+                copies[at] = _unless_damaged(vault, at, unsure, _generations, at)
+            for copy in copies[at]:
                 if copy.address != gen.address and copy.shape == gen.shape:
                     yield from _unless_damaged(vault, copy.address, unsure, compare, gen, copy)
 

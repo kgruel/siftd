@@ -133,6 +133,7 @@ class Log:
     address: Address
     generation: Generation | None
     unread: Unread | None = None
+    beside: tuple[Address, ...] = ()  # the sources of what stood beside it
 
 
 class VaultScan(NamedTuple):
@@ -277,7 +278,8 @@ def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
             fingerprints[key] = f"!{damage}:{item.generation.input_key if item.generation is not None else ''}"
             continue
         unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
-        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown)
+        beside = tuple(Address(at.device, at.source) for at in (side.address for _, side in item.side_generations))
+        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside)
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
         )
@@ -396,7 +398,7 @@ def decode_vault_source(
     if not isinstance(harness, Harness):
         return _decode_imported(vault, log, pricing, account=account)
     try:
-        env = cap_vault.reconstruct_bundle(vault, harness, addr, generation=log.generation)
+        env = cap_vault.reconstruct_bundle(vault, harness, addr, generation=log.generation, beside=log.beside)
     except VaultError as exc:
         if exc.code != "erased":
             raise
