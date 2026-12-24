@@ -822,7 +822,7 @@ def test_live_routes_show_what_runs_where_the_server_reads_its_logs(
 
     with TestClient(app=create_app(**where, live=desk)) as client:  # No auth: everybody who can ask may read.
         (told,) = client.get("/api/v1/live").json()["sessions"]
-        assert (told["id"], told["project"], told["git_remote"]) == (row["id"], None, None)
+        assert (told["id"], told["project"], told["git_remote"]) == (row["id"], "workspace", None)
         # What is said of its folder holds as soon as it is said, before any index has the conversation.
         at_once = {"at": "2026-12-20T10:00:00Z", "by": "ada"}
         rule = AnnotationEvent.placing(folder_ref(str(Path(row["workspace"]).parent)), "kit", **at_once)

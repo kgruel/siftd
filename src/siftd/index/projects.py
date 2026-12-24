@@ -8,9 +8,11 @@ A conversation is in one project at most. What decides it is the first of these 
    below it: the nearest wins, and a folder before an address (``place``);
 3. the repository it ran in, by its name (``repository``);
 4. for an agent, whatever the conversation that sent it is in (``sender``);
-5. the project that most of the files are in that it changed, or, if it changed none, read (``files``).
+5. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
+6. its folder: what another log says of that which is no witness for the first five, such as one from ``siftd.db``; or,
+   where no log says so much as that there is no repository, what the folder is called (``folder``).
 
-The first three are known, and the last two are guesses. A folder that is in no repository names no project.
+The first three are known, and the others are guesses. A folder that is in no repository names no project.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
 asked about it (:class:`Folders`). A log that came back here from a server that is sent some projects only is no
@@ -23,13 +25,14 @@ import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Literal
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.ids import folder_ref, parse_target, repository_address, repository_ref
 from siftd.index.lineage import SessionIdentity, build_identity_lookup, candidate_parent_refs
 
-By = Literal["said", "place", "repository", "sender", "files", "elsewhere"]
+By = Literal["said", "place", "repository", "sender", "files", "folder", "elsewhere"]
 #: By what a project is known. What is not known by one of these is held back from a server for named projects.
 KNOWN: frozenset[str] = frozenset({"said", "place", "repository"})
 
@@ -39,8 +42,10 @@ _INSIDE = re.compile(r"(.*/[^/]+)/\.claude/worktrees/.+")
 _SHELF = re.compile(r"(.*)/\.worktrees/(.+)")
 _SPELLED = re.compile(r".*/\.subtask/workspaces/([^/]+)--\d+(?:/.*)?")
 _LENT = re.compile(r".*/\.gemini/antigravity-cli/worktrees/[^/]+/.+")
+_SHELVES = re.compile(r".*/(?:\.worktrees|\.subtask/workspaces|(?:\.claude|antigravity-cli)/worktrees)(?:/.*)?")
 # A home folder may be a repository, of dot files. What is in it is not of that one.
-_HOME = re.compile(r"/|/root|(?:/var)?/(?:home|Users)(?:/[^/]+)?")
+_HOME = re.compile(r"/|/root|(?:/var|/System/Volumes/Data)?/(?:home|Users)(?:/[^/]+)?")
+_PASSING = re.compile(r"(?:.*/)?(?:tmp|temp)(?:/.*)?|(?:/private)?/var/folders/.*", re.IGNORECASE)
 #: What Claude Code writes for the branch where there is no repository, and git for one that is on no branch.
 NO_BRANCH = "HEAD"
 
@@ -80,7 +85,7 @@ class Facts:
     folder: str | None = None
     remote: str | None = None  # of its repository
     repository: str | None = None  # the folder of it, as git said when the log was captured
-    in_repository: bool = False  # whether the log names a branch
+    in_repository: bool | None = None  # whether there is one, as far as anybody said when it ran or was captured
     old: bool = False  # from siftd.db: with a remote, its folder may be another checkout of the repository
     elsewhere: bool = False  # the log came back from a server that is sent some projects only
     sent_by: str | None = None  # what the log calls the conversation that sent this one, an agent
@@ -149,15 +154,17 @@ class Repository:
 
 
 class Folders:
-    """What the logs that one machine captured say of its folders: which are in a repository, and in which."""
+    """What the logs that one machine captured say of its folders: which are in a repository, and in which. What
+    ``siftd.db`` says of them may be of another machine's, so that is asked only for a guess (``with_old``)."""
 
-    def __init__(self, facts: Iterable[Facts]) -> None:
+    def __init__(self, facts: Iterable[Facts], *, with_old: bool = False) -> None:
         self._at: dict[str, str] = {}  # the folder of the repository, by a folder in it, as git said
         self._remotes: dict[str, str] = {}
         self._on_a_branch: set[str] = set()
+        self._in_none: set[str] = set()
         self._spelled: dict[str, set[str]] = {}
         for one in facts:
-            if one.elsewhere or one.old or (folder := one.folder) is None:
+            if one.elsewhere or (one.old and not with_old) or (folder := one.folder) is None:
                 continue
             if one.repository is not None:
                 self._at.setdefault(folder, one.repository)
@@ -165,8 +172,8 @@ class Folders:
             if one.remote is not None:
                 self._remotes.setdefault(folder, one.remote)
                 self._remotes.setdefault(_root_by_name(folder, remote_name(one.remote)) or folder, one.remote)
-            if one.in_repository:
-                self._on_a_branch.add(folder)
+            if one.in_repository is not None:
+                (self._on_a_branch if one.in_repository else self._in_none).add(folder)
             while inside := _INSIDE.fullmatch(folder):
                 folder = inside[1]
             if not _SPELLED.fullmatch(folder):
@@ -218,6 +225,16 @@ class Folders:
             return None  # Of a worktree's own name nobody could say what it is a worktree of.
         return Repository(_called(folder, None), None, folder)
 
+    def repositories(self) -> Iterator[Repository]:
+        """Every repository that a log says there is."""
+        for folder in sorted({*self._at, *self._remotes, *self._on_a_branch}):
+            if (found := self.repository_of(folder)) is not None:
+                yield found
+
+    def says_none(self, folder: str) -> bool:
+        """Whether a log says that ``folder`` is in no repository."""
+        return folder in self._in_none
+
     def _is_known(self, folder: str) -> bool:
         there = folder in self._at or folder in self._remotes or folder in self._on_a_branch
         return there and _HOME.fullmatch(folder) is None
@@ -268,10 +285,10 @@ def place_all(
 class _Placing:
     def __init__(self, facts: Mapping[str, Facts], said: Said) -> None:
         self._facts, self._said = facts, said
-        by_device: dict[str, list[Facts]] = {}
+        self._of_device: dict[str, list[Facts]] = {}
         for one in facts.values():
-            by_device.setdefault(one.device, []).append(one)
-        self._folders = {device: Folders(ones) for device, ones in by_device.items()}
+            self._of_device.setdefault(one.device, []).append(one)
+        self._folders = {device: Folders(ones) for device, ones in self._of_device.items()}
         self._ran_in: dict[tuple[object, ...], Placed | None] = {}
         self._of_folder: dict[tuple[str, str], str | None] = {}
         self._senders = _senders(facts)
@@ -338,7 +355,7 @@ class _Placing:
         if one.folder is None:
             return None
         found = self._folders[one.device].repository_of(
-            one.folder, remote=one.remote, at=one.repository, sure=one.in_repository
+            one.folder, remote=one.remote, at=one.repository, sure=one.in_repository is True
         )
         return self._place(one.folder, found)
 
@@ -353,7 +370,51 @@ class _Placing:
             if sender.project is not None:
                 return Placed(sender.project, "sender", self._facts[up].ref)
         project = self._by_files(self._facts[sid].device, touched)
-        return Placed(project, "files") if project is not None else Placed()
+        return Placed(project, "files") if project is not None else self._by_its_folder(self._facts[sid])
+
+    def _by_its_folder(self, one: Facts) -> Placed:
+        """What a folder makes likely that nothing is known of."""
+        if one.folder is None:
+            return Placed()
+        found = self._all_folders[one.device].repository_of(one.folder, sure=one.in_repository is True)
+        if found is not None and _HOME.fullmatch(found.folder):
+            return Placed()
+        if found is None and one.in_repository is None and self._may_name(one.device, one.folder):
+            name = _called(one.folder, None)
+            if (alike := self._called_like.get(name)) is not None:
+                return Placed(alike, "folder", _ref(folder_ref, one.folder))
+            found = Repository(name, None, one.folder)
+        place = self._place(one.folder, found) if found is not None else None
+        return replace(place, by="folder") if place is not None else Placed()
+
+    @cached_property
+    def _all_folders(self) -> dict[str, Folders]:
+        return {device: Folders(ones, with_old=True) for device, ones in self._of_device.items()}
+
+    @cached_property
+    def _repositories(self) -> list[Repository]:
+        """Those of all the machines, by whatever log says so."""
+        return [found for folders in self._all_folders.values() for found in folders.repositories()]
+
+    @cached_property
+    def _called_like(self) -> dict[str, str]:
+        """The project of the repositories whose folder has a name, where they are all in one."""
+        named: dict[str, set[str | None]] = {}
+        for found in self._repositories:
+            place = self._place(found.folder, found)
+            named.setdefault(_called(found.folder, None), set()).add(place.project if place is not None else None)
+        return {name: only for name, projects in named.items() if len(projects) == 1 for only in projects if only}
+
+    @cached_property
+    def _full_of_repositories(self) -> set[str]:
+        return {above for found in self._repositories for above in _upwards(found.folder, itself=False)}
+
+    def _may_name(self, device: str, folder: str) -> bool:
+        """Whether a project may be called after ``folder``: not after a home, a place where things do not stay, one
+        that repositories or worktrees are kept in, nor one that is in no repository by what a log says."""
+        if _HOME.fullmatch(folder) or _PASSING.fullmatch(folder) or folder in self._full_of_repositories:
+            return False
+        return not _SHELVES.fullmatch(folder) and not self._all_folders[device].says_none(folder)
 
     def _by_files(self, device: str, touched: Touched) -> str | None:
         """The project that more than half of the files are in, of those that were changed if any was."""

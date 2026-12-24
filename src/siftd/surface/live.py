@@ -24,7 +24,7 @@ from siftd.index._rules import (
     task_line,
 )
 from siftd.index.lineage import SentAgent
-from siftd.index.placing import names_a_branch
+from siftd.index.placing import in_repository
 from siftd.index.projects import Facts
 from siftd.index.query import places_of_running
 from siftd.index.single import SessionIndex
@@ -63,7 +63,7 @@ class Archive(NamedTuple):
             sid=sid,
             device=normalize_device(self.device),
             folder=normalize_workspace_path(folder) if folder and folder.strip() else None,
-            in_repository=names_a_branch(branch),
+            in_repository=in_repository(branch),
             sent_by=sent_by,
             **known,
         )

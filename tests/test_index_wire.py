@@ -2047,4 +2047,5 @@ def test_a_worktree_is_in_its_project_once_the_archive_knows_the_project(tmp_pat
         ("pile", "repository")
     ] * 2
     assert told[old.ref]["git_remote"] == "github.com/org/bpile"
-    assert places_of_running(tmp_path / "none.db", [new], **where)[new.ref]["project"] is None
+    guess = places_of_running(tmp_path / "none.db", [new], **where)[new.ref]
+    assert (guess["project"], guess["project_by"]) == ("src", "folder")

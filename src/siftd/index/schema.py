@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     workspace_path     TEXT,
     git_remote         TEXT,                      -- of its repository, by its log or as git said at capture
     old_remote         TEXT,                      -- and what siftd.db had for it
-    repository         TEXT,                      -- the folder its repository is at, as git said at capture
+    repository         TEXT,                      -- the folder that is at, as git said at capture; '' for none
     branch             TEXT,
     project            TEXT,                      -- the one it is in (index/projects.py), NULL for none
     project_by         TEXT,                      -- by what that is known: said, place, repository, ...

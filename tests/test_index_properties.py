@@ -705,7 +705,7 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
 
 
 #: By what a project is known, the best first.
-BY = ("said", "place", "repository", "sender", "files", "elsewhere", None)
+BY = ("said", "place", "repository", "sender", "files", "folder", "elsewhere", None)
 
 
 def placeless(told: Any) -> Any:
@@ -1658,7 +1658,8 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> No
 def test_erasure(case: tuple[Corpus, int]) -> None:
     """Erasing one session's source from the vault and rebuilding removes it from every listing, lookup and search
     (its token appears nowhere), and leaves every other session reading exactly as before, but that its log may have
-    been what said that a folder is in a repository: then nobody is known to be in a project by that any more."""
+    been what said that a folder is in a repository, or in none: then nobody is known to be in a project by that any
+    more, and may be guessed to be in one by the name of the folder."""
     corpus, n = case
     victim = corpus.sessions[n]
     with workdir() as root:
@@ -1684,7 +1685,7 @@ def test_erasure(case: tuple[Corpus, int]) -> None:
             now = after["sessions"][i]
             assert placeless(now) == placeless(was)
             how = [BY.index(view["detail"]["conversation"]["project_by"]) for view in (was, now)]
-            assert how == sorted(how), "known better than before"
+            assert how == sorted(how) or how[1] == BY.index("folder"), "known better than before"
             if how[0] == how[1] and victim.id not in json.dumps(before["sessions"][i]["detail"]):
                 assert now == was
 
