@@ -53,7 +53,7 @@ from siftd.serve.routes import (
     workspaces_route,
 )
 from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
-from siftd.serve.ui_static import create_ui_handlers
+from siftd.serve.ui_static import create_ui_handlers, no_page
 from siftd.surface.live import LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
@@ -238,7 +238,11 @@ def create_app(
         middleware.append(_OwnPagesOnly(names))
 
     static_router = create_static_files_router(path="/static", directories=[Path(__file__).parent / "static"])
-    route_handlers: list[Any] = [*_ROUTES, static_router, *(create_ui_handlers(ui_dir) if ui_dir is not None else ())]
+    route_handlers: list[Any] = [
+        *_ROUTES,
+        static_router,
+        *(create_ui_handlers(ui_dir) if ui_dir is not None else (no_page,)),
+    ]
 
     def _err_handler(
         status: int, fallback: str, *, scrub: bool = True, headers: dict[str, str] | None = None

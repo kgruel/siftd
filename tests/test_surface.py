@@ -2281,6 +2281,26 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
+    # The page inside siftd, when it has one, and else a word that it has none; what somebody names goes before it
+    from siftd.serve import ui_static
+
+    pages = {name: tmp_path / name for name in ("packaged", "configured", "asked for")}
+    monkeypatch.setattr(ui_static, "PACKAGED", pages["packaged"])
+    plain = ["serve", "--no-auth", "--index", str(tmp_path / "index.db")]
+
+    def serves(*argv: str) -> tuple[Path | None, bool]:
+        assert cli_main([*plain, *argv], stdout=io.StringIO(), stderr=(said := io.StringIO())) == 0
+        return serve_app_kwargs[-1]["ui_dir"], ui_static.NO_PAGE in said.getvalue()
+
+    assert serves("--config", str(serve_cfg)) == (None, True)
+    for page in pages.values():
+        page.mkdir()
+        (page / "shell.html").write_text("<!doctype html>")
+    (configured := tmp_path / "configured.toml").write_text(f'[serve]\nui_dir = "{pages["configured"]}"\n')
+    assert serves("--config", str(serve_cfg)) == (pages["packaged"], False)
+    assert serves("--config", str(configured)) == (pages["configured"], False)
+    assert serves("--config", str(configured), "--ui", str(pages["asked for"])) == (pages["asked for"], False)
+
     # Without sign-in it answers to its own names only: another may be a site's, made to lead here
     from litestar.testing import TestClient
 

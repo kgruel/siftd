@@ -30,7 +30,7 @@ LEGACY_REPO = Path.home() / "code" / "siftd"
 LEGACY_PY = LEGACY_REPO / ".venv" / "bin" / "python"
 LOCAL_V16_DB = Path.home() / ".local" / "share" / "siftd" / "siftd.db"
 V16_SCHEMA_SQL = REPO_ROOT / "tests" / "fixtures" / "schemas" / "v16.sql"
-UI_DIST_DIR = REPO_ROOT / "ui" / "dist"
+UI_DIST_DIR = REPO_ROOT / "src" / "siftd" / "serve" / "page"
 CHECK_WIRE_SCRIPT = REPO_ROOT / "ui" / "tools" / "check-wire.ts"
 SIFTD_BIN = Path(sys.executable).parent / "siftd"
 

@@ -73,8 +73,16 @@ browser = [
 [tool.uv.sources]
 codehygiene = { git = "https://github.com/brianbell-x/codehygiene.git", rev = "c14c3cd9b120af89f417ba24e91aae960806cedc" }
 
+[tool.hatch.build]
+# The web page, which `./dev ui` builds and git ignores. Both archives have it: Homebrew installs from the sdist.
+artifacts = ["/src/siftd/serve/page/"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/siftd"]
+
+[tool.hatch.build.targets.sdist]
+# Named one by one: hatch takes everything else that lies in the folder, but for what the .gitignore at the top names.
+only-include = ["src/siftd", "CHANGELOG.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

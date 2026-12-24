@@ -1,6 +1,9 @@
-"""Static host for a prebuilt web UI (``siftd serve --ui DIR``).
+"""Static host for the web page of ``siftd serve``.
 
-DIR is the output of the Exact app under ``ui/`` (``./dev ui`` builds it). It
+The page is the output of the Exact app under ``ui/``. ``./dev ui`` builds it
+into the package (:data:`PACKAGED`), and every release has it there; a siftd
+installed from a checkout where nobody ran that has none, and says so.
+``--ui DIR`` serves another build. It
 is served at ``/`` beside the API, by the rule the build
 itself states for any static host: the file at the request path; else, for a
 path one of ``routes.json``'s routes matches, ``shell.html`` with 200; else
@@ -9,11 +12,12 @@ draws its own not-found page.
 
 The handlers are ``no_auth``: they serve only build
 artifacts, never data, so a signed-out browser can still load the page that
-signs it in. Everything they read is confined to DIR.
+signs it in. Everything they read is confined to the page's folder.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import re
@@ -22,6 +26,14 @@ from typing import Any
 
 from litestar import Request, get
 from litestar.response import Response
+
+#: Where a release has its page, and where ``./dev ui`` puts one.
+PACKAGED = Path(__file__).parent / "page"
+#: What a siftd without a page says for itself.
+NO_PAGE = (
+    "This siftd has no web page in it, only its API: it was made from a checkout in which nobody had run ./dev ui. "
+    "A released siftd has the page, and --ui DIR serves one that was built elsewhere."
+)
 
 # Types `mimetypes` gets wrong or lacks on a minimal system. A module script
 # served as text/plain is refused by the browser, so these are load-bearing.
@@ -41,9 +53,9 @@ _MEDIA_TYPES = {
 
 # The build fingerprints its chunks (``fragment-CCJ2nEXq.js``); those names
 # never change content. Everything else (app.js, style.css, shell.html) keeps
-# its name across builds and must be revalidated: its ETag is the file's own
-# state, so a reload of an unchanged build reads nothing and the browser keeps
-# what it compiled.
+# its name across builds and must be revalidated. Its ETag is of what is in it,
+# and not of its time or size: an installer may give every version's files one
+# time, and an upgrade must reach a browser that has the last one.
 _FINGERPRINTED = re.compile(r"-[A-Za-z0-9_-]{8}\.[a-z0-9]+$")
 
 
@@ -71,6 +83,17 @@ def _wants_html(request: Request) -> bool:
     return "text/html" in request.headers.get("accept", "")
 
 
+def packaged_page() -> Path | None:
+    """The page inside this siftd, None where it was installed without one."""
+    return PACKAGED if (PACKAGED / "shell.html").is_file() else None
+
+
+@get("/", opt={"no_auth": True}, sync_to_thread=False, include_in_schema=False)
+def no_page() -> Response:
+    """What stands where the page would, for whoever opens the address of a server without one."""
+    return Response(content=f"{NO_PAGE}\n", media_type="text/plain", status_code=404)
+
+
 def create_ui_handlers(ui_dir: Path) -> list[Any]:
     """Build the route handlers that serve ``ui_dir`` at ``/``.
 
@@ -82,20 +105,35 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
     if not shell.is_file():
         raise ValueError(f"--ui {ui_dir} is not a built web UI (no shell.html); build it with ./dev ui")
 
+    tags: dict[Path, tuple[tuple[int, int], str]] = {}  # each file's, and the state it was in when it was read for it
+
+    def _tagged(path: Path) -> tuple[str, bytes | None]:
+        """The ETag of a file, and what is in it where it had to be read for that."""
+        stat = path.stat()  # Before the read: a build that lands between them is read again the next time.
+        state = (stat.st_mtime_ns, stat.st_size)
+        if (known := tags.get(path)) is not None and known[0] == state:
+            return known[1], None
+        content = path.read_bytes()
+        # Weak: the same file goes out plain or gzipped under one name.
+        tag = f'W/"{hashlib.sha256(content).hexdigest()[:32]}"'
+        tags[path] = (state, tag)
+        return tag, content
+
     def _file_response(request: Request, path: Path) -> Response:
         media_type = _MEDIA_TYPES.get(path.suffix.lower()) or (
             mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         )
+        content: bytes | None = None
         if _FINGERPRINTED.search(path.name):
             headers = {"Cache-Control": "public, max-age=31536000, immutable"}
         else:
-            state = path.stat()  # Before the read: a build that lands between them is named by the older state.
-            # Weak: the same file goes out plain or gzipped under one name.
-            tag = f'W/"{state.st_mtime_ns:x}-{state.st_size:x}"'
+            tag, content = _tagged(path)
             headers = {"Cache-Control": "no-cache", "ETag": tag}
             if tag in (held.strip() for held in request.headers.get("if-none-match", "").split(",")):
                 return Response(content=None, status_code=304, headers=headers)
-        return Response(content=path.read_bytes(), media_type=media_type, headers=headers)
+        if content is None:
+            content = path.read_bytes()
+        return Response(content=content, media_type=media_type, headers=headers)
 
     def _serve(request: Request) -> Response:
         url_path = request.url.path

@@ -123,10 +123,10 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_peek.add_argument("--last-response", action="store_true", help="Print only the last assistant response text")
     p_peek.add_argument("--last-prompt", action="store_true", help="Print only the last user prompt text")
 
-    p_serve = subparsers.add_parser("serve", help="Run the HTTP JSON API and Sieve web UI server", parents=[shared])
+    p_serve = subparsers.add_parser("serve", help="Run the web page and the HTTP JSON API", parents=[shared])
     p_serve.add_argument("--host", metavar="ADDR", help="Bind address (default: serve.host or 127.0.0.1)")
     p_serve.add_argument("--port", type=int, metavar="PORT", help="Listen port (default: serve.port or 8484)")
-    p_serve.add_argument("--ui", metavar="DIR", help="Serve prebuilt Sieve UI directory (built with ./dev ui)")
+    p_serve.add_argument("--ui", metavar="DIR", help="Serve the web page in DIR and not the one in this siftd")
     p_serve.add_argument("--no-auth", action="store_true", help="Disable authentication middleware")
     p_serve.add_argument(
         "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
@@ -329,6 +329,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         from siftd.serve.auth import validate_auth_config
         from siftd.serve.origin import configured_hosts
         from siftd.serve.refresh import Refresher
+        from siftd.serve.ui_static import NO_PAGE, packaged_page
         from siftd.surface.live import LiveDesk
     except ImportError as exc:
         _err(f"serve dependencies not installed ({exc}); install with 'uv sync --extra serve'", stderr=stderr)
@@ -384,6 +385,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
 
     live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
+    ui_dir = Path(str(ui_raw)).expanduser() if ui_raw else packaged_page()
     try:
         app = create_app(
             index_path=ctx.index_path,
@@ -394,7 +396,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             legacy_db=ctx.legacy_db,
             device=ctx.device,
             auth_config=auth_cfg,
-            ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
+            ui_dir=ui_dir,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
             refresher=Refresher(_index_update(ctx), survey=_due_survey(ctx), at_start=True),
@@ -407,6 +409,8 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         # Before anybody can tag: a tag set while there are no accounts stays behind when its session is somebody's.
         ctx.accounts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    if ui_dir is None:
+        stderr.write(f"{NO_PAGE}\n")
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
     stderr.flush()
     uvicorn.run(app, host=host, port=port, log_level="info")

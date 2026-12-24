@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# DESC: Build the web UI (ui/, an Exact app) into ui/dist; --test runs its tests
+# DESC: Build the web page (ui/, an Exact app) into the package; --test runs its tests
 source "$(dirname "$0")/lib/dev.sh"
 
 usage() {
     cli_usage <<EOF
 Usage: ./dev ui [--test]
 
-Build the web UI under ui/ into ui/dist. Serve it with:
-
-    siftd serve --ui ui/dist
+Build the web page under ui/ and put it into the package, at
+src/siftd/serve/page, where siftd serve finds it. git ignores it; a wheel or
+an sdist that is made after that has it.
 
 Options:
   --test    Run the UI's unit tests and its browser journeys instead of building.
             The journeys run against ui/server.ts, a stand-in for siftd serve.
 
-The UI is an Exact app (https://github.com/expo/exact). Exact has no packaged
+The page is an Exact app (https://github.com/expo/exact). Exact has no packaged
 release: it is used from a checkout, by default the sibling ../exact, or the
-one EXACT names. ui/README.md records the revision the UI was built against.
+one EXACT names. ui/exact.rev is the revision it is built with; ./dev exact DIR
+fetches that, with all it needs.
 EOF
 }
 
@@ -41,9 +42,19 @@ main() {
     fi
     if [ ! -f "$exact/scripts/app-cli.mjs" ]; then
         log_error "No Exact checkout at $exact"
-        echo "  Clone https://github.com/expo/exact beside this repository (or set EXACT)," >&2
-        echo "  check out the revision in ui/README.md, and run its setup once." >&2
+        echo "  ./dev exact DIR fetches one at the revision in ui/exact.rev, with what it needs (4 GB):" >&2
+        echo "  put it beside this repository, or name it in EXACT." >&2
         exit 1
+    fi
+    local pinned built
+    pinned="$(cat "$ui/exact.rev")"
+    built="$(git -C "$exact" rev-parse HEAD 2>/dev/null || echo "no git checkout")"
+    if [ "$built" != "$pinned" ]; then
+        log_warn "Exact at $exact is $built, and ui/exact.rev says $pinned"
+        if [ -n "${CI:-}" ]; then
+            log_error "CI builds the page with the pinned revision or not at all"
+            exit 1
+        fi
     fi
 
     local bun="${BUN:-}"
@@ -70,9 +81,23 @@ main() {
         return
     fi
 
-    log_info "Building ui/dist..."
+    log_info "Building the page..."
     env -u SIFTD_API "$bun" exact.mjs web-build --out dist
-    log_success "Built ui/dist — serve it with: siftd serve --ui ui/dist"
+    put_into_package "$ui/dist" "$exact"
+    log_success "Built src/siftd/serve/page: siftd serve has it now"
+}
+
+# What a browser asks for, and nothing else of the build: siftd serves no name that begins with a dot, app.plan is for
+# hosts that are no browser, and index.html is shell.html once more. A running server goes from one build to the next.
+put_into_package() {
+    local page="$DEV_ROOT/src/siftd/serve/page"
+    rm -rf "$page.new" "$page.old"
+    cp -R "$1" "$page.new"
+    rm -rf "$page.new"/.[!.]* "$page.new/app.plan" "$page.new/index.html"
+    cp "$2/LICENSE" "$page.new/Exact-LICENSE.txt"
+    [ ! -d "$page" ] || mv "$page" "$page.old"
+    mv "$page.new" "$page"
+    rm -rf "$page.old"
 }
 
 main "$@"
