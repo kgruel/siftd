@@ -7,27 +7,33 @@ import contextlib
 import json
 import math
 import os
+import re
 import socket
 import sys
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
+import harnesslog
 from faceplate import Caller, Faces, Failure, Op
 from faceplate import call as faceplate_call
 from faceplate import cli as faceplate_cli
 from harnesslog.decoders import HARNESSES
 
+from siftd import __version__
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
+from siftd.cli import install as cli_install
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.paths import config_file
 from siftd.peek import (
+    LAST_TURNS,
+    RECENT,
     AmbiguousSessionError,
     FollowTurn,
     find_live_session,
@@ -38,12 +44,12 @@ from siftd.peek import (
 from siftd.surface.backup import in_backup
 from siftd.surface.mcp_server import run_mcp_stdio
 from siftd.surface.ops import CallContext, build_faces, default_call_context
+from siftd.surface.outline import render_show
 from siftd.surface.render import (
     emit,
     print_rendered,
     render_follow_turn,
     render_json,
-    render_live_sessions_block,
     resolve_ansi,
 )
 
@@ -53,10 +59,18 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
 
-def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: bool) -> None:
-    d: Any = argparse.SUPPRESS if suppress_defaults else None
-    bd: Any = argparse.SUPPRESS if suppress_defaults else False
-    g = parser.add_argument_group("global options")
+def _add_common_flags(parser: argparse.ArgumentParser, *, of_a_command: bool) -> None:
+    """The options that stand before a command or after it. The help of a command names two of them, and `siftd --help`
+    them all: an agent that asks for help reads it whole."""
+    d: Any = argparse.SUPPRESS if of_a_command else None
+    bd: Any = argparse.SUPPRESS if of_a_command else False
+    g = parser.add_argument_group(
+        "options of every command; siftd --help has more" if of_a_command else "global options"
+    )
+
+    def said(text: str) -> str:
+        return argparse.SUPPRESS if of_a_command else text
+
     for flag, dest, meta, help_txt in (
         ("--index", "index_path", "PATH", "Override index.db path"),
         ("--vault", "vault_dir", "PATH", "Override vault directory"),
@@ -67,22 +81,29 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         ("--config", "config_path", "PATH", "Go by this config file, and by no other"),
         ("--device", "device", "NAME", "Override local device name"),
     ):
-        g.add_argument(flag, dest=dest, metavar=meta, default=d, help=help_txt)
+        g.add_argument(flag, dest=dest, metavar=meta, default=d, help=said(help_txt))
     g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
     g.add_argument("--md", "--markdown", dest="out_md", action="store_true", default=bd, help="Emit Markdown output")
-    g.add_argument("--quiet", action="store_true", default=bd, help="Print nothing when a command succeeds")
+    g.add_argument("--quiet", action="store_true", default=bd, help=said("Print nothing when a command succeeds"))
     color = g.add_mutually_exclusive_group()
-    color.add_argument("--color", dest="force_color", action="store_true", default=d, help="Force ANSI colors")
-    color.add_argument("--no-color", dest="force_color", action="store_false", default=d, help="Disable ANSI colors")
+    color.add_argument("--color", dest="force_color", action="store_true", default=d, help=said("Force ANSI colors"))
+    color.add_argument(
+        "--no-color", dest="force_color", action="store_false", default=d, help=said("Disable ANSI colors")
+    )
 
 
 def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op]]:
     parser = argparse.ArgumentParser(
-        prog="siftd", description="Personal LLM session capture, live inspection, search, and analytics."
+        prog="siftd",
+        description="Personal LLM session capture, live inspection, search, and analytics.",
+        epilog="For an agent: `siftd skill` says in a page how to find, read and tag.",
     )
-    _add_common_flags(parser, suppress_defaults=False)
+    # harnesslog is what reads the logs, so its version says which kinds of record siftd knows.
+    versions = f"siftd {__version__} (harnesslog {harnesslog.__version__})"
+    parser.add_argument("--version", action="version", version=versions)
+    _add_common_flags(parser, of_a_command=False)
     shared = argparse.ArgumentParser(add_help=False)
-    _add_common_flags(shared, suppress_defaults=True)
+    _add_common_flags(shared, of_a_command=True)
 
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
     ops_by_cmd: dict[str, Op] = {}
@@ -98,17 +119,22 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
         faceplate_cli.add_args(op, sub)
         if op.name == "tag":
             sub.add_argument(
+                "words", nargs="*", metavar="ID TAG", help="The conversation and the tags to put on it: ID review"
+            )
+            sub.add_argument(
                 "--current",
                 action="store_true",
                 help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
                 "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
             )
+        if op.name == "show":
+            sub.add_argument("--full", action="store_true", help="Print all of it, however long it is")
         ops_by_cmd[op.name] = op
         for alias in aliases:
             ops_by_cmd[alias] = op
 
     p_peek = subparsers.add_parser(
-        "peek", help="Inspect or follow live session files directly on disk", parents=[shared]
+        "peek", help="Show the sessions that run now, from their logs, or follow one", parents=[shared]
     )
     p_peek.add_argument("session_id", nargs="?", help="Session ID, canonical ref, or prefix for detail/follow")
     p_peek.add_argument("-w", "--workspace", metavar="SUBSTR", help="Filter live sessions by workspace substring")
@@ -118,7 +144,9 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_peek.add_argument(
         "--all", dest="include_all", action="store_true", help="Include inactive sessions (no time window)"
     )
-    p_peek.add_argument("--exchanges", type=int, default=5, metavar="N", help="Number of recent turns to display")
+    p_peek.add_argument(
+        "--exchanges", type=int, default=LAST_TURNS, metavar="N", help="Number of recent turns to display"
+    )
     p_peek.add_argument("-f", "--follow", action="store_true", help="Follow a live session in real time")
     p_peek.add_argument("--from-end", action="store_true", help="Attach --follow at current end of file")
     p_peek.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop --follow after SECONDS")
@@ -146,6 +174,7 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
 
     cli_auth.add_parser(subparsers, shared)
     cli_db.add_parser(subparsers, shared)
+    cli_install.add_parsers(subparsers)
 
     p_mcp = subparsers.add_parser("mcp", help="Run the MCP stdio server", parents=[shared])
     p_mcp.add_argument("--read-only", action="store_true", help="Expose only read-only query tools")
@@ -216,7 +245,7 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
             )
             return 2
 
-    fmt, since_s = _output_format(ns), (None if ns.include_all else 7200.0)
+    fmt, since_s = _output_format(ns), (None if ns.include_all else RECENT)
     if not ns.session_id and not ns.follow and not ns.last_response and not ns.last_prompt:
         sessions = list_live_sessions(
             harnesses=harnesses, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
@@ -281,12 +310,7 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
         return 0
 
     sess, turns = read_live_session(harness, session.path, last_n=ns.exchanges, target_session_id=session.session_id)
-    if fmt == "terminal":
-        print_rendered(render_live_sessions_block([sess]), stream=stdout, use_ansi=use_ansi)
-        for turn in turns:
-            print_rendered(render_follow_turn(turn), stream=stdout, use_ansi=use_ansi)
-    else:
-        emit({"session": sess, "turns": turns}, fmt=fmt, stream=stdout, use_ansi=use_ansi)
+    emit({"session": sess, "turns": turns}, fmt=fmt, stream=stdout, use_ansi=use_ansi)
     return 0
 
 
@@ -468,13 +492,22 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext) -> int:
     return 0
 
 
+def _joined(argv: Sequence[str]) -> list[str]:
+    """``argv`` with `--turns -1:+1` as one word: argparse takes a value that begins with a dash for an option."""
+    args = list(argv)
+    for at, arg in enumerate(args[:-1]):
+        if arg == "--turns" and re.match(r"-\d", args[at + 1]):
+            return [*args[:at], f"--turns={args[at + 1]}", *args[at + 2 :]]
+    return args
+
+
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
     ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
-    ``db``, ``mcp``, ``config``).
+    ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
-    args_list = list(sys.argv[1:] if argv is None else argv)
+    args_list = _joined(sys.argv[1:] if argv is None else argv)
     catalog = build_faces()
     parser, ops_by_cmd = _build_parser(catalog)
     if not args_list:
@@ -495,6 +528,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return 2
     if ns.command == "peek":
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
+    if ns.command in cli_install.COMMANDS:
+        return cli_install.run(ns, stdout=out, stderr=err)
     try:
         ctx = _context_from_args(ns)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
@@ -515,6 +550,10 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
+    if words := getattr(ns, "words", None):  # `siftd tag ID NAME…`, and after --current names alone
+        if "entity_id" not in raw and not ns.current:
+            raw["entity_id"], *words = words
+        raw["tags"] = [*raw.get("tags", ()), *words]
     try:
         answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
     except Exception as exc:
@@ -533,6 +572,14 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     ):
         out.write(answer.data["content"] + "\n")
         out.flush()
+        return 0
+    if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
+        part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
+        print_rendered(
+            render_show(answer.data["conversation"], part=part, full=ns.full, tools=raw.get("tools", False)),
+            stream=out,
+            use_ansi=use_ansi,
+        )
         return 0
     emit(answer, fmt=fmt, op_name=op.name, stream=out, use_ansi=use_ansi)
     return 0

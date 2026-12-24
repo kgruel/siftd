@@ -131,7 +131,7 @@ pasted into a prompt is headed `PASTED`. Press a line and that one alone opens; 
 stand its **turns**, one band each from the first to the last, as thick as the turn is long.
 Press a band to go there. In the head, `RESUME`, the one dark key, copies the command that reopens it in its own
 harness, `REF` the one an agent reads it with (past the first turn, the one that shows the turn
-you are at), and `EXPORT .MD` saves it as the file `siftd export` writes. A sub-agent's head has
+you are at, with the ones beside it), and `EXPORT .MD` saves it as the file `siftd export` writes. A sub-agent's head has
 `THE CONVERSATION THAT SENT IT` too, and an opened call that sent an agent out has `THE AGENT IT
 SENT`, where the log says which that is. The browser's Back goes to the conversation another was
 opened from, at the place it was left; Escape goes back to the pan. Tags go on (`+ TAG`) and come
@@ -1363,8 +1363,6 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 - **A quotation's second line stands outside it** where its first is too long for the measure: Exact's
   Markdown draws a quotation's bar as a letter (`▎`) at the head of each line that was written, and
   the browser wraps after it.
-- **Asked for one turn, `siftd show` heads it `Turn 1`**, whichever it is: what `REF` gives an
-  agent has the right words under the wrong number.
 - **The first tap on the `core` lays its beds; the second goes to a turn.**
 - **A log of 420 turns is 1.7 px a turn** on a window 1440 by 900. The scrub and the readout
   resolve it, the tracks do not.
