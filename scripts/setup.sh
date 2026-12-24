@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # setup.sh
-# DESC: Setup worktree (venv, dev+serve+mcp deps, optional --embed)
+# DESC: Setup worktree (venv, dev deps, optional --embed)
 # Usage: ./dev setup [--embed]
 # Dependencies: uv, python3
 # Idempotent: Yes
@@ -10,7 +10,7 @@ usage() {
     cli_usage <<EOF
 Usage: ./dev setup [--embed]
 
-Setup the development environment (installs dev, serve, and mcp extras).
+Setup the development environment (siftd with what its tests need).
 
 Options:
   --embed    Also install local embeddings dependencies (fastembed/onnxruntime)
@@ -40,11 +40,11 @@ main() {
     fi
 
     if [ $with_embed -eq 1 ]; then
-        log_info "Syncing dependencies (dev, serve, mcp, embed-local)..."
-        uv sync --extra dev --extra serve --extra mcp --extra embed-local --quiet
+        log_info "Syncing dependencies (dev, embed-local)..."
+        uv sync --extra dev --extra embed-local --quiet
     else
-        log_info "Syncing dependencies (dev, serve, mcp)..."
-        uv sync --extra dev --extra serve --extra mcp --quiet
+        log_info "Syncing dependencies (dev)..."
+        uv sync --extra dev --quiet
     fi
 
     log_success "Worktree ready. Run ./dev check to verify."

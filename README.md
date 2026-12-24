@@ -10,7 +10,7 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd query` / `siftd show` / `siftd search` / `siftd stats` / `siftd export` — inspect, search, analyze, and export sessions.
 - `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`). An agent tags the conversation it is in with `siftd tag --current -t review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
-- `siftd serve` — JSON API + Sieve web UI (`--ui ui/dist`) + OIDC/static-token auth.
+- `siftd serve` — the web UI (Sieve, at `http://127.0.0.1:8484/`) + JSON API + OIDC/static-token auth. Every release has the web UI in it. A siftd installed from a checkout has it once `./dev ui` has run there, and else says at start and at `/` that it has only its API; `--ui DIR` (or `serve.ui_dir`) serves another build.
 - `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
 - `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
 - `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. `siftd db backup --help` says how to restore.

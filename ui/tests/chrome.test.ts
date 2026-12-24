@@ -280,7 +280,7 @@ group('the list\'s edges', () => {
     expect(nothing.length).toBe(1);
     expect(app.match(/^\s+Nothing\(/gm)?.length).toBe(5);
     expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
-    expect(nothing[0]).toContain('text "Nothing got through." class=Display');
+    expect(nothing[0]).toContain('"Nothing got through.") class=Display');
   });
 
   test('each column\'s name has the box its column has in a dense row, in the same order and with the same room', () => {

@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Production image for `siftd serve` (the [serve] extra).
+# Production image for `siftd serve`.
 #
-# Multi-stage: the builder resolves and installs siftd + its serve
+# Multi-stage: the builder resolves and installs siftd and its
 # dependencies into an isolated venv; the runtime stage copies only that
 # venv, so build tooling (uv, compilers) never ships in the final image.
 #
@@ -16,26 +16,9 @@
 # source the same way; this is its productionized sibling (non-root,
 # multi-stage, healthcheck, OCI labels).
 
-# Optional Sieve web UI stage (ui/, built with Exact):
-#   UI_MODE=none  (default): skips the Exact builder so public `docker build .`
-#                            has zero tailnet dependency; /opt/siftd-ui is empty.
-#   UI_MODE=exact (homelab): builds ui/ into /opt/siftd-ui using the pre-warmed
-#                            exact-builder image (enable with serve.ui_dir = "/opt/siftd-ui").
-ARG UI_MODE=none
-ARG EXACT_BUILDER=registry.gruel.network/infra/gruel.network/exact-builder:bb94e796
-
-# ---- ui-builder (optional) -------------------------------------------------
-FROM python:3.13-slim AS ui-none
-RUN mkdir -p /ui-dist
-
-FROM ${EXACT_BUILDER} AS ui-exact
-WORKDIR /src/ui
-COPY ui/ ./
-RUN env -u SIFTD_API EXACT=/opt/exact EXACT_FEEDBACK=0 \
-    bun exact.mjs web-build --out /ui-dist \
-    && chmod -R a+rX /ui-dist
-
-FROM ui-${UI_MODE} AS ui-assets
+# The web page is part of the package: run `./dev ui` before `docker build .`
+# and the image has it, as src/siftd/serve/page. Without it the image serves
+# the API alone, and says so at /.
 
 # ---- builder ---------------------------------------------------------------
 FROM python:3.13-slim AS builder
@@ -47,10 +30,10 @@ WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-# Install siftd + the serve extra into a relocatable venv. Same base image in
+# Install siftd into a relocatable venv. Same base image in
 # both stages, so the venv's interpreter shebangs resolve in the runtime stage.
 RUN uv venv /opt/venv \
-    && uv pip install --python /opt/venv/bin/python --no-cache '.[serve]'
+    && uv pip install --python /opt/venv/bin/python --no-cache .
 
 # ---- runtime ---------------------------------------------------------------
 FROM python:3.13-slim AS runtime
@@ -66,7 +49,9 @@ RUN apt-get update \
     && useradd -r -u 10001 -s /usr/sbin/nologin siftd
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --from=ui-assets /ui-dist /opt/siftd-ui
+# Where the page was before it was part of the package. For a config that still
+# has serve.ui_dir = "/opt/siftd-ui"; without that line siftd finds it itself.
+RUN ln -s "$(/opt/venv/bin/python -c 'from siftd.serve.ui_static import PACKAGED; print(PACKAGED)')" /opt/siftd-ui
 
 ENV PATH="/opt/venv/bin:$PATH" \
     HOME=/var/lib/siftd \

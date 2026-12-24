@@ -1940,7 +1940,7 @@ component App
                             if sieve.level == "rail" and sieve.rows > 0
                               RowList(near=near, count=sieve.rows, level="rail", sel=-1, hot=hot, lit=lensId, open=openId, query=query, wide=true, room=room, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                             if sieve.rows == 0 and not bare
-                              Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                              Nothing(whole=sieve.total, worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         Reader(script=script, cover=cover, id=openId, missing=(gone or failed(script)), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, tagging=tagging, openTag=openTag, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
@@ -1954,7 +1954,7 @@ component App
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
                       AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
                         pick=toggle, setWeigh=setWeigh, hot=hot, peek=peek, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
-                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                        Nothing(whole=sieve.total, worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
@@ -2109,7 +2109,7 @@ component App
                       if sieve.level != "rail" and sieve.rows > 0
                         RowList(near=near, count=sieve.rows, level=sieve.level, sel=sel, hot=hot, lit=lensId, open="", query=query, wide=true, room=columnRoom, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                       if sieve.rows == 0 and not bare
-                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                        Nothing(whole=sieve.total, worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
@@ -2193,7 +2193,7 @@ component App
                         if weighing
                           AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
                             pick=toggle, setWeigh=setWeigh, hot=hot, peek=peek, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
-                            Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                            Nothing(whole=sieve.total, worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                         else
                           if sieve.trayOf != ""
                             column testId="tray" role="region" aria-labelledby="tray-title"
@@ -2222,10 +2222,12 @@ component App
                         if sieve.level != "rail" and sieve.rows > 0
                           RowList(near=near, count=sieve.rows, level=(sieve.level == "rows" ? "tall" : sieve.level), sel=sel, hot=hot, lit="", open="", query=query, wide=false, room=0, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                         if sieve.rows == 0 and not bare
-                          Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                          Nothing(whole=sieve.total, worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
 component Nothing
   props
+    // Of the whole archive: with none in it, no filter is to blame.
+    whole: number
     // A word is among the filters; the standing ones that would let something through, were one lifted; whether more than
     // one stands, and whether one is being written.
     worded: bool
@@ -2243,8 +2245,11 @@ component Nothing
     column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
       row align-items="center" gap=10 color="ink.soft"
         PanMark(size=32, state="empty")
-        text "Nothing got through." class=Display font-size=20 color="ink"
-      if worded
+        text (whole == 0 ? "Nothing is kept here yet." : "Nothing got through.") class=Display font-size=20 color="ink" testId="nothing-said"
+      if whole == 0
+        text "This takes in what your coding agents have logged. Then load the page again." font-size=13 line-height=1.4 color="ink.soft" testId="nothing-yet"
+        text "siftd ingest" class=Fact font-size=13 line-height="18px" color="ink" user-select="all"
+      if worded and whole > 0
         text "Words are looked for in what was asked and said, not in what tools printed." font-size=13 line-height=1.4 color="ink.soft" testId="nothing-words"
       if aside > 0
         row gap=10 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" testId="nothing-aside"

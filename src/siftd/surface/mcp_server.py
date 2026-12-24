@@ -32,11 +32,8 @@ def build_mcp_server(
 
     Search resolves its configured embedder lazily once per server; ``[embed]`` changes require a restart.
     """
-    try:
-        from faceplate.mcp import register
-        from mcp.server.fastmcp import FastMCP
-    except ImportError as exc:
-        raise RuntimeError("MCP server requires optional MCP dependencies; install with 'uv sync --extra mcp'") from exc
+    from faceplate.mcp import register
+    from mcp.server.fastmcp import FastMCP
 
     ctx = default_call_context(
         index_path=index_path,

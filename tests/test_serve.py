@@ -25,9 +25,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-pytest.importorskip("litestar")
-pytest.importorskip("jwt")
-
 pytestmark = pytest.mark.serve
 
 import jwt  # noqa: E402
@@ -321,8 +318,16 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
             held = {"If-None-Match": client.get(path).headers["etag"]}
             assert (client.get(path, headers=held).status_code, client.get(path, headers=held).content) == (304, b"")
         held = {"If-None-Match": client.get("/app.js").headers["etag"]}
+        was = (ui_dir / "app.js").stat()
         (ui_dir / "app.js").write_text("console.log('rebuilt');", encoding="utf-8")
         assert "rebuilt" in client.get("/app.js", headers=held).text
+        # An upgrade's files may be as old and as long as the last version's: another server goes by what is in them
+        (ui_dir / "app.js").write_text("console.log('up');", encoding="utf-8")
+        os.utime(ui_dir / "app.js", ns=(was.st_atime_ns, was.st_mtime_ns))
+        assert (ui_dir / "app.js").stat().st_size == was.st_size
+        upgraded = create_app(index_path=tmp_path / "index.db", annotations_dir=tmp_path / "ann", ui_dir=ui_dir)
+        with TestClient(app=upgraded) as after:
+            assert "up" in after.get("/app.js", headers=held).text
         assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
 
         # The archive's 13 Sieve data routes

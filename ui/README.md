@@ -2,15 +2,17 @@
 
 siftd keeps the conversations you have had with coding agents. This is a web page for finding
 your way in them: what is running now, where something was said or done, and the way back to it.
-It is built with [Exact](https://github.com/expo/exact) and served by `siftd serve --ui ui/dist`
-beside the API. It is opt-in and experimental: without `--ui` (or `serve.ui_dir` in the config),
-`siftd serve` answers the API and no page.
+It is built with [Exact](https://github.com/expo/exact) and served by `siftd serve` at `/`,
+beside the API: every release has it inside, and `--ui DIR` (or `serve.ui_dir` in the config)
+serves another build.
 
 ```sh
-./dev ui                         # build ui/dist (about 80 s)
-siftd serve --ui ui/dist         # serve it at / beside the API
+./dev ui                         # build it into the package (about 80 s)
+siftd serve                      # serve it at / beside the API
 ./dev ui --test                  # unit tests, then browser journeys
 ```
+
+git has only the sources, never a build. "How it gets into a release" has the rest.
 
 | To | Read |
 |---|---|
@@ -18,6 +20,7 @@ siftd serve --ui ui/dist         # serve it at / beside the API
 | find the code | "How it is put together" |
 | change something | "Rules that are easy to break", and "Identity" for how it looks |
 | know what Exact does and refuses | "Exact" |
+| release it, or move to another Exact | "How it gets into a release" |
 | test or time a change | "Testing and measuring", `tools/README.md` |
 | change what moves | `MOTION.md` |
 | know what is missing | "Not here yet" |
@@ -853,11 +856,11 @@ kept glows (pyrite). Geometry never changes between the two; only the material d
 
 ### What Kyle has settled
 
-He said these from the running app. They come before any rule of taste in this file, and a
-change that touches one is his to make.
+Kyle said these from the running app. They come before any rule of taste in this file, and a
+change that touches one is theirs to make.
 
-- He loves the identity, the motion, `PLATE` and the sound. There is one identity: a choice of
-  three (`Stark`, `Instrument`, `Folio`) was proposed and not built, and is a question for him.
+- They love the identity, the motion, `PLATE` and the sound. There is one identity: a choice of
+  three (`Stark`, `Instrument`, `Folio`) was proposed and not built, and is a question for them.
 - The pan's first floor was "busy and hard on the eyes". So the panel joints are a small cross
   at every fifth intersection, the tie holes are at about a tenth of the ink, and nothing is
   drawn behind the head's text.
@@ -873,7 +876,7 @@ change that touches one is his to make.
   strip: it is not pressable, its hidden text names what it stands for, and `by:` or `via:`
   typed reaches them.
 - The assay's prose was locked, and is open again since December 22, 2026: its words change with
-  the rest, to the list he approved that day ("Words").
+  the rest, to the list they approved that day ("Words").
 - Of the atlas: "I love the atlas concept, even if it seems slightly sparse at the moment."
 
 ### Colour
@@ -1130,10 +1133,9 @@ master, reaches only `manifest.json`.
 ## Exact
 
 Exact is pre-1.0 and has no packaged release: this app runs from a checkout, by default the
-sibling `../../exact` (`EXACT` names another). It was built against revision
-`bb94e796116ed257544b7bfa9d88bb4afd03af1b`; upgrade on purpose. Its guide for agents is
-`docs/start-here.md` in that checkout, and `bun exact.mjs contract vocab <name>` answers any
-name.
+sibling `../../exact` (`EXACT` names another). `exact.rev` is the revision it is built with;
+upgrade on purpose. Exact's guide for agents is `docs/start-here.md` in that checkout, and
+`bun exact.mjs contract vocab <name>` answers any name.
 
 What this revision does on the web that shaped the code (timed in headless Chromium at 1440 by
 900 with software raster, so pessimistic for the main thread):
@@ -1180,7 +1182,7 @@ What this revision does on the web that shaped the code (timed in headless Chrom
   unlocks it. At most 32 voices sound.
 - **A canvas cannot save itself to a file**: `tools/card.mjs` photographs the card's own address
   in headless Chromium.
-- **Markdown is rendered by a WebAssembly module**, so `siftd serve --ui` adds
+- **Markdown is rendered by a WebAssembly module**, so `siftd serve` with a page adds
   `'wasm-unsafe-eval'` to its Content-Security-Policy (and only then).
 - **A data module cannot see the page's `location`, `history`, `document` or storage**: the
   bundler hands it `undefined` for each, even through `globalThis`. Any other page global it can
@@ -1190,6 +1192,30 @@ What this revision does on the web that shaped the code (timed in headless Chrom
   and the token is put on in `send`, from its one global, `siftdAuth`.
 - **What only the page can do is a page module** (`modules/web/`), which a source calls with
   `native.later`.
+
+## How it gets into a release
+
+`./dev ui` builds `ui/dist` and puts what a browser asks for into `src/siftd/serve/page`, where
+`siftd serve` looks (`serve/ui_static.py`). git ignores that folder and hatch packs it, into the
+wheel and into the sdist, which is what Homebrew installs from. `./dev package` makes both and
+fails when one of them lacks the page. A build adds 1.3 MB to each, and would add as much to the
+repository with every commit that changes it: that is why none is committed.
+
+- **CI builds the page in every run**, so a release is no first try: the job `page` in
+  `.github/workflows/ci.yml`. It takes the last build while the sources are the same, but a
+  release makes its own. `publish.yml` publishes the archives that run has made and tested, and
+  puts the formula of `./dev formula` into the tap, which the run has installed on a Mac.
+- **`./dev exact DIR`** is how a machine gets Exact that has nothing of it: that revision, with
+  Bun, Rust and Binaryen at the versions it names (4 GB, some 4 minutes on 10 cores).
+- **To go to another revision of Exact**: change `exact.rev`, and the `exact-builder` image that
+  `.gitlab-ci.yml` names, which has Exact ready for the container image. `./dev ui` says when
+  its checkout is at another revision, and refuses to build with that in CI.
+- **Two of Exact's own files, `markdown.wasm` and `grant-admission.js`, may differ by a few
+  bytes** (18 at most, so far) between a fresh checkout of one revision and one long in use.
+  Nobody knows why. All the others, and all that is siftd's, came out byte for byte the same
+  wherever they were built, so a difference in those two alone is not of your making.
+- **A siftd without a page** is made and installed all the same, from a checkout where nobody ran
+  `./dev ui`. It serves the API, and says what it lacks when it starts and at `/`.
 
 ## Testing and measuring
 
@@ -1206,9 +1232,10 @@ bun ui/tools/check-wire.ts http://127.0.0.1:8484                      # does a r
   share a machine, each takes the lock first.
 - **Do not edit a contract while the journeys run**: each test checks that the build is fresh,
   and an edit leaves the run reporting nothing.
-- `./dev ui` overwrites `ui/dist`, which a running server serves at once. To build beside it,
-  use `bun exact.mjs web-build --out target/next` (Exact refuses an `--out` outside `dist` or
-  `target`).
+- `./dev ui` overwrites the page in `src/siftd/serve/page` (and `ui/dist`), which a server
+  running from this checkout serves at once. To build beside it, use
+  `bun exact.mjs web-build --out target/next` (Exact refuses an `--out` outside `dist` or
+  `target`) and `siftd serve --ui ui/target/next`.
 - `bun exact.mjs verify` also runs the compiler's difference test, at about 5 GB a process. It
   has not run whole since the atlas was first built: this machine has 15 GB. The journeys are
   the same in `./dev ui --test`.
@@ -1382,8 +1409,6 @@ builds another artefact (`target/web-dist`), whose size does not compare.
   pasted.
 - **`SIGN OUT` forgets the page's tokens**, and not the identity provider's session, so `SIGN
   IN` may come straight back.
-- **`ui/dist` is not in the wheel.** The Dockerfile can build it in (`UI_MODE=exact`, served
-  with `serve.ui_dir = "/opt/siftd-ui"`).
 
 **Set aside**, each for a reason of its own, and any of them could be taken up: a finder on the
 `hopper`; the atlas's soundings, an inset map, and a tag put on a whole area; a tier of names
