@@ -2747,7 +2747,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 9
+    assert FOLD_VERSION == 10
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3073,6 +3073,39 @@ def test_old_names_stay_in_the_old_database_once_what_was_imported_is_erased(
     out = old_names_erased(entries, device="hub", untold=untold, went_on=went_on)
     had = set(kinds.values())
     assert out == ({ref} if "there" not in had and ("erased" in had or ("untold" in had and went_on)) else set())
+
+
+@given(
+    imported=st.sampled_from([None, "there", "erased"]),
+    logs=st.dictionaries(st.sampled_from(["laptop", "bench", "hub"]), st.sampled_from(["there", "erased", "went on"])),
+)
+def test_after_an_erasure_only_a_log_that_was_erased_too_and_went_on_speaks(
+    imported: str | None, logs: dict[str, str]
+) -> None:
+    """Where what was imported of a conversation is erased, any other log may still say that. And a log that is erased
+    keeps every other one out."""
+    ref = "session:claude_code/s"
+    entries = {
+        source_key(by, f"claude_code/s-{by}"): SourceEntry("fp", (ref,), is_ == "erased") for by, is_ in logs.items()
+    }
+    if imported:
+        entries[source_key("hub", imported_source(ref))] = SourceEntry("fp", (ref,), imported == "erased")
+    went_on = {source_key(by, f"claude_code/s-{by}") for by, is_ in logs.items() if is_ == "went on"}
+    encoded = {
+        key: encode_source_entry(split_source_key(key)[1], said.fingerprint, said.refs, erased=said.erased)
+        for key, said in entries.items()
+    }
+    found = expand_erasures(encoded, went_on=went_on)
+    any_log, any_rows = "erased" in logs.values(), imported == "erased"
+    speak = {key for key, said in entries.items() if not said.erased and found.speaks(key, ref)}
+    if any_log:
+        assert not speak
+    elif any_rows:
+        assert speak == went_on
+    else:
+        assert speak == entries.keys()
+    assert found.silent_refs == ({ref} if (any_log or any_rows) and not speak else set())
+    assert (ref in found.erased_refs) == (any_log or any_rows)
 
 
 def test_changes_rules_examples() -> None:

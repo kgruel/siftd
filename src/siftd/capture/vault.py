@@ -1147,13 +1147,14 @@ def _erased_beside_rows(vault: Reader, erased: Iterable[Generation]) -> tuple[li
 
 
 def begins_erased(gen: Generation) -> bool:
-    """Whether what is erased of a log is its beginning, as when it was erased whole and went on."""
+    """Whether what is erased of a log is its beginning, as far as some capture of it went: it was erased whole, and
+    what is there now it said since. Of that, something may be erased again."""
     end = 0
     for first, size in sorted(gen.erased):
         if first != end:
-            return False
+            break
         end += size
-    return end > 0
+    return any(chunk.first_byte + chunk.bytes == end for chunk in gen.chunks)
 
 
 def _named_by_log(source: str) -> set[str]:

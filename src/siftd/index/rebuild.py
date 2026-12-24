@@ -37,7 +37,7 @@ from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.config import device_name
-from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
@@ -400,27 +400,33 @@ def _read_vault(
     today: str,
 ) -> None:
     """Stream an account's captured sessions into staging, all but those of logs that cannot be read."""
-    keys, untold, went_on = [*scan.logs], scan.untold(), scan.went_on()
+    # What was imported comes first: where that is erased, only a log that was erased with it and went on is taken in.
+    keys = sorted(scan.logs, key=lambda key: imported_ref(split_source_key(key)[1]) is None)
+    untold, went_on = scan.untold(), scan.went_on()
+    erased_as_imported: set[str] = set()
     # What is known of a log goes once it is read: of all of them together it is more than what is kept.
     reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name)
     for key, read in zip(keys, reads, strict=True):
         refs = [said.ref for said in read.old_names]
         account.old_names += read.old_names
+        if read.status == "erased" and imported_ref(split_source_key(key)[1]) is not None:
+            erased_as_imported.update(read.erased_refs)
         for folded in read.sessions:
             refs.append(folded.canonical_ref)
-            stage.upsert(account, folded)
+            if folded.canonical_ref not in erased_as_imported or key in went_on:
+                stage.upsert(account, folded)
             # Free before the next conversation comes in to halve per-session peak memory.
             del folded
         account.sources[key] = read.entry(split_source_key(key)[1], scan.fingerprints.pop(key), refs, today=today)
         insert_many(stage.conn, "source_ledger", read.ledger)
         stage.maybe_commit()
 
-    expansion = expand_erasures(account.sources)
-    if expansion.erased_refs or expansion.erased_sources:
+    expansion = expand_erasures(account.sources, went_on=went_on)
+    if (silent := expansion.silent_refs) or expansion.erased_sources:
         doomed = [
             cref
             for cref, rank in account.ranks.items()
-            if cref in expansion.erased_refs or rank.source_ref in expansion.erased_sources
+            if cref in silent or rank.source_ref in expansion.erased_sources
         ]
         for cref in doomed:
             stage.drop(account, cref)

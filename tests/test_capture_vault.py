@@ -1304,6 +1304,8 @@ def test_a_journal_that_lost_other_text_at_the_same_place_is_searched_all_the_sa
         (["more"], ["more", "names", "rows"], ["log"]),
         (["rows", "line"], ["line", "more", "names", "rows"], ["log"]),
         (["rows", "log", "goes on"], ["log", "more", "names", "rows"], []),
+        (["rows", "log", "goes on", "line of after"], ["line of after", "log", "more", "names", "rows"], []),
+        (["rows", "line at the start"], ["line at the start", "more", "names", "rows"], ["log"]),
         (["names"], ["names"], []),
         (["agent's log"], ["agent's log"], []),
     ],
@@ -1314,12 +1316,13 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
 ) -> None:
     """Rows of siftd.db are not the lines of a log, so nobody can say which of them hold a line that was erased. Where
     a conversation is erased whole, what another machine imported of it goes too. Where it is not, or went on since,
-    that stays and is told of; and so is a log of one whose rows were erased."""
+    that stays and is told of; and so is a log of one whose rows were erased, unless it was erased with them."""
     vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
     ref, log = "session:claude_code/s1", tmp_path / "s1.jsonl"
+    lines = {"line at the start": 1, "line": 2, "line of after": 4}
     log.write_bytes(b"".join(b'{"type":"user","message":{"content":"line %d"}}\n' % n for n in range(3)))
     at = {"log": Address("laptop", capture_source(vault, claude_code.HARNESS, log, force=True).source)}
-    at["line"] = Address("laptop", at["log"].source, 1, 2)
+    at |= {name: Address("laptop", at["log"].source, 1, n) for name, n in lines.items()}
     at["agent's log"] = Address("laptop", "claude_code/s1.a1")
     vault.capture(at["agent's log"].source, log, force=True)
     for name, kind in zip(("rows", "names", "more"), OLD_KINDS, strict=True):
@@ -1333,9 +1336,9 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
             capture_source(vault, claude_code.HARNESS, log, force=True)
 
     told = spread_erasures(Vault(vault.root, device="homelab")).held_by
-    assert sorted(name for name, one in at.items() if vault.generation(one).erased and name != "line") == sorted(
-        {"log" if name == "line" else name for name in gone}
-    )
+    assert {name for name, one in at.items() if vault.generation(one).erased and name not in lines} == {
+        "log" if name in lines else name for name in gone
+    }
     assert [(one.device, one.source) for one in told] == [(at[name].device, at[name].source) for name in unsure]
 
 
