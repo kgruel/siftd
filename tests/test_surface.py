@@ -23,12 +23,13 @@ import types
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qsl
+from zoneinfo import ZoneInfo
 
 import anyio
 import httpx
@@ -82,7 +83,9 @@ from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
+from siftd.surface.outline import LONG_TEXT, LONG_TURN, is_long, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
+from siftd.surface.when import bound, told
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1150,19 +1153,6 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
         }
     }
     assert "legacy reply" in render.render_markdown(fallback)
-
-    search_buf = io.StringIO()
-    render.emit(
-        {
-            "q": "sqlite",
-            "mode": "fts",
-            "results": [{"conversation_id": "s_123", "score": 0.85, "workspace": "/p", "best_excerpt": "hit"}],
-        },
-        fmt="terminal",
-        stream=search_buf,
-        use_ansi=False,
-    )
-    assert "Search: sqlite" in search_buf.getvalue() and "0.850" in search_buf.getvalue()
 
     # LiveSession & FollowTurn renderers
     live = [
@@ -3259,7 +3249,8 @@ def test_a_list_leaves_out_what_is_set_aside_and_says_how_many(tmp_path: Path) -
 
     def listed(*asks: str) -> tuple[set[str], int]:
         answer = json.loads(_siftd("query", "--json", *asks, *store)[1])
-        return {row["id"] for row in answer["conversations"]}, sum(r["count"] for r in answer["remainder"])
+        aside = sum(note["count"] for note in answer["remainder"] if note["kind"] == "set-aside")
+        return {row["id"] for row in answer["conversations"]}, aside
 
     everything, none = listed("--set-aside")
     assert (len(everything), none) == (3, 0)
@@ -3373,3 +3364,237 @@ def test_an_agent_is_named_as_its_harness_writes_it(harness: str, stored: dict[s
         ids = {session_id(session_ref(harness, named), account=account)} if named else set()
         sid = "top.a1" if harness == "claude_code" else "top"
         assert agents_named(call, harness=harness, sid=sid, account=account) == ids
+
+
+# --- What an agent reads in a shell ------------------------------------------
+
+_Did = tuple[str, str | None]  # what was replied, and the command that was run with it
+
+
+def _worked(path: Path, sid: str, began: datetime, turns: list[tuple[str, list[_Did]]]) -> None:
+    """Write the log of a session of Claude Code in /home/robin/code/tidepool, an hour a turn."""
+    head = {"sessionId": sid, "cwd": "/home/robin/code/tidepool"}
+    rows: list[dict[str, Any]] = []
+
+    def row(kind: str, turn: int, content: list[dict[str, Any]]) -> None:
+        at = (began + timedelta(hours=turn, seconds=len(rows))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows.append({**head, "type": kind, "uuid": f"{len(rows)}", "timestamp": at})
+        rows[-1]["message"] = {"role": kind, "content": content, "model": "claude-opus-5-5"}
+
+    for turn, (asked, replies) in enumerate(turns):
+        row("user", turn, [{"type": "text", "text": asked}])
+        for said, command in replies:
+            call = {"type": "tool_use", "id": f"t{len(rows)}", "name": "Bash", "input": {"command": command}}
+            row("assistant", turn, [{"type": "text", "text": said}, *([call] if command else [])])
+            if command:
+                row("user", turn, [{"type": "tool_result", "tool_use_id": call["id"], "content": f"ran {command}"}])
+    path.write_text("".join(json.dumps(line) + "\n" for line in rows))
+
+
+_CHATTER = "All tests pass, and the one that I added fails without the change. "
+_DECIDED = "Then SQLite it is: tidepool runs on one machine, and nobody should look after a database server."
+
+
+@pytest.fixture
+def tidepool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], dict[str, str]]:
+    """The options that name an archive of four sessions, and the ID of each: one that decides something in its turn 7
+    of 0 to 11, one that only looked that up in siftd, one that did so and then worked on, in 80 replies to one
+    prompt, and a short one of late in the evening of December 15 where this machine is."""
+    monkeypatch.setenv("TZ", "America/Chicago")
+    small: list[tuple[str, list[_Did]]] = [
+        (f"Go on with part {n}.", [(_CHATTER * 12, "cargo test")]) for n in range(12)
+    ]
+    small[6] = ("Do we stand up Postgres for the queue, or stay on SQLite?", [("Is a second machine planned?", None)])
+    small[7] = ("No, one box.", [(_DECIDED, "cat > docs/queue.md")])
+    looked = "I searched siftd: the queue is in SQLite and not in Postgres, by a decision about one machine."
+    found = "Found it: the server closes a silent upload after 90 seconds."
+    steps: list[_Did] = [(f"Step {n}. {_CHATTER * 2}", "cargo test") for n in range(80)]
+    steps[0], steps[40] = ("I look that up.", "siftd search queue sqlite postgres"), (found, None)
+    sessions = {
+        "decided": (datetime(2026, 12, 1, 15), small),
+        "looked": (
+            datetime(2026, 12, 9, 15),
+            [("Is the queue in SQLite or Postgres?", [(looked, "siftd search queue")])],
+        ),
+        "long": (datetime(2026, 12, 10, 15), [("Resume uploads. Why did we choose SQLite for the queue?", steps)]),
+        "late": (datetime(2026, 12, 16, 4, 30), [("The heartbeat is late.", [("It has its own thread now.", None)])]),
+    }
+    store = ["--index", str(tmp_path / "index.db"), "--vectors", str(tmp_path / "vectors")]
+    store += [part for name in ("vault", "annotations") for part in (f"--{name}", str(tmp_path / name))]
+    store += ["--legacy-db", str(tmp_path / "siftd.db")]
+    for sid, (began, turns) in sessions.items():
+        log = tmp_path / f"{sid}.jsonl"
+        _worked(log, sid, began, turns)
+        assert _siftd("capture", "--path", str(log), "--force", "--quiet", *store)[0] == 0
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store) == (0, "", "")
+    return store, {sid: session_id(session_ref("claude_code", sid))[:12] for sid in sessions}
+
+
+def test_a_hit_says_when_and_where_and_the_command_that_reads_on(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    """What `search` prints can be typed as it stands: the ID, and the turn by the number `show` heads it with."""
+    store, ids = tidepool
+    code, out, _ = _siftd("search", "queue", "postgres", *store)
+    lines = out.splitlines()
+    assert (code, lines[0]) == (0, f"{ids['decided']}  2026-12-01  tidepool  turn 6")
+    assert "Do we stand up Postgres for the queue" in lines[1] and ">>>" not in out
+    assert lines[-1] == f"Read on: siftd show {ids['decided']} --at-turn 6"
+    _, shown, _ = _siftd(*shlex.split(lines[-1].partition("siftd ")[2]), *store)
+    assert [line for line in shown.splitlines() if line.startswith("## ")] == ["## Turn 5", "## Turn 6", "## Turn 7"]
+    assert _DECIDED in shown and "Started: 2026-12-01 09:00" in shown and "Turns: 5 to 7, of 0 to 11" in shown
+    marked = _siftd("search", "queue", "postgres", "--md", *store)[1]
+    assert f"1. `{ids['decided']}` 2026-12-01  tidepool  turn 6" in marked and "**Postgres**" in marked
+    assert "siftd ingest" in _siftd("search", "zebra", *store)[1]
+
+
+def test_what_was_only_looked_up_in_siftd_stands_behind_what_was_said(
+    tidepool: tuple[list[str], dict[str, str]],
+) -> None:
+    """A turn that did little but search siftd says again what it found. One that looked something up and then went to
+    work is about the work, and stands where it would."""
+    store, ids = tidepool
+    _, out, _ = _siftd("search", "queue", "sqlite", *store)
+    heads = [line for line in out.splitlines() if line.startswith("s_")]
+    assert [head[:12] for head in heads][-1] == ids["looked"] and len(heads) == 3
+    assert [head.endswith("searched siftd") for head in heads] == [False, False, True]
+    assert ids["looked"] not in _siftd("search", "-n", "2", "queue", "sqlite", *store)[1]
+    rows = json.loads(_siftd("search", "queue", "sqlite", "--json", *store)[1])["results"]
+    assert [row.get("searched_siftd", False) for row in rows] == [False, False, True]
+
+
+def test_show_prints_a_long_conversation_as_its_outline(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    store, ids = tidepool
+    whole, brief = (_siftd("show", ids["decided"], *more, *store)[1] for more in (("--full",), ()))
+    assert _CHATTER.strip() in whole and "## Turn 11" in whole and len(brief) * 3 < len(whole)
+    assert " 7  No, one box." in brief and f"> {_DECIDED}" in brief and "--at-turn N" in brief
+    assert "## Turn 0" in _siftd("show", ids["late"], *store)[1], "a short one is printed whole"
+
+    # One prompt and 80 replies: around some words, the reply that says them and those beside it.
+    _, part, _ = _siftd("show", ids["long"], "--around", "silent upload", *store)
+    assert all(said in part for said in ("I look that up.", "Step 39.", "after 90 seconds", "Step 41.", "Step 79."))
+    assert "Step 38." not in part and "[…38 replies and 39 tool calls left out]" in part and "--full" in part
+
+
+@pytest.mark.parametrize(
+    ("asked", "shown"),
+    [
+        (("--at-turn", "0"), [0, 1]),
+        (("--at-turn", "7", "--turns", "-2:+1"), [5, 6, 7, 8]),
+        (("--at-turn", "7", "--turns", "0:0"), [7]),
+        (("--around", "one machine"), [6, 7, 8]),
+        (("--from-end",), [9, 10, 11]),
+        (("--from-end", "--turns", "-1:0"), [10, 11]),
+        (("--turns", "3:4"), [3, 4]),
+        (("--turns", "10:"), [10, 11]),
+        (("--turns", "-2:"), [10, 11]),
+        (("--at-turn", "12"), "turns 0 to 11"),
+        (("--turns", "20:30"), "0 to 11"),
+        (("--turns", "5"), "A:B"),
+        (("--turns", "-3:-1"), "say which"),
+        (("--at-turn", "3", "--from-end"), "give one of them"),
+    ],
+)
+def test_show_takes_the_turns_it_is_asked_for(
+    tidepool: tuple[list[str], dict[str, str]], asked: tuple[str, ...], shown: list[int] | str
+) -> None:
+    store, ids = tidepool
+    code, out, err = _siftd("show", ids["decided"], *asked, *store)
+    if isinstance(shown, str):
+        assert (code, out) == (2, "") and shown in err
+    else:
+        assert [int(n) for n in re.findall(r"^## Turn (\d+)$", out, re.MULTILINE)] == shown
+        turns = json.loads(_siftd("show", ids["decided"], *asked, "--json", *store)[1])["conversation"]["turns"]
+        assert [turn["turn"] for turn in turns] == shown
+
+
+def test_a_list_says_what_each_was_about_by_the_clock_of_this_machine(
+    tidepool: tuple[list[str], dict[str, str]],
+) -> None:
+    store, ids = tidepool
+    _, out, _ = _siftd("query", "--since", "2026-12-15", "--before", "2026-12-16", *store)
+    assert [line.split()[0] for line in out.splitlines()] == ["ID", ids["late"]]
+    assert "2026-12-15 22:30" in out and out.rstrip().endswith("tidepool  The heartbeat is late.")
+    _, out, _ = _siftd("query", "-n", "1", *store)
+    assert ids["late"] in out and "there are more" in out
+    assert "there are more" not in _siftd("query", "-n", "4", *store)[1]
+    code, _, err = _siftd("query", "--since", "tuesday", *store)
+    assert code == 2 and "'tuesday'" in err and "yesterday, 7d or 2w" in err
+
+
+def test_tags_are_put_on_by_id_and_name_and_listed(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    store, ids = tidepool
+    assert _siftd("tag", *store)[1] == "No conversation has a tag yet.\n"
+    assert _siftd("tag", ids["decided"], "decision:queue", "review", *store)[0] == 0
+    assert _siftd("tag", ids["late"], "review", *store)[0] == 0
+    assert _siftd("tag", *store)[1] == "decision:queue  1\nreview  2\n"
+    assert _siftd("tag", "-a", "remove", ids["late"], "review", *store)[0] == 0
+    assert ids["decided"] in _siftd("query", "-t", "decision:queue", *store)[1]
+    code, _, err = _siftd("tag", ids["late"], *store)
+    assert code == 2 and "siftd tag ID review" in err
+
+
+_ZONES = st.sampled_from(["UTC", "America/Chicago", "Asia/Kolkata", "Pacific/Apia", "America/Sao_Paulo", "Asia/Beirut"])
+
+
+@given(st.dates(date(1990, 1, 1), date(2030, 1, 1)), _ZONES, st.timedeltas(timedelta(-2), timedelta(2)))
+def test_a_day_is_that_day_where_this_machine_is(day: date, name: str, off: timedelta) -> None:
+    """What `--since` a day and `--before` the next one let through is what is then printed with that day."""
+    zone = ZoneInfo(name)
+    at = datetime(day.year, day.month, day.day, 12, tzinfo=UTC) + off
+    since, before = (bound(d.isoformat(), zone) for d in (day, day + timedelta(1)))
+    assert since is not None and before is not None
+    stamp = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert (since <= stamp < before) == (told(stamp, zone)[:10] == day.isoformat())
+    assert bound("yesterday", zone, today=day) == bound("1d", zone, today=day) == bound(str(day - timedelta(1)), zone)
+    written = told(stamp, zone).replace(" ", "T")
+    if at.astimezone(zone).fold == 0:  # of an hour that comes twice, the first is meant
+        assert bound(written, zone) == bound(stamp[:16] + "Z", zone) == f"{stamp[:16]}:00Z"
+
+
+_BLOCKS = st.lists(
+    st.one_of(
+        st.integers(1, LONG_TEXT + 400).map(
+            lambda size: {"type": "text", "content": "x" * size, "event_id": f"e{size}"}
+        ),
+        st.integers(1, 9).map(lambda count: {"type": "tool_call", "name": "Bash", "count": count}),
+    ),
+    max_size=30,
+)
+
+
+@given(st.lists(st.tuples(st.none() | st.text(max_size=300), _BLOCKS), min_size=1, max_size=6), st.data())
+def test_what_is_left_out_of_a_conversation_is_counted(
+    turns: list[tuple[str | None, Any]], data: st.DataObject
+) -> None:
+    """Every reply and every tool call is printed or counted where it is missing; the last reply is always there, and
+    so is the one that was asked for. Without a long turn nothing is touched."""
+    blocks = [block for _, narrative in turns for block in narrative]
+    asked = data.draw(st.sampled_from([b["event_id"] for b in blocks if "event_id" in b] or [None]))
+    conversation = {
+        "turns": [{"turn": n, "prompt": prompt, "narrative": said} for n, (prompt, said) in enumerate(turns)],
+        "anchor_event_id": asked,
+    }
+    short, cut = shortened(conversation)
+    assert cut == (short["turns"] != conversation["turns"])
+    for before, after in zip(conversation["turns"], short["turns"], strict=True):
+        said = [block for block in before["narrative"] if block["type"] == "text"]
+        kept = [block for block in after["narrative"] if "event_id" in block]
+        left = " ".join(block["content"] for block in after["narrative"] if block not in kept and "content" in block)
+
+        def counts(noun: str, text: str = left) -> int:
+            return sum(int(n) for n in re.findall(rf"(\d+) {noun}", text))
+
+        calls = sum(block["count"] for block in after["narrative"] if block["type"] == "tool_call")
+        assert len(kept) + counts("repl(?:y|ies)") == len(said)
+        assert calls + counts("tool calls?") == sum(b["count"] for b in before["narrative"] if b["type"] == "tool_call")
+        assert all(len(block["content"]) <= LONG_TEXT + 40 for block in kept)
+        assert [b["event_id"] for b in kept[-1:]] == [b["event_id"] for b in said[-1:]]
+        assert asked not in {b["event_id"] for b in said} or asked in {b["event_id"] for b in kept}
+        if sum(len(block["content"]) for block in said) <= LONG_TURN:
+            assert after == before
+    assert len(outline(conversation)) == 2 * len(turns) and isinstance(is_long(conversation), bool)
+
+
+def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [])
+    assert "siftd peek --all" in _siftd("peek")[1]
+    assert json.loads(_siftd("peek", "--json")[1]) == []

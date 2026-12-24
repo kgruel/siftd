@@ -295,7 +295,7 @@ def apply_tag_mutation(
     eff_action = resolve_tag_action(action, state)
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
     if own_ref is None and not index_path.is_file():
-        raise IndexUnavailableError("index database not found")
+        raise IndexUnavailableError("there is no index yet; run 'siftd ingest' to make it")
     with index_to_change(index_path, may_lack=own_ref is not None) as conn:
         if own_ref is not None:
             if entity_id is not None or eff_action not in ("apply", "remove"):

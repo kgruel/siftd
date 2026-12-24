@@ -54,6 +54,7 @@ from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
 from siftd.index.stamp import WholeReason
+from siftd.paths import local_tz
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -70,7 +71,10 @@ from siftd.surface.doctor import (
 )
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
+from siftd.surface.when import bound
 
+_SINCE = "Began on this day or after it: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
+_BEFORE = "Began before this day or time, written as for since"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -367,6 +371,41 @@ def _tag_current(
     return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
 
 
+_TURNS = re.compile(r"(?=.*\d)([+-]?\d+)?:([+-]?\d+)?")
+_ALL = 10**9  # turns, further than any conversation goes
+
+
+def _window(*, at_turn: int | None, around: str | None, from_end: bool, turns: str | None) -> dict[str, Any]:
+    """Which turns `show` is asked for, as the index takes it; empty for all of them."""
+    anchors = {"at_turn": at_turn, "around": around, "from_end": from_end or None}
+    given = [name for name, value in anchors.items() if value is not None]
+    if len(given) > 1:
+        raise BadInput(f"{' and '.join(given)} each say which turns to show: give one of them")
+    if not given:
+        return _turns_alone(turns) if turns is not None else {}
+    if turns is None:
+        first, last = (-2, 0) if from_end else (-1, 1)
+    else:
+        first, last = _from_to(turns)
+    return {"anchor": given[0], "anchor_value": anchors[given[0]], "window_start": first, "window_end": last}
+
+
+def _from_to(turns: str) -> tuple[int, int]:
+    if (asked := _TURNS.fullmatch(turns.strip())) is None:
+        raise BadInput(f"turns are given as A:B, such as 4:9, or -2:+2 with at_turn, around or from_end; not {turns!r}")
+    return int(asked[1] or -_ALL), int(asked[2] or _ALL)
+
+
+def _turns_alone(turns: str) -> dict[str, Any]:
+    """The turns from one number to another; `-3:` is the last three, as in Python."""
+    first, last = _from_to(turns)
+    if -_ALL < first < 0 and last == _ALL:
+        return {"anchor": "from_end", "window_start": first + 1, "window_end": 0}
+    if last < 0 or -_ALL < first < 0:
+        raise BadInput(f"turns {turns!r} count from one of them: say which with at_turn, around or from_end")
+    return {"anchor": "from_start", "window_start": first, "window_end": last}
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
@@ -521,7 +560,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Capture new harness logs into the vault and rebuild the disposable index."""
+        """Take in what is new: capture the harnesses' logs, and bring the index up to date."""
         ctx, cap_summary = _ctx(caller), None
         refuse_early(ctx.index_path)
         failed: list[capture_vault.NotCaptured] = []
@@ -567,15 +606,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
-        since: Annotated[str | None, Arg(help="Include sessions started on or after date")] = None,
-        before: Annotated[str | None, Arg(help="Include sessions started before date")] = None,
+        since: Annotated[str | None, Arg(help=_SINCE)] = None,
+        before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
         visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
         set_aside: Annotated[bool, Arg(help="List warm-ups, prompt guesses and unanswered prompts too")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """List conversations from the index with optional filters."""
+        """List conversations, the newest first: when, in which project, and what each is called."""
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
@@ -587,63 +626,86 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             harness=harness,
             owner=owner,
             tag=tag,
-            since=since,
-            before=before,
+            since=bound(since, local_tz()),
+            before=bound(before, local_tz()),
             search=search,
         )
+
+        def titled(**of: Any) -> dict[str, Any]:
+            """The rows with their titles, and without the opening words that come with them, unless asked for."""
+            data = listed(n=n + 1 if n else 0, visible=frozenset({*visible, "opening"}), **of)
+            for row in data["conversations"] if "opening" not in visible else ():
+                row.pop("opening", None)
+            return data
+
+        def answer(data: dict[str, Any], *notes: Remainder) -> Answer[dict[str, Any]]:
+            rows = data["conversations"]
+            if n and len(rows) > n:
+                more = f"these are the newest {n} and there are more: -n {5 * n} lists more, -n 0 all"
+                return Answer(data={**data, "conversations": rows[:n]}, remainder=(Remainder("more", more), *notes))
+            return Answer(data=data, remainder=notes)
+
         # A tag filter that one of theirs answers to asks for them.
         if set_aside or (tag and any(t.startswith(tag) if tag.endswith(":") else t == tag for t in ASIDE_TAGS)):
-            return Answer(data=listed(n=n, visible=frozenset(visible)))
+            return answer(titled())
         hidden = len(listed(n=0, aside=True, fields=frozenset({"id"}))["conversations"])
         note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
-        return Answer(
-            data=listed(n=n, visible=frozenset(visible), aside=False),
-            remainder=(Remainder(kind="set-aside", note=note, count=hidden),) if hidden else (),
-        )
+        aside = (Remainder(kind="set-aside", note=note, count=hidden),) if hidden else ()
+        return answer(titled(aside=False), *aside)
 
     def show_op(
         session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
         thinking: Annotated[bool, Arg(help="Include model thinking blocks")] = False,
         tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
         metrics: Annotated[bool, Arg(help="Include per-turn metrics and shell tool tags")] = False,
-        anchor: Annotated[str | None, Arg(help="Window anchor (e.g. at_turn)")] = None,
-        anchor_value: Annotated[str | None, Arg(help="Anchor target value")] = None,
-        window_start: Annotated[int | None, Arg(help="Window offset before anchor")] = None,
-        window_end: Annotated[int | None, Arg(help="Window offset after anchor")] = None,
+        at_turn: Annotated[
+            int | None, Arg(help="Only this turn, as `search` and `show` number them from 0, and the ones beside it")
+        ] = None,
+        around: Annotated[
+            str | None, Arg(help="Only the first turn that says these words, and the ones beside it")
+        ] = None,
+        from_end: Annotated[bool, Arg(help="Only the last three turns")] = False,
+        turns: Annotated[
+            str | None,
+            Arg(help="How many turns before and after with one of the three above, as -2:+2; else which turns, as 4:9"),
+        ] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Show a single conversation by session ID, canonical ref, legacy ULID, or unique prefix."""
+        """Read a conversation, or a few turns of it, by its ID or the beginning of one."""
         ctx = _ctx(caller)
+        window = _window(at_turn=at_turn, around=around, from_end=from_end, turns=turns)
         data = idx_query.get_conversation_detail(
             ctx.index_path,
             session_id,
             include_thinking=thinking,
             include_tool_content=tools,
             visible=frozenset({"metrics"}) if metrics else frozenset(),
-            anchor=anchor,
-            anchor_value=anchor_value,
-            window_start=window_start,
-            window_end=window_end,
+            **window,
         )
         if data is None:
             raise NotFound(f"conversation not found: {session_id}")
+        if window and not data["conversation"]["turns"]:
+            raise BadInput(f"no turns in {turns}: the conversation has 0 to {data['conversation']['turn_count'] - 1}")
         return Answer(data=data)
 
     def search_op(
-        q: Annotated[str, Arg(positional=True, help="Search query text")] = "",
-        mode: Annotated[Literal["auto", "fts", "semantic", "hybrid"], Arg(help="Search mode")] = "auto",
+        q: Annotated[str, Arg(positional=True, help='A few telling words, or "a phrase" in quotes, or prefix*')] = "",
+        mode: Annotated[
+            Literal["auto", "fts", "semantic", "hybrid"],
+            Arg(help="fts goes by the words alone, the others by meaning too; auto does where siftd is set up for it"),
+        ] = "auto",
         view: Annotated[Literal["conversations", "chunks"], Arg(help="Result grouping view")] = "conversations",
-        n: Annotated[int, Arg(short="-n", help="Maximum results to return")] = 20,
-        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace")] = None,
+        n: Annotated[int, Arg(short="-n", help="Maximum results to return")] = 10,
+        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
-        since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
-        before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
+        since: Annotated[str | None, Arg(help=_SINCE)] = None,
+        before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Search conversations using FTS5, vector similarity, or hybrid ranking."""
+        """Find conversations by what was asked and said in them, and the turn it was said in."""
         if not q.strip():
             raise BadInput("search query cannot be empty")
         if n < 0:
@@ -664,10 +726,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 harness=harness,
                 owner=owner,
                 tag=tag,
-                since=since,
-                before=before,
+                since=bound(since, local_tz()),
+                before=bound(before, local_tz()),
                 log=True,
                 embedder=embedder,
+                own_searches_last=True,
             ),
             remainder=remainders,
         )
@@ -683,12 +746,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         tag_name: Annotated[str | None, Arg(help="Tag name (for delete)")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Apply, remove, rename, or delete durable session annotations."""
+        """Put tags on a conversation or take them off, or rename or delete a tag; with nothing named, list the tags."""
         ctx = _ctx(caller)
         if ctx.run_from is not None:
             return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
+        if action == "apply" and not (entity_id or tags):
+            return Answer(data=idx_query.list_tags(ctx.index_path))
         if action in ("apply", "remove") and (not entity_id or not tags):
-            raise BadInput(f"action {action!r} requires entity_id and at least one tag")
+            raise BadInput("say which conversation, and which tag: `siftd tag ID review`, or `--current` for this one")
         if action == "rename" and (not old_name or not new_name):
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
@@ -719,8 +784,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag when no IDs are given")] = None,
-        since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
-        before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
+        since: Annotated[str | None, Arg(help=_SINCE)] = None,
+        before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to export when filtering")] = 10,
         thinking: Annotated[bool, Arg(help="Include thinking blocks")] = False,
         tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
@@ -736,8 +801,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     n=n,
                     workspace=workspace,
                     tag=tag,
-                    since=since,
-                    before=before,
+                    since=bound(since, local_tz()),
+                    before=bound(before, local_tz()),
                 ).get("conversations")
                 or ()
             )

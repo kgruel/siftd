@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -51,7 +52,7 @@ from siftd.index._query_stats import (
     build_workspaces_list,
     unread_logs,
 )
-from siftd.index._rules import ASIDE_TAGS, parse_date_bound, said_only_in
+from siftd.index._rules import ASIDE_TAGS, DERIVATIVE_TAG, parse_date_bound, said_only_in
 from siftd.index.changes import (
     SourceEntry,
     decode_source_entry,
@@ -557,6 +558,29 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
     return "".join([*parts, text[pos:]])
 
 
+_READS_SIFTD = re.compile(r"\bsiftd\s[^|;&\n]*\b(?:ask|peek|query|search|show|skill)\b")
+
+
+def _searched_siftd(conn: sqlite3.Connection, turns: Collection[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Which of ``turns``, each a conversation and its turn, did little but look things up in siftd: half of their tool
+    calls or more. An agent says there again what it searched for and what it found, so they answer to the same words
+    as what they found. A turn that looked something up and then went to work is about the work."""
+    calls: Counter[tuple[str, int]] = Counter()
+    of_siftd: Counter[tuple[str, int]] = Counter()
+    tagged = "SELECT 1 FROM session_tags st WHERE st.session_id = e.session_id AND st.tag = ?"
+    for r in conn.execute(
+        "SELECT e.session_id, e.turn, e.tool_name, substr(e.tool_input, 1, 4000) AS given "
+        "FROM json_each(?) t JOIN events e ON e.session_id = t.value ->> 0 AND e.turn = t.value ->> 1 "
+        f"WHERE e.kind = 'tool_call' AND EXISTS ({tagged})",
+        (json.dumps(sorted(turns)), DERIVATIVE_TAG),
+    ):
+        at, name, given = (str(r["session_id"]), int(r["turn"])), str(r["tool_name"]), str(r["given"] or "")
+        calls[at] += 1
+        asks = name.startswith(("mcp__siftd__", "siftd_")) or (name == "skill.invoke" and '"siftd"' in given)
+        of_siftd[at] += asks or (name == "shell.execute" and _READS_SIFTD.search(given) is not None)
+    return {at for at, count in calls.items() if 2 * of_siftd[at] >= count}
+
+
 SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits", "files", "wrote"})
 
 
@@ -639,10 +663,14 @@ def search_index(
     log: bool = True,
     embedder: Embedder | None = None,
     ids: Collection[str] | None = None,
+    own_searches_last: bool = False,
 ) -> dict[str, Any]:
     """Search the archive: its best ``n`` conversations (or chunks) that pass the filters; with ``view`` ``passages`` or
     ``hits``, inside the conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names
-    of the files it touched (see :func:`_search_names`)."""
+    of the files it touched (see :func:`_search_names`).
+
+    ``own_searches_last`` puts what was found in a turn that itself searched siftd (:func:`_searched_siftd`) behind
+    everything else, so that it is left out where there is enough else, and marks it ``searched_siftd``."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
@@ -693,7 +721,8 @@ def search_index(
                 "results": [],
             }
         search_idx = SearchIndex(conn)
-        hits, rem = search(search_idx, q, n=n, scope=scope, store=store, fusion=fusion)
+        wanted = 2 * n if own_searches_last else n
+        hits, rem = search(search_idx, q, n=wanted, scope=scope, store=store, fusion=fusion)
         if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
             if rem.reason == "embedder-unavailable":
                 raise IndexUnavailableError(
@@ -717,6 +746,13 @@ def search_index(
                 "result_count": 0,
                 "results": [],
             }
+        turns = event_turns(conn, {h.anchor for h in hits})
+        echoes: set[str] = set()
+        if own_searches_last:
+            found_in = {h.doc: (h.doc, turns[h.anchor]) for h in hits if h.anchor in turns}
+            searches = _searched_siftd(conn, set(found_in.values()))
+            echoes = {doc for doc, at in found_in.items() if at in searches}
+            hits = sorted(hits, key=lambda h: h.doc in echoes)[:n]
         sess_meta = {
             str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["name"]}
             for r in conn.execute(
@@ -726,7 +762,6 @@ def search_index(
             )
         }
         no_meta = dict.fromkeys(("started_at", "workspace", "project"))
-        turns = event_turns(conn, {h.anchor for h in hits})
         if view == "conversations":
             rows_out = [
                 {
@@ -738,6 +773,7 @@ def search_index(
                     "best_excerpt": _apply_marks(h.text, h.marks),
                     "event_id": h.anchor or None,
                     "turn": turns.get(h.anchor),
+                    **({"searched_siftd": True} if h.doc in echoes else {}),
                 }
                 for h in hits
             ]
@@ -754,6 +790,7 @@ def search_index(
                     "turn_index": turns.get(h.anchor),
                     "display_label": "",
                     **({"event_id": h.anchor} if h.anchor else {}),
+                    **({"searched_siftd": True} if h.doc in echoes else {}),
                 }
                 for h in hits
             ]

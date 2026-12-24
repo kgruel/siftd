@@ -108,7 +108,7 @@ def ro_connection(index_path: Path, *, any_version: bool = False) -> Iterator[sq
     between reads or running readers in separate processes eliminates the starvation.
     """
     if not index_path.is_file():
-        raise IndexUnavailableError("index database not found")
+        raise IndexUnavailableError("there is no index yet; run 'siftd ingest' to make it")
     conn: sqlite3.Connection | None = None
     ready = False
     try:

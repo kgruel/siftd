@@ -248,17 +248,18 @@ def _build_turn_narrative(
 
 def _resolve_anchor_idx(
     conn: sqlite3.Connection, sess_id: str, turns: list[dict[str, Any]], anchor: str, anchor_value: str | int | None
-) -> int:
+) -> tuple[int, str | None]:
+    """The turn an anchor names; for ``around``, also the prompt or reply that says it."""
     if anchor in ("from_start", "from_end"):
-        return 0 if anchor == "from_start" else max(0, len(turns) - 1)
+        return (0 if anchor == "from_start" else max(0, len(turns) - 1)), None
     if anchor == "at_turn":
         try:
             idx = int(anchor_value)  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
             raise ValueError(f"anchor_value must be an integer for anchor=at_turn, got {anchor_value!r}") from exc
         if not 0 <= idx < len(turns):
-            raise ValueError(f"at_turn {idx} is out of range (conversation has {len(turns)} turns)")
-        return idx
+            raise ValueError(f"at_turn {idx} is out of range (the conversation has turns 0 to {len(turns) - 1})")
+        return idx, None
     if anchor == "around":
         if not anchor_value or not (phrase := str(anchor_value).strip()):
             raise ValueError("anchor=around requires a non-empty anchor_value phrase")
@@ -270,7 +271,7 @@ def _resolve_anchor_idx(
         )
         if hit is None or int(hit["turn"]) >= len(turns):
             raise ValueError(f"around {phrase!r} not found in conversation")
-        return int(hit["turn"])
+        return int(hit["turn"]), str(matched[0])
     raise ValueError(f"unknown anchor: {anchor!r}")
 
 
@@ -363,6 +364,7 @@ def build_conversation_detail(
             else (r_rows[0]["timestamp"] if r_rows else session_row["started_at"])
         )
         td: dict[str, Any] = {
+            "turn": len(all_turns),
             "timestamp": stamp,
             "prompt": p_text,
             **({"injected": injected} if injected else {}),
@@ -391,9 +393,9 @@ def build_conversation_detail(
         }
         all_turns.append(td)
 
-    shown_turns = all_turns
+    shown_turns, a_event = all_turns, None
     if anchor is not None:
-        a_idx = _resolve_anchor_idx(conn, sess_id, all_turns, anchor, anchor_value)
+        a_idx, a_event = _resolve_anchor_idx(conn, sess_id, all_turns, anchor, anchor_value)
         shown_turns = all_turns[
             min(len(all_turns), max(0, a_idx + (window_start or 0))) : max(
                 -1, min(len(all_turns) - 1, a_idx + (window_end or 0))
@@ -430,7 +432,9 @@ def build_conversation_detail(
             "with_output": resp_out,
             "with_tokens": resp_tok,
         },
+        "turn_count": len(all_turns),
         "turns": shown_turns,
+        **({"anchor_event_id": a_event} if a_event is not None else {}),
         **({"resume": command} if (command := resume_command(conn, session_row)) else {}),
     }
     if su := conn.execute(

@@ -1152,7 +1152,7 @@ component App
     givenFor = openId
     send giving = saved(openId)
   // The line an agent reads it with. At a turn past the first, that turn: `siftd show` counts them from 0.
-  derive refLine = turnNow > 0 and not (turnSet < 0 and not byAddress and matchTurn < 0) ? `siftd show ${openId} --anchor at_turn --anchor-value ${turnNow}` : `siftd show ${openId}`
+  derive refLine = turnNow > 0 and not (turnSet < 0 and not byAddress and matchTurn < 0) ? `siftd show ${openId} --at-turn ${turnNow}` : `siftd show ${openId}`
   derive nothingGiven = Given(line="", said="", label="")
   derive given = match giving { case some(g) => givenFor == openId ? g : nothingGiven, case none => nothingGiven }
   action setOrder(v: string)
