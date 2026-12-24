@@ -855,7 +855,7 @@ def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
     assert exc_info.value.code == "erased"
 
     # The index has seen what stands beside each log, and does not go through the whole vault for each again
-    (log,) = scan_vault_fingerprints(vault.root).logs.values()
+    (log,) = scan_vault_fingerprints(vault.root, device="laptop").logs.values()
     monkeypatch.setattr(Reader, "sources", lambda *_, **__: pytest.fail("the whole vault for one log"))
     env_known = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, beside=log.beside)
     assert env_known.bundle.side == env_fallback.bundle.side
@@ -2005,7 +2005,8 @@ def test_a_log_that_cannot_be_captured_keeps_no_other_from_it(tmp_path: Path, ai
 def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> None:
     """``scan_vault_sources`` agrees field-for-field with ``vault.sources`` + ``vault.generation`` across lines, blobs,
     side sources, missing facts, erasures, and multiple devices. What it cannot tell how to read, a source of the wrong
-    shape or of a harness nobody here knows, comes with that said."""
+    shape or of a harness nobody here knows, comes with that said. What a log costs to read is the capture machine's to
+    check."""
     src_root = tmp_path / "origins"
     corpus = _build_all_9_harness_corpus(src_root)
     vault_laptop = Vault(tmp_path / "vault", device="laptop")
@@ -2073,7 +2074,7 @@ def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> No
 
     for dev in (None, "laptop", "bench", "missing-dev"):
         got = [*scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)]
-        assert [replace(s, damage=None) for s in got] == _expected(dev)
+        assert [replace(s, damage=None, said={}) for s in got] == _expected(dev)
 
     # Verify missing facts.json yields facts_generation=None, and what is said of the wrong shape and unknown harness.
     all_got = [*scan_vault_sources(analyzer)]

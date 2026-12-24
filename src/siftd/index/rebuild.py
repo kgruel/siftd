@@ -227,7 +227,9 @@ def look_over(account: str | None, dirs: StoreDirs, *, server: str) -> VaultScan
     """Read all that ``account`` keeps but what its logs say; UnreadableAccount when that cannot be read whole. A
     damaged log is among what is found, and says so."""
     tag_events(account, dirs.annotations, (), server=server)
-    return scan_vault_fingerprints(dirs.vault) if account is None else scan_account(account, *dirs)
+    if account is None:
+        return scan_vault_fingerprints(dirs.vault, device=server)
+    return scan_account(account, *dirs, device=server)
 
 
 def load_session_tag_targets(

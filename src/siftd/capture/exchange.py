@@ -41,7 +41,7 @@ from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, n
 from rawcask.address import disk_name, source_name
 
 from siftd.annotations import AnnotationEvent
-from siftd.capture.vault import classify_vault_source, in_bytes, sync_lock, too_large
+from siftd.capture.vault import LINE_COSTS, classify_vault_source, in_bytes, sync_lock, too_large
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -56,7 +56,6 @@ PARCEL_LOG_BYTES, _PARCEL_CHUNKS = 4 << 20, 64  # what is sent at once, or one l
 # besides. Every line of a real log has an id and a time of its own, and packs to a fiftieth at the very best. What
 # says more is one text, named or packed over and over, and costs its sender nothing.
 UNPACKS_TO, BESIDES = 100, MAX_CHUNK
-LINE_COSTS = 1 << 10  # what a line costs to read besides its bytes, in bytes: a million empty ones take 500 MB
 # The most a log of tags or of erasures holds, about 250,000 lines: every reader reads all of it, each time.
 _MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
