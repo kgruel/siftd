@@ -15,7 +15,7 @@ import sqlite3
 import subprocess
 import tracemalloc
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1535,7 +1535,7 @@ def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The oldest go when too many chunks wait, so those that others sent and no log came for keep nobody out."""
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 80_000)
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20 << 16)
     laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "hub")
     vault, log = Vault(laptop.vault, "laptop"), tmp_path / "noise.jsonl"
     for name, lines in (("before", 10), ("much", 40), ("then", 10)):
@@ -1549,7 +1549,7 @@ def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     assert [left.log for left in moved.left_out] == ["sources/claude_code/much.jsonl"]
     assert isinstance(moved.left_out[0].why, TooLarge)
     assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 23)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
 
 
@@ -1815,6 +1815,48 @@ def test_what_a_step_that_was_stopped_owes_is_done_by_the_next_to_come_by(
         if then != "the same":
             assert not list(hub.vault.with_name("vault-incoming").glob("*")), (step, then)
     assert min(came_to.values()) > 3 and len(came_to) == 4
+
+
+def test_what_is_owed_where_a_log_is_damaged_is_tried_once_an_exchange(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To see that it still cannot be done takes a look at every log. It is done once that one is mended."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n"), _exchange_store(tmp_path, "hub")
+    bench = _exchange_store(tmp_path, "bench", b"two\n")
+    push(laptop, hub)
+    push(bench, hub)
+    (log,) = (hub.vault / "devices" / "bench" / "sources").rglob("s.jsonl")
+    whole = log.read_bytes()
+    log.write_bytes(b"{}\n")
+    erase_source(Vault(hub.vault, "hub"), Address("laptop", "claude_code/s", 1, 2))
+
+    tries = list[Path]()
+    settle = Vault.settle
+
+    def counted(vault: Vault, **asked: Any) -> tuple[str, ...]:
+        tries.extend([vault.root] if vault.root == hub.vault else [])
+        return settle(vault, **asked)
+
+    monkeypatch.setattr(Vault, "settle", counted)
+
+    def tried(work: Callable[[], object]) -> int:
+        tries.clear()
+        work()
+        return len(tries)
+
+    def send() -> None:
+        path = tmp_path / "more.jsonl"
+        path.write_bytes(os.urandom(8).hex().encode() + b"\n")
+        Vault(laptop.vault, "laptop").capture(f"claude_code/{path.read_text().strip()}", path, force=True)
+        assert push(laptop, hub).left_out == ()
+
+    def is_there() -> bool:
+        return any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+
+    assert [tried(work) for work in (send, send, hub.tidy, send, hub.tidy, send)] == [1, 0, 1, 0, 1, 0]
+    assert is_there()
+    log.write_bytes(whole)
+    assert tried(hub.tidy) == 1 and not is_there() and tried(hub.tidy) == 0
 
 
 def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Path) -> None:

@@ -1342,15 +1342,17 @@ def test_a_log_of_tags_that_was_cut_off_says_the_same_to_everybody(said: int, cu
                 assert read_annotations(folder) == events
 
 
-_BLOCK, _ROOM = 4096, 16 * 4096
+_BLOCK, _ROOM = 65_536, 16 * 65_536
 
 
 @given(
     steps=st.lists(
         st.tuples(
-            st.sampled_from(["whole", "send", "write"]), st.integers(0, 3), st.sampled_from([1, 4095, 9000, 30_000])
+            st.sampled_from(["whole", "send", "write"]),
+            st.integers(0, 3),
+            st.sampled_from([1, 65_535, 150_000, 480_000]),
         )
-        | st.tuples(st.just("write"), st.integers(0, 3), st.sampled_from([4096, 30_000, 70_000]))
+        | st.tuples(st.just("write"), st.integers(0, 3), st.sampled_from([65_536, 480_000, 1_120_000]))
         | st.tuples(st.sampled_from(["the rest", "keep", "give up", "tidy"]), st.integers(0, 3), st.just(0)),
         max_size=40,
     )

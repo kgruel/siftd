@@ -234,6 +234,7 @@ def beside(vault_root: Path) -> Path:
 
 
 OWED = ".owed"  # what the names of such notes end in
+_TRIED = f".tried{OWED}"  # and of those that could not be done yet
 
 
 class Owing:
@@ -277,14 +278,17 @@ class Owing:
             self._note.close()
 
 
-def settle_owed(vault_root: Path, device: str) -> None:
+def settle_owed(vault_root: Path, device: str, *, tried: bool = True) -> None:
     """Settle a vault that somebody was stopped over, as :class:`Owing` has it: text that they erased, or that no log
     came for, may still be on the disk. Where nothing is owed this looks into one folder. In a vault with a damaged log
-    nobody can tell what may go, so it stays owed until the damage is mended or taken away."""
+    nobody can tell what may go, so it stays owed until the damage is mended or taken away. To find that out takes a
+    look at every log: without ``tried`` this leaves alone what could not be done before."""
     waiting = beside(vault_root)
     with contextlib.ExitStack() as opened:
         left: list[tuple[Path, BinaryIO]] = []
         for path in sorted(waiting.glob(f"*{OWED}")):
+            if path.name.endswith(_TRIED) and not tried:
+                continue
             with contextlib.suppress(FileNotFoundError, BlockingIOError):  # done meanwhile, or still at it
                 note = opened.enter_context(path.open("rb"))
                 fcntl.flock(note, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -297,8 +301,13 @@ def settle_owed(vault_root: Path, device: str) -> None:
                 sent |= {Address.parse(at): sha256 for at, sha256 in json.load(note).items()}
         for path in waiting.glob("*.zst"):  # the text that was erased may be waiting there too
             path.unlink(missing_ok=True)
-        with contextlib.suppress(VaultError, OSError):
+        try:
             Vault(vault_root, device).settle(gc=True, sent=sent)
+        except (VaultError, OSError):
+            for path, _ in left:
+                if not path.name.endswith(_TRIED):
+                    path.rename(path.with_suffix(_TRIED))
+        else:
             for path, _ in left:
                 path.unlink(missing_ok=True)
 

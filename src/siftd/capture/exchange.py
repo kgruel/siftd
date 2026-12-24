@@ -75,7 +75,9 @@ _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up 
 # packs to at the worst. For more, those that have been still for longest go, and whose push that breaks off sends them
 # again.
 MAX_STAGED = MAX_LOG >> 2
-_BLOCK = 1 << 12  # what a file takes of a disk is a multiple of this, so many tiny ones take more than they hold
+# Room is counted in multiples of this: no less than a disk takes for a file, be it tiny, and so much that no more files
+# fit than are counted in a second.
+_BLOCK = 1 << 16
 _STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -611,7 +613,7 @@ class Store:
         for tail, kept in paths:
             if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
                 raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
-        settle_owed(self.vault, self.device)  # this may be sent again because the first time was cut off
+        settle_owed(self.vault, self.device, tried=False)  # this may come again because the first time was cut off
         vault, sent = Vault(self.vault, self.device), _stand_ins_of(device, parcel)
         with Owing(self.vault) as owing:
             with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
