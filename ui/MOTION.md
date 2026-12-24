@@ -55,7 +55,9 @@ selected, open and running dots' rings, the brush and the ghost arcs. `fieldLoup
 wide, stands round the pointer and draws the loupe and the hovered dot's ring and swarm. A
 resting field draws nothing and asks for no frame.
 
-**Sizes and shapes.** At 1,200 or fewer passing the committed filters, the dots are large: circles
+**Sizes and shapes.** At 1,200 or fewer passing the committed filters (and by `WHEN` the draft too, so that
+Return changes nothing in the pan but its place; a span under the hand would pour again at every move, and
+waits until it stands), the dots are large: circles
 (diamonds for sub-agents) of 5, 7, 9 or 12 px by token class, one scale for all: the largest,
 not below half, at which the tallest crest stands 8 px under the band's top.
 

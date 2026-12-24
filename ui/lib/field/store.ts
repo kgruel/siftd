@@ -167,7 +167,7 @@ export interface Targets {
   parentOf: Int32Array;
   grid: Grid | null;
   kept: number;
-  /** A normal count (NORMAL or fewer pass the committed filters): the field's grains are beads. */
+  /** A normal count (NORMAL or fewer pass the committed filters, or by time what is typed too): the field's grains are beads. */
   beads: boolean;
   /** Dense and arranged by time: the horizon is drawn at rest instead of every grain. */
   horizon: boolean;
