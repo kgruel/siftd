@@ -74,7 +74,7 @@ from siftd.index.query import (
 )
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_rw
-from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
 from siftd.paths import account_dirs
@@ -1244,22 +1244,25 @@ def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts:
     return path
 
 
-def test_a_place_on_the_atlas_where_no_conversation_has_a_project_names_none(tmp_path: Path) -> None:
+def test_a_place_on_the_atlas_is_named_after_the_project_there_as_it_is_now(tmp_path: Path) -> None:
+    """After none where no conversation has one. Once somebody says which they are in, the next ingest draws it anew,
+    though no log has changed."""
     vault = Vault(tmp_path / "vault", "laptop")
     for k, topic in enumerate(("sqlite fts5 search", "sqlite btree vacuum", "kubernetes pod", "kubernetes probe") * 2):
         path = tmp_path / "logs" / f"loose-{k}.jsonl"
         log = _write_vault_cc_log(path, f"loose-{k}", workspace="/tmp", topic=topic, ts=f"2026-04-0{k + 1}T10:00:00Z")
         capture_source(vault, claude_code.HARNESS, log, force=True)
-    rebuild_index(
-        index_path=tmp_path / "index.db",
-        vault_dir=tmp_path / "vault",
-        annotations_dir=tmp_path / "annotations",
-        vectors_dir=tmp_path / "vectors",
-        embedder=_StubEmbedder(),
-        build_atlas=True,
-    )
-    places = get_atlas(tmp_path / "index.db")["clusters"]
-    assert places and all(place["workspace"] is None and place["name"] for place in places)
+    stores: dict[str, Any] = {"index_path": tmp_path / "index.db", "vault_dir": tmp_path / "vault"}
+    stores["annotations_dir"] = tmp_path / "annotations"
+
+    def places(ingest: Callable[..., object]) -> list[dict[str, Any]]:
+        ingest(**stores, device="laptop", vectors_dir=tmp_path / "vectors", embedder=_StubEmbedder(), build_atlas=True)
+        return get_atlas(tmp_path / "index.db")["clusters"]
+
+    before = places(rebuild_index)
+    assert before and all(place["workspace"] is None and place["name"] for place in before)
+    say_project(**stores, device="laptop", actor="me", project="loose", places=[folder_ref("/tmp")])
+    assert {place["workspace"]["name"] for place in places(update_index)} == {"loose"}
 
 
 def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
@@ -2012,6 +2015,55 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
         "agent": ("org", "sender", boss, [], []),
         "lone": ("x", "repository", {"folder": "/notes/x"}, [], []),  # its log names a branch
     }
+
+
+def test_the_tags_of_a_project_come_and_go_with_its_conversations_at_once(tmp_path: Path) -> None:
+    """Said on an index that stands: a conversation that moves takes on those of its new project and leaves the old
+    one's. Said twice, it is written once. One that is renamed or deleted is so on the project, and nothing of it is
+    left on a conversation, nor does the one that siftd itself gave come back."""
+    vault, warm = Vault(tmp_path / "vault", "laptop"), "siftd:warmup"
+    for name, said in {"plan": "Hold the lock", "warm": "Warmup", "note": "Write it down"}.items():
+        log = tmp_path / f"{name}.jsonl"
+        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": "/w/notes" if name == "note" else "/w/api"}
+        log.write_text(json.dumps(asked | {"gitBranch": "x", "message": {"role": "user", "content": said}}) + "\n")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    where: dict[str, Any] = {"index_path": tmp_path / "index.db", "vault_dir": vault.root}
+    where["annotations_dir"] = tmp_path / "tags"
+    who = where | {"device": "laptop", "actor": "me"}
+    rebuild_index(**where, build_atlas=False)
+    ids = {name: session_id(session_ref("claude_code", name)) for name in ("plan", "warm", "note")}
+
+    def lines() -> int:
+        return len(read_annotations(tmp_path / "tags"))
+
+    def tags() -> dict[str, list[str]]:
+        def there() -> dict[str, list[str]]:
+            of = {name: get_conversation_detail(where["index_path"], one) for name, one in ids.items()}
+            return {name: (one or {})["conversation"]["tags"] for name, one in of.items()}
+
+        at_once = there()
+        rebuild_index(**where, build_atlas=False)
+        assert there() == at_once
+        return at_once
+
+    alone = ["siftd:unanswered"]
+    assert tags() == {"plan": alone, "warm": [warm], "note": alone}
+    told = tag_project(**who, project="api", tags=["team", warm])
+    assert [(one["tag"], one["count"]) for one in told["results"]] == [("team", 2), (warm, 1)] and lines() == 2
+    assert tag_project(**who, project="api", tags=["team"])["results"][0]["count"] == 0 and lines() == 2
+    assert tags() == {"plan": sorted([*alone, warm, "team"]), "warm": sorted([warm, "team"]), "note": alone}
+    say_project(**who, project="api", conversations=[ids["note"]])
+    assert tags()["note"] == sorted([*alone, warm, "team"])
+    apply_tag_mutation(**who, action="rename", old_name=warm, new_name="cold")
+    apply_tag_mutation(**who, action="rename", old_name="team", new_name="crew")
+    every = sorted([*alone, "cold", "crew"])
+    assert tags() == {"plan": every, "warm": ["cold", "crew"], "note": every}
+    say_project(**who, project=None, conversations=[ids["note"]])
+    apply_tag_mutation(**who, action="delete", tag_name="crew")
+    tag_project(**who, project="api", tags=["cold"], action="remove")
+    assert tags() == {"plan": alone, "warm": [], "note": alone}
+    tag_project(**who, project="api", tags=["crew"])
+    assert tags() == {"plan": ["crew", *alone], "warm": ["crew"], "note": alone}
 
 
 def test_a_worktree_is_in_its_project_once_the_archive_knows_the_project(tmp_path: Path) -> None:

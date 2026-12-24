@@ -1932,6 +1932,13 @@ _SAYS_ST = st.lists(
     forged=[(_ran(0), "laptop")],
     forged_says=[],
 )
+@example(  # And one says which address that folder has, until a copy that says more stands in its place.
+    own=[_ran(0, remote="git@host:me/api.git"), _ran(1, repository="/w/api")],
+    says=[AnnotationEvent.placing(repository_ref("host/me"), "diary", at="2026-04-02T12:00:10Z", by="ada")],
+    knows=True,
+    forged=[(_ran(0), "laptop"), (_ran(0), "bench")],
+    forged_says=[],
+)
 @settings(max_examples=60, deadline=None)
 def test_a_server_never_widens_what_it_is_sent(
     own: list[Ran], says: list[AnnotationEvent], knows: bool, forged: list[tuple[Ran, str]], forged_says: list[Any]

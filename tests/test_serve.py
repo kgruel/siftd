@@ -60,6 +60,7 @@ from siftd.capture.exchange import (  # noqa: E402
     Store,
     pull,
     push,
+    received_logs,
 )
 from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
@@ -1456,7 +1457,8 @@ def test_a_machine_asks_what_answers_before_it_sends_anything(answer: tuple[int,
 def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The commands: a server meant to hold one project gets that, and nothing says there is another."""
+    """The commands: a server meant to hold one project gets that, and nothing says there is another. What is only
+    guessed to be of it waits until somebody says so, which a pull from that server cannot do."""
     config = tmp_path / "config.toml"
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
 
@@ -1469,11 +1471,14 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         args = [*paths, f"--config={config}", f"--device={machine}", *argv]
         return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
 
-    for project in ("api", "diary"):
-        log = tmp_path / "logs" / f"{project}-1.jsonl"
+    ran_in = {"api-1": "/code/api", "diary-1": "/code/diary", "api-2": "/gone/api"}
+    guess = session_id(session_ref("claude_code", "api-2"))
+    for name, folder in ran_in.items():
+        log = tmp_path / "logs" / f"{name}.jsonl"
         log.parent.mkdir(exist_ok=True)
-        said = {"type": "user", "uuid": "u1", "cwd": f"/code/{project}", "timestamp": "2026-12-20T10:00:00Z"}
-        said |= {"gitBranch": "main", "message": {"content": f"about the {project}"}}
+        said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
+        said |= {"message": {"content": f"about the {Path(folder).name}"}}
+        said |= {} if name == "api-2" else {"gitBranch": "main"}
         log.write_text(json.dumps(said) + "\n")
         assert siftd("laptop", "capture", "--path", str(log), "--force")[0] == 0
 
@@ -1491,12 +1496,15 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         rc, out, err = siftd("laptop", "db", "push", "hub", "--dry-run")
         assert rc == 0 and "Would send 1 session" in out and "/code/api" in out and "diary" not in out
         assert "no project here is called 'apu'" in err
+        assert "Not to be sent, as it is a guess" in out and "    1 in /gone/api\n" in out
         assert not (tmp_path / "hub" / "accounts").exists()
 
-        rc, out, _err = siftd("laptop", "db", "push", "hub", "--json")
+        rc, out, err = siftd("laptop", "db", "push", "hub", "--json")
         assert rc == 0 and json.loads(out)["sessions"] == 1
-        assert json.loads(out)["held_back"] == {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []}
-        assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
+        guessed = {"id": guess, "project": "api", "project_by": "folder", "folder": "/gone/api"}
+        assert json.loads(out)["held_back"] == {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": [guessed]}
+        rc, out, err = siftd("laptop", "db", "push", "hub")
+        assert out == "Nothing new for hub\n" and "1 conversation not sent, as the project of it is a guess" in err
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
         assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
@@ -1504,6 +1512,24 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
         assert [row["project"] for row in listed] == ["api"]
+
+        # What that server says of projects would have the diary sent to it. What the person says has the guess sent.
+        widening = AnnotationEvent.placing(folder_ref("/code"), "api", at="2026-12-21T10:00:00Z", by="ada")
+        append_annotations(tmp_path / "hub" / "accounts" / "ada" / "annotations", "Hub", [widening])
+        rc, out, _err = siftd("laptop", "db", "pull", "hub")
+        assert rc == 0 and "Not taken in: once it says which project something is in" in out
+        assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
+        assert siftd("laptop", "project", "api", guess)[0] == 0
+        rc, out, err = siftd("laptop", "db", "push", "hub")
+        assert out.startswith("Pushed 1 session to hub") and "is a guess" not in err
+        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
+        for machine in ("laptop", "bench"):
+            of_api = json.loads(siftd(machine, "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
+            assert len(of_api) == 2, machine
+        assert siftd("bench", "db", "backup", str(tmp_path / "backup"))[0] == 0  # which logs came from there is in it
+        came = received_logs(tmp_path / "backup" / "vault")
+        assert len(came) == 2 and came == received_logs(tmp_path / "bench" / "vault")
+        assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
         # Where the disk with the vault is not mounted, what is pulled begins no other one
         vault = (tmp_path / "bench" / "vault").rename(tmp_path / "away")

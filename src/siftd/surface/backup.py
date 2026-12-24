@@ -197,7 +197,8 @@ def _back_up_store(store: str, vault_dir: Path, annotations_dir: Path, into: Pat
     has_vault = _there(vault_dir / "vault.json") or _there(devices)
     # no erasure may sweep a chunk between its log and its copy
     with sync_lock(vault_dir) if has_vault else contextlib.nullcontext():
-        for erasures in (False, True):  # devices/<device>/ holds the log of its erasures, and folders with the others
+        # devices/<device>/ itself has the log of its erasures, and of what came from which server
+        for erasures in (False, True):
             found = [log for log in _files(devices, ".jsonl") if (log.parent.parent == devices) is erasures]
             logs.compare(found, vault_dir, "vault")
         _check(store, vault_dir, annotations_dir, logs)
