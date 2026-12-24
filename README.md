@@ -67,8 +67,8 @@ What a caller may do comes from the scopes of their sign-in, under `[serve.auth]
 [serve.auth]
 issuer = "https://id.example.com/application/o/siftd/"
 read_scopes = ["siftd:read"]        # any of these reads everything; or "everyone": whoever can sign in
-annotate_scopes = ["siftd:tag"]     # any of these tags, for a caller who may also read
-write_scopes = ["siftd:push"]       # any of these pushes, tags what they may read, and erases their own
+annotate_scopes = ["siftd:tag"]     # any of these tags, and says the projects of their own, for who may also read
+write_scopes = ["siftd:push"]       # any of these pushes, erases their own, and does what annotate_scopes allows
 admin_scopes = ["siftd:admin"]      # any of these erases anybody's; left out, nobody does
 ```
 

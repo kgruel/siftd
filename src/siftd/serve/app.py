@@ -31,6 +31,7 @@ from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
 from siftd.serve.erase_routes import erase_route, erasure_route, me_route
 from siftd.serve.origin import refusal
+from siftd.serve.project_routes import PROJECT_ROUTES
 from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
     KeptColumns,
@@ -80,6 +81,7 @@ _ROUTES = (
     tag_write_route,
     live_route,
     live_detail_route,
+    *PROJECT_ROUTES,
     *SYNC_ROUTES,
     me_route,
     erasure_route,
@@ -271,6 +273,17 @@ def create_app(
             "vectors_dir": Provide(_const(resolved_vectors)),
             "legacy_db": Provide(_const(legacy_db)),
             "device": Provide(_const(resolved_device)),
+            "stores": Provide(  # what a route needs that says something: the index, and where that is written
+                _const(
+                    {
+                        "index_path": index_path,
+                        "annotations_dir": resolved_annotations,
+                        "vault_dir": resolved_vault,
+                        "accounts_dir": resolved_accounts,
+                        "device": resolved_device,
+                    }
+                )
+            ),
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),

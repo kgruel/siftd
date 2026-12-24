@@ -897,6 +897,11 @@ def asks_of_every_data_route(
 
     A path parameter this does not know how to fill fails here, so a new route cannot go unasked.
     """
+    said = {
+        "/api/v1/projects/conversations": {"conversations": [session], "project": "asked"},
+        "/api/v1/projects/places": {"folder": "/asked", "project": "asked"},
+        "/api/v1/projects/tags": {"project": "asked", "tags": ["asked"]},
+    }
     known = {
         "/api/v1/conversations/{id:str}": session,
         "/api/v1/events/{event_id:str}": event,
@@ -915,7 +920,7 @@ def asks_of_every_data_route(
             for pattern, value in known.items():
                 url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")
             assert "{" not in url, f"say what to ask {route.path} for"
-            body = {"json": {"action": "apply", "entity_id": session, "tags": ["asked"]}}
+            body = {"json": said.get(url, {"action": "apply", "entity_id": session, "tags": ["asked"]})}
             asks += [
                 {"method": method, "url": url, **(body if method == "POST" else {})}
                 for method in sorted(handler.http_methods - {"OPTIONS"})

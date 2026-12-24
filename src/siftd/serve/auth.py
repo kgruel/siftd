@@ -243,6 +243,7 @@ class Access(StrEnum):
     ANNOTATE = "annotate"  # tag writes on any conversation on the server
     SYNC = "sync"  # push and pull: always the caller's own conversations
     ERASE = "erase"  # erase the caller's own conversations, or as an admin anybody's
+    PROJECT = "project"  # say which project the caller's own conversations are in
 
 
 def caller(request) -> UserIdentity | None:
@@ -272,6 +273,9 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
       whose conversations they may erase: an admin's answer is None,
       everybody's; whoever may push gets their own identity, since what they
       may send they may take back.
+    - ``PROJECT`` needs a caller who may tag, and answers their own identity,
+      an admin's too: which project a conversation is in decides what its
+      owner's machines send elsewhere, so it is the owner's to say.
 
     A caller with no identity of their own (``anonymous``, the identity the
     middleware gives a request it let through without a token, or an empty
@@ -293,9 +297,9 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
         if not who.may_write:
             raise PermissionDeniedException(_WRITE_REFUSAL)
         return who.sub
-    if access is Access.ANNOTATE and not who.may_annotate:
+    if access in (Access.ANNOTATE, Access.PROJECT) and not who.may_annotate:
         raise PermissionDeniedException(who.tag_refusal)
-    return requested
+    return who.sub if access is Access.PROJECT else requested
 
 
 def require_write(request) -> None:
@@ -330,9 +334,10 @@ def permissions(request) -> dict[str, object]:
     """What the caller may do, for a page to show the keys that work."""
     who = caller(request)
     if who is None:
-        return {"tag": True, "erase": "any"}
-    own = "own" if who.may_read and who.may_write else "none"
-    return {"tag": who.may_read and who.may_annotate, "erase": "any" if who.may_read and who.is_admin else own}
+        return {"tag": True, "erase": "any", "project": "any"}
+    tags, own = who.may_read and who.may_annotate, "own" if who.may_read and who.may_write else "none"
+    erases = "any" if who.may_read and who.is_admin else own
+    return {"tag": tags, "erase": erases, "project": "own" if tags else "none"}
 
 
 def erased_by(request) -> str | None:

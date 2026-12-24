@@ -49,8 +49,13 @@ from verify.helpers import (  # noqa: E402
     seed_topic_vault,
 )
 
-from siftd.annotations import AnnotationEvent, append_annotation, append_annotations  # noqa: E402
-from siftd.capture import capture_source, erase_source  # noqa: E402
+from siftd.annotations import (  # noqa: E402
+    AnnotationEvent,
+    append_annotation,
+    append_annotations,
+    read_annotations,
+)
+from siftd.capture import HostFacts, capture_source, erase_source  # noqa: E402
 from siftd.capture.exchange import (  # noqa: E402
     PARCEL_LOG_BYTES,
     Diverged,
@@ -1716,6 +1721,117 @@ def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_o
         assert not zanzibar(hub / "accounts" / "ada")
 
 
+def test_only_its_owner_says_which_project_a_conversation_is_in(tmp_path: Path) -> None:
+    """Two people hold a session of one name, which ran in one folder. What one says of it, of the folder, of the
+    address of its repository, or of the project's tags, holds for theirs at once, and leaves the other's as it was.
+    Nobody says it of somebody else's, an admin neither. It comes down to their machines with a pull."""
+    hub, user = tmp_path / "hub", "siftd:read siftd:write"
+    app, updates = _sync_server(hub, audience="siftd", admin_scopes=["siftd:admin"], updates=True)
+    stores = {}
+    for who in ("ada", "bob"):
+        stores[who] = Store(tmp_path / who / "vault", tmp_path / who / "tags", "laptop")
+        log = tmp_path / who / "both.jsonl"
+        log.parent.mkdir()
+        said = {"type": "user", "uuid": "u1", "cwd": "/w/api", "gitBranch": "main", "timestamp": "2026-12-20T10:00:00Z"}
+        log.write_text(json.dumps(said | {"message": {"content": "Hold the lock"}}) + "\n")
+        facts = HostFacts("git@example.com:me/api.git")
+        capture_source(Vault(stores[who].vault, "laptop"), claude_code.HARNESS, log, host_facts=facts, force=True)
+    ids = {who: session_id(session_ref("claude_code", "both"), account=who) for who in stores}
+
+    def by(sub: str, scopes: str = user) -> dict[str, dict[str, str]]:
+        return {"headers": {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes)}"}}
+
+    with TestClient(app=app) as client:
+        for who, store in stores.items():
+            push(store, _as(client, who))
+        anyio.run(updates.updated)
+
+        def there() -> dict[str, tuple[str, str]]:
+            rows = {who: client.get(f"/api/v1/conversations/{one}", **by("ada")).json() for who, one in ids.items()}
+            return {
+                who: (row["conversation"]["project"], row["conversation"]["project_by"]) for who, row in rows.items()
+            }
+
+        def say(what: str, who: str = "ada", scopes: str = user, **body: Any) -> httpx.Response:
+            return client.post(f"/api/v1/projects/{what}", json=body, **by(who, scopes))
+
+        before, api = _files(hub / "accounts"), ("api", "repository")
+        assert there() == {"ada": api, "bob": api}
+        may = {who: client.get("/api/v1/me", **by(*who)).json()["may"]["project"] for who in _CALLERS}
+        assert may == {who: "own" if who == ("ada", user) else "none" for who in _CALLERS}
+        for status, answer in (
+            (403, say("conversations", conversations=[ids["bob"]], project="mine")),
+            (403, say("conversations", conversations=[ids["ada"], ids["bob"]], project="mine")),
+            (403, say("conversations", "bob", f"{user} siftd:admin", conversations=[ids["ada"]], project="mine")),
+            *((403, say(*asked, "eve", "siftd:read", **body)) for asked, body in _SAID_OF_PROJECTS.items()),
+            *((403, say(*asked, "eve", "siftd:write", **body)) for asked, body in _SAID_OF_PROJECTS.items()),
+            (404, say("conversations", conversations=[ids["ada"], "s_nosuch"], project="mine")),
+            (400, say("conversations", conversations=[ids["ada"]])),
+            (400, say("conversations", conversations=[], project="mine")),
+            (400, say("conversations", conversations=ids["ada"], project="mine")),
+            (400, say("conversations", conversations=[ids["ada"]], project="a\nb")),
+            (400, say("places", project="mine")),
+            (400, say("places", folder="w", project="mine")),
+            (400, say("places", folder="/w", repository="example.com", project="mine")),
+            (400, say("places", repository="/srv/x", project="mine")),
+            (400, say("tags", project=None, tags=["a"])),
+            (400, say("tags", project="api", tags=["a"], action="rename")),
+            (400, client.post("/api/v1/projects/tags", content=b"[]", **by("ada"))),
+            (400, client.post("/api/v1/projects/tags", content=b"{", **by("ada"))),
+        ):
+            assert answer.status_code == status, answer.text
+        assert _files(hub / "accounts") == before
+
+        told, pushed = updates.count, say("conversations", conversations=[ids["ada"]], project="mine").json()
+        assert pushed == {
+            "project": "mine",
+            "changed": 1,
+            "moved": 1,
+            "conversations": [{"id": ids["ada"], "project": "mine", "project_by": "said"}],
+            "indexed": True,
+        }
+        assert updates.count == told + 1 and there() == {"ada": ("mine", "said"), "bob": api}
+        assert say("conversations", conversations=[ids["ada"]], project=None).json()["moved"] == 1
+        for place in ({"folder": "/w"}, {"repository": "https://example.com/me"}):
+            assert say("places", **place, project="work").json()["moved"] == 1
+            assert there() == {"ada": ("work", "place"), "bob": api}
+            assert say("places", **place, project=None).json()["moved"] == 1
+        assert say("tags", project="api", tags=["ours"]).json()["results"] == [
+            {"tag": "ours", "status": "applied", "count": 1}
+        ]
+        say("places", "bob", folder="/w/api", project="api")
+        api_said = ("api", "place")
+        listed = client.get("/api/v1/projects", **by("eve", "siftd:read")).json()
+        assert listed["without"] == 0 and [
+            (one["name"], one["conversations"], one["known"], one["tags"], one["rules"]) for one in listed["projects"]
+        ] == [
+            (
+                *("api", 2, {"place": 1, "repository": 1}),
+                *([{"tag": "ours", "owner": "ada"}], [{"folder": "/w/api", "owner": "bob"}]),
+            )
+        ]
+        hers = client.get("/api/v1/projects?owner=ada", **by("eve", "siftd:read")).json()["projects"]
+        assert [(one["conversations"], one["rules"]) for one in hers] == [(1, [])]
+
+        say("conversations", conversations=[ids["ada"]], project="mine")
+        pull(stores["ada"], _as(client, "ada"))
+        words = {line.project for line in read_annotations(stores["ada"].annotations) if line.tag is None}
+        assert words == {"mine", "work", None}
+        said = say("places", "cyd", folder="/w", project="cyd's").json()  # who has pushed nothing yet
+        anyio.run(updates.updated)
+        assert (said["changed"], said["moved"]) == (1, 0) and there() == {"ada": ("mine", "said"), "bob": api_said}
+        for who in ("ada", "bob", "cyd"):
+            lines = read_annotations(account_dirs(hub / "accounts", who)[1])
+            assert lines and {line.by for line in lines} == {who}
+
+
+_SAID_OF_PROJECTS = {
+    ("conversations",): {"conversations": ["s_nosuch"], "project": "mine"},
+    ("places",): {"folder": "/w", "project": "mine"},
+    ("tags",): {"project": "api", "tags": ["a"]},
+}
+
+
 def test_each_conversation_erased_from_one_log_is_heard_of(tmp_path: Path) -> None:
     """A session of Pi Roam and its agents are one log, and are erased from it one by one."""
     hub, ada = tmp_path / "hub", Store(tmp_path / "ada" / "vault", tmp_path / "ada" / "tags", "laptop")
@@ -1767,7 +1883,7 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     ctx = CallContext(idx, tmp_path / "vault", tmp_path / "tags", tmp_path / "vectors", legacy, device="hub")
     app = create_app(index_path=idx, vault_dir=ctx.vault_dir, accounts_dir=tmp_path / "accounts", legacy_db=legacy)
     with TestClient(app=app) as client:
-        assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any"}}
+        assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any", "project": "any"}}
         told = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={"agents": False})
         assert (told.status_code, told.json()["kind"]) == (409, "old_database")
         met = client.get(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase").json()

@@ -1,4 +1,4 @@
-"""HTTP route contracts for the 15 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
+"""HTTP route contracts for the Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
 
 Every conversation-data route enters through :func:`siftd.serve.auth.owner_filter`
 (the one door: it lets in whoever may read, or tag) and delegates to :mod:`siftd.index.query`,
