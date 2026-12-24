@@ -128,6 +128,8 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
                 help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
                 "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
             )
+        if any(p.name == "tag" for p in op.params):
+            sub.add_argument("-l", dest="tag", action="append", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         if op.name == "show":
             sub.add_argument("--full", action="store_true", help="Print all of it, however long it is")
         ops_by_cmd[op.name] = op

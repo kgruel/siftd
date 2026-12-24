@@ -62,6 +62,7 @@ from siftd.index.query import (
     search_index,
 )
 from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tags import TagFilter
 from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs, pricing_override_file
 from siftd.surface.backup import BackupResult, back_up
@@ -976,9 +977,9 @@ CUTS = st.builds(
     minute=st.sampled_from((0, 1, 30)),
 )
 
-FILTERS: dict[str, st.SearchStrategy[str]] = {
+FILTERS: dict[str, st.SearchStrategy[Any]] = {
     "harness": st.sampled_from((*sorted(HARNESSES), "aider")),
-    "tag": st.sampled_from(FILTER_TAGS),
+    "tags": st.builds(TagFilter, *[st.lists(st.sampled_from(FILTER_TAGS), max_size=2).map(tuple)] * 3),
     "workspace": st.sampled_from(("alpha", "beta", "gamma", "/work")),
     "model": st.sampled_from(("sonnet", "opus", "gpt-5", "codex")),
     "file": st.sampled_from(FILE_NAMES),
@@ -989,14 +990,14 @@ FILTERS: dict[str, st.SearchStrategy[str]] = {
 
 
 @st.composite
-def filters(draw: st.DrawFn, count: int) -> list[dict[str, str]]:
+def filters(draw: st.DrawFn, count: int) -> list[dict[str, Any]]:
     """``count`` single-key filters, each on a different key."""
     keys = draw(st.lists(st.sampled_from(sorted(FILTERS)), min_size=count, max_size=count, unique=True))
     return [{key: draw(FILTERS[key])} for key in keys]
 
 
 @st.composite
-def search_cases(draw: st.DrawFn) -> tuple[Corpus, str, int, dict[str, str]]:
+def search_cases(draw: st.DrawFn) -> tuple[Corpus, str, int, dict[str, Any]]:
     """A corpus, a one- or two-term query over its words and tokens, a page size, and a filter."""
     corpus = draw(corpora())
     vocabulary = (*WORDS, *(s.token for s in corpus.sessions))
@@ -1247,11 +1248,12 @@ def test_date_partition(corpus: Corpus, cuts: list[str]) -> None:
 
 
 @settings(max_examples=15, deadline=None)
-@given(corpus=corpora(), pair=filters(2))
-def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
-    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying the tag, and
-    a file filter those whose FILES paper names a file it means (``wrote``, one they changed), and says of each what
-    that paper says; two filters together keep the intersection of each alone, in listing order."""
+@given(corpus=corpora(), pair=filters(2), asked=FILTERS["tags"])
+def test_filter_partition(corpus: Corpus, pair: list[dict[str, Any]], asked: TagFilter) -> None:
+    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying one of its
+    tags, all of them, or none, and a file filter those whose FILES paper names a file it means (``wrote``, one they
+    changed), and says of each what that paper says; two filters together keep the intersection of each alone, in
+    listing order."""
     with workdir() as root:
         index = build(root, corpus).index
         rows = listing(index)
@@ -1261,7 +1263,17 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
         for harness, members in by_harness.items():
             assert members == [row["id"] for row in rows if row["harness"] == harness]
         for tag in FILTER_TAGS:
-            assert ids(index, tag=tag) == [row["id"] for row in rows if carries(row, tag)], tag
+            assert ids(index, tags=TagFilter((tag,))) == [row["id"] for row in rows if carries(row, tag)], tag
+        some, every, none = asked
+        kept = [
+            row
+            for row in rows
+            if (not some or any(carries(row, tag) for tag in some))
+            and all(carries(row, tag) for tag in every)
+            and not any(carries(row, tag) for tag in none)
+        ]
+        assert ids(index, tags=asked) == [row["id"] for row in kept]
+        assert kept == [row for row in rows if asked.keeps([*row["tags"], *row["tool_tags"]])]
         touched = papers(index, everything)
         for s in corpus.sessions:
             called = [call for turn in (0, 1) if (call := s.tool(turn))]
@@ -1632,7 +1644,7 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
 
 @settings(max_examples=12, deadline=None)
 @given(pool=pools(), flt=filters(1), q=st.sampled_from(WORDS))
-def test_owner_scoping(pool: Pool, flt: list[dict[str, str]], q: str) -> None:
+def test_owner_scoping(pool: Pool, flt: list[dict[str, Any]], q: str) -> None:
     """``owner=`` is a filter and no wall. It keeps exactly that owner's rows, each as it stands in the whole list; it
     composes with any other filter and with search; an owner nobody has gives none. A conversation nobody is recorded
     for is in the whole list alone, and every sum over the archive is of everybody's rows."""
@@ -1661,7 +1673,7 @@ def test_owner_scoping(pool: Pool, flt: list[dict[str, str]], q: str) -> None:
 
 @settings(max_examples=15, deadline=None)
 @given(case=search_cases())
-def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> None:
+def test_search_consistency(case: tuple[Corpus, str, int, dict[str, Any]]) -> None:
     """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order;
     search and the listing's search agree on which conversations a query matches; every place a match is said to be
     (a hit, a row's passage, a moment inside one conversation, a call that touched a file) is in the turn of the detail

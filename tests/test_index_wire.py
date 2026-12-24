@@ -66,6 +66,7 @@ from siftd.index.query import (
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tags import TagFilter
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
 from siftd.paths import account_dirs
@@ -551,9 +552,11 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     id_only = list_conversations(idx, search='"sqlite"* "fts5"*', fields=frozenset({"id"}))["conversations"]
     assert id_only and all(set(r) == {"id"} for r in id_only)
     assert sids["s01"] in {r["id"] for r in id_only}
-    no_cov = list_conversations(idx, omit=frozenset({"token_coverage"}), tag="topic:", n=50)["conversations"]
+    no_cov = list_conversations(idx, omit=frozenset({"token_coverage"}), tags=TagFilter(("topic:",)), n=50)[
+        "conversations"
+    ]
     assert no_cov and all("token_coverage" not in r for r in no_cov)
-    shell_filtered = list_conversations(idx, tag="shell:test", n=50)["conversations"]
+    shell_filtered = list_conversations(idx, tags=TagFilter(("shell:test",)), n=50)["conversations"]
     assert sids["s01"] in {r["id"] for r in shell_filtered}
     assert list_conversations(idx, workspace="github.com:org/beta", n=50)["conversations"]
 

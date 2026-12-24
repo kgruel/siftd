@@ -33,8 +33,10 @@ from siftd.index._rules import to_utc
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
+    NO_TAGS_ASKED,
     EntityTagOp,
     SessionTagTarget,
+    TagFilter,
     TagRow,
     compute_desired_tags,
     diff_session_tags,
@@ -270,18 +272,15 @@ def _mutate_global_tag(
 
 
 def tagged_and_not_indexed(
-    index_path: Path, annotations_dir: Path, device: str, *, tag: str | None = None, since: datetime
+    index_path: Path, annotations_dir: Path, device: str, *, tags: TagFilter = NO_TAGS_ASKED, since: datetime
 ) -> int:
-    """How many conversations were tagged after ``since``, with ``tag`` if one is given, that the index does not have.
+    """How many conversations were tagged after ``since``, those that ``tags`` keeps, that the index does not have.
     ``since`` keeps out those that never come: a tag stays in its log when the conversation is erased."""
     tagged = effective_tags_by_session(tag_events(None, annotations_dir, (), server=device))
     waiting = {
         ref
         for ref, by_name in tagged.items()
-        if any(
-            to_utc(said.at) >= since and (not tag or (name.startswith(tag) if tag.endswith(":") else name == tag))
-            for name, said in by_name.items()
-        )
+        if tags.keeps(by_name.keys()) and any(to_utc(said.at) >= since for said in by_name.values())
     }
     if not waiting:
         return 0

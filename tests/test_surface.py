@@ -3874,6 +3874,24 @@ def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
         assert waits is ("bar:" not in asked and "other" not in asked), asked
 
 
+def test_a_list_is_asked_for_by_several_tags(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    """Any of several, all of several, and none of these: what `-l` was called in 0.17 too."""
+    store, ids = tidepool
+    for sid, tags in (("decided", ["decision:queue", "review"]), ("late", ["review"]), ("long", ["secret"])):
+        assert _siftd("tag", ids[sid], *tags, *store)[0] == 0
+    for asked, there in (
+        (("-t", "decision:", "-l", "secret"), {"decided", "long"}),
+        (("--all-tags", "review", "--all-tags", "decision:queue"), {"decided"}),
+        (("-t", "review", "--no-tag", "decision:queue"), {"late"}),
+        (("--no-tag", "secret", "--no-tag", "review"), {"looked"}),
+    ):
+        for command in (("query",), ("search", "-n", "20", "the server closes sqlite heartbeat")):
+            out = _siftd(*command, *asked, *store)[1]
+            assert {sid for sid in ids if ids[sid] in out} == there, (command, asked)
+        exported = json.loads(_siftd("export", "--json", *asked, *store)[1])["conversations"]
+        assert {conversation["id"][:12] for conversation in exported} == {ids[sid] for sid in there}
+
+
 _ZONES = st.sampled_from(["UTC", "America/Chicago", "Asia/Kolkata", "Pacific/Apia", "America/Sao_Paulo", "Asia/Beirut"])
 
 

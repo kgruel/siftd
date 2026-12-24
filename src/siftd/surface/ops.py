@@ -56,6 +56,7 @@ from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
 from siftd.index.stamp import WholeReason
+from siftd.index.tags import NO_TAGS_ASKED, TagFilter
 from siftd.paths import local_tz
 from siftd.peek import LAST_TURNS, RECENT, find_live_session, read_live_session
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
@@ -79,6 +80,9 @@ from siftd.surface.when import bound
 _SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
 _BEFORE = "Active before this day or time, written as for since"
 _TAKES_IN = "`siftd ingest` takes a session in once it has been quiet for 15 minutes"
+_TAG = "Has this tag, or one of several; shell: is every tag that begins so"
+_ALL_TAGS = "Has all of these tags"
+_NO_TAG = "Has none of these tags"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -160,11 +164,11 @@ def _not_taken_in(ctx: CallContext) -> dict[str, Any]:
     return {"not_taken_in": {"logs": waiting, "still_written": running}}
 
 
-def _tags_that_wait(ctx: CallContext, tag: str | None = None) -> tuple[Remainder, ...]:
-    """What a list of tags, or of what has ``tag``, leaves out: a conversation can be tagged before it is indexed."""
+def _tags_that_wait(ctx: CallContext, tags: TagFilter = NO_TAGS_ASKED) -> tuple[Remainder, ...]:
+    """What a list of tags, or of what ``tags`` keep, leaves out: a conversation can be tagged before it is indexed."""
     try:
         count = idx_tagmut.tagged_and_not_indexed(
-            ctx.index_path, ctx.annotations_dir, ctx.device, tag=tag, since=datetime.now(UTC) - timedelta(days=1)
+            ctx.index_path, ctx.annotations_dir, ctx.device, tags=tags, since=datetime.now(UTC) - timedelta(days=1)
         )
     except UnreadableAccount:  # which `siftd doctor` tells of
         return ()
@@ -648,7 +652,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
-        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
+        tag: Annotated[tuple[str, ...], Arg(short="-t", help=_TAG)] = (),
+        all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
+        no_tag: Annotated[tuple[str, ...], Arg(help=_NO_TAG)] = (),
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
@@ -660,7 +666,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """List conversations, the newest first: when, in which project, and what each is called."""
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
-        ctx = _ctx(caller)
+        ctx, tags = _ctx(caller), TagFilter(tag, all_tags, no_tag)
         listed = partial(
             idx_query.list_conversations,
             ctx.index_path,
@@ -668,7 +674,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             model=model,
             harness=harness,
             owner=owner,
-            tag=tag,
+            tags=tags,
             since=bound(since, local_tz()),
             before=bound(before, local_tz()),
             active=True,
@@ -692,12 +698,13 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             return Answer(data=data, remainder=notes)
 
         # A tag filter that one of theirs answers to asks for them.
-        if set_aside or (tag and any(t.startswith(tag) if tag.endswith(":") else t == tag for t in ASIDE_TAGS)):
-            return answer(titled(), *_tags_that_wait(ctx, tag))
+        waiting = _tags_that_wait(ctx, tags) if any(tags) else ()
+        if set_aside or any(TagFilter((name,)).keeps(ASIDE_TAGS) for name in (*tag, *all_tags)):
+            return answer(titled(), *waiting)
         hidden = len(listed(n=0, aside=True, fields=frozenset({"id"}))["conversations"])
         note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
         aside = (Remainder(kind="set-aside", note=note, count=hidden),) if hidden else ()
-        return answer(titled(aside=False), *aside, *(_tags_that_wait(ctx, tag) if tag else ()))
+        return answer(titled(aside=False), *aside, *waiting)
 
     def show_op(
         session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
@@ -753,7 +760,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
-        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
+        tag: Annotated[tuple[str, ...], Arg(short="-t", help=_TAG)] = (),
+        all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
+        no_tag: Annotated[tuple[str, ...], Arg(help=_NO_TAG)] = (),
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         caller: Caller = Caller("python"),
@@ -777,7 +786,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             model=model,
             harness=harness,
             owner=owner,
-            tag=tag,
+            tags=TagFilter(tag, all_tags, no_tag),
             since=bound(since, local_tz()),
             before=bound(before, local_tz()),
             log=True,
@@ -841,7 +850,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
         format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
-        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag when no IDs are given")] = None,
+        tag: Annotated[tuple[str, ...], Arg(short="-t", help=f"When no IDs are given: {_TAG}")] = (),
+        all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
+        no_tag: Annotated[tuple[str, ...], Arg(help=_NO_TAG)] = (),
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to export when filtering")] = 10,
@@ -858,7 +869,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     ctx.index_path,
                     n=n,
                     workspace=workspace,
-                    tag=tag,
+                    tags=TagFilter(tag, all_tags, no_tag),
                     since=bound(since, local_tz()),
                     before=bound(before, local_tz()),
                     active=True,
