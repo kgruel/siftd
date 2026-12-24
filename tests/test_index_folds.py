@@ -3772,7 +3772,8 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
         ),
     ]
     order.shuffle(ran)
-    placed = _placed(ran, lines, **{ref: one["files"] for ref, one in zip(ref_of, drawn, strict=True)})
+    files = {ref: one["files"] for ref, one in zip(ref_of, drawn, strict=True)}
+    placed: dict[str, Placed] = _placed(ran, lines, **files)
     for i, ref in enumerate(ref_of):
         if (sent_in_a_ring := _is_in_a_ring(i, sender)) and known(i)[0] is None:
             continue  # Where they sent each other, any of them may be the first.
