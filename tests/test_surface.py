@@ -1460,6 +1460,46 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     refused("is in a backup")
 
 
+def test_an_old_id_that_was_erased_does_not_come_out_of_the_old_database_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conversation is erased, what was imported of it with it, and then it goes on. It is a new one from then on: the
+    id it had in siftd.db is not found any more, whether that file is there or not, and the import has it right that
+    nothing needs the file."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths, old, log = [f"{flag}={tmp_path / name}" for flag, name in named.items()], tmp_path / "siftd.db", "cleared"
+
+    def says(line: str, prompt: str) -> None:
+        said = {"type": "user", "sessionId": log, "uuid": line, "timestamp": "2026-06-05T14:00:00Z"}
+        with (tmp_path / f"{log}.jsonl").open("a") as out:
+            out.write(json.dumps({**said, "message": {"role": "user", "content": prompt}}) + "\n")
+        capture = ("capture", "--path", str(tmp_path / f"{log}.jsonl"), "--force", "--quiet")
+        for command in (capture, ("ingest", "--skip-capture", "--no-atlas", "--quiet")):
+            assert _siftd(*paths, *command) == (0, "", "")
+
+    def shown() -> bool:
+        return _siftd(*paths, "show", "its-old-id")[0] == 0
+
+    build_rich_v16_db(old)
+    with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+        conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, 'h_cc', ?)",
+            ("its-old-id", f"claude_code::{log}", "2026-06-05T14:00:00Z"),
+        )
+    says("u1", "Hello")
+    assert shown() and json.loads(_siftd(*paths, "db", "import", "--json")[1])["names"] == 1 and shown()
+    assert _siftd(*paths, "erase", "its-old-id", "--quiet") == (0, "", "") and not shown()
+    says("u2", "It goes on")
+    assert not shown() and json.loads(_siftd(*paths, "db", "import", "--json")[1])["left"] == {} and not shown()
+    listed = json.loads(_siftd(*paths, "query", "-n", "0", "--set-aside", "--json")[1])["conversations"]
+    assert session_id(session_ref("claude_code", log)) in {row["id"] for row in listed}
+    old.unlink()
+    says("u3", "And on")
+    assert json.loads(_siftd(*paths, "query", "-n", "0", "--json")[1])["conversations"] and not shown()
+
+
 def test_siftd_db_import_on_a_server_says_whose_it_could_not_take(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

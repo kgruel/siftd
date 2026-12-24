@@ -40,6 +40,7 @@ from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, damage_account, damage_st
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
+from siftd.capture.vault import spread_erasures
 from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, imported_source, session_id, session_ref
 from siftd.index import StoresGoneError
 from siftd.index.ledger import UNNAMED
@@ -710,9 +711,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         branch: str | None = "main",
         said: tuple[str, str] | None = None,
     ) -> str:
-        """``said`` is a prompt and its reply that the log has too; without it, what is said is in no log."""
+        """``said`` is a prompt and its reply that the log has too; without it, what is said is in no log, and is in no
+        other text either: one id may begin with another."""
         seq = self._bump_seq()
-        prompt, reply = said or (f"Legacy sqlite prompt {external_id}", f"Legacy atlas answer {external_id}")
+        prompt, reply = said or (f"Legacy sqlite prompt {external_id}.", f"Legacy atlas answer {external_id}.")
         cid = _ulid("conv", external_id, seq)
         wid = _ulid("ws", workspace)
         model = "claude-sonnet-4-5-20250929" if harness == "claude_code" else "gpt-5"
@@ -2043,11 +2045,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
         return account_dirs(self.accounts_dir, owner)[0]
 
     def _was_erased_from(self, owner: str | None, sid: str) -> bool:
-        """Whether something was erased from a log of a conversation, or from what was imported of it."""
-        logs = self._vault_of(owner).glob("devices/*/erasures.jsonl")
-        records = [json.loads(line) for log in logs for line in log.read_text().splitlines()]
-        sources = {Address.parse(record["erase"]).source for record in records if "erase" in record}
-        return sid in {self.sid_of.get(s) or (imported_ref(s) or "").partition("/")[2] for s in sources}
+        """Whether something was erased from a log of a conversation, or from what was imported of it. An erasure from
+        a log that is not in the vault any more is of nothing there."""
+        devices = self._vault_of(owner) / "devices"
+        records = [
+            json.loads(line) for log in devices.glob("*/erasures.jsonl") for line in log.read_text().splitlines()
+        ]
+        found = {Address.parse(record["erase"]) for record in records if "erase" in record}
+        there = {at.source for at in found if (devices / at.device / f"sources/{disk_name(at.source)}.jsonl").is_file()}
+        return sid in {self.sid_of.get(s) or (imported_ref(s) or "").partition("/")[2] for s in there}
 
     @precondition(lambda self: self.legacy_db is not None)
     @rule(cut_after=st.sampled_from([None, None, 0, 1, 3]), ingest_then=st.booleans(), put_away=st.booleans())
@@ -2060,8 +2066,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     def _import_and_compare(self, cut_after: int | None, *, ingest_then: bool, put_away: bool) -> None:
         assert self.legacy_db is not None
-        if not self.synced or self._inc_state_dropped:
-            self._ingest()
+        for store in self.stores.values():  # as `siftd ingest` does first, and an import too
+            if (store.vault_dir / "vault.json").is_file():
+                spread_erasures(Vault(store.vault_dir, SERVER))
+        self._ingest()
         said = said_of_everything(self.index_path)
         alone_before = self._only_in_the_old_database()
         if cut_after is not None:
