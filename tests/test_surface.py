@@ -6,6 +6,7 @@ import base64
 import contextlib
 import errno
 import io
+import itertools
 import json
 import os
 import re
@@ -46,6 +47,7 @@ from verify.helpers import (
     build_rich_v16_db,
     damage_account,
     damage_store,
+    own_home,
     seed_topic_vault,
 )
 
@@ -70,7 +72,7 @@ from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
-from siftd.paths import account_dirs, credential_file
+from siftd.paths import account_dirs, credential_file, vault_dir
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
@@ -2577,6 +2579,75 @@ def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
     reads = said if said is not None else (sign_in, stands) in READS_UNTOLD
     assert [desk is not None for desk in given] == [reads]
+
+
+@pytest.mark.serve
+def test_serve_takes_in_this_machines_logs_only_into_its_own_archive_or_when_told_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every 5 minutes there. Into a server that people sign in to, a backup, or a store that the command line names, no
+    log of whoever starts it gets unless they say so."""
+    started: list[dict[str, Any]] = []
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
+    monkeypatch.setattr("siftd.serve.app.create_app", lambda **_: None)
+    monkeypatch.setattr("siftd.serve.refresh.Refresher", lambda *_, **how: started.append(how))
+    config, marker = tmp_path / "config.toml", vault_dir().with_name("siftd-backup.json")
+    marker.parent.mkdir()
+
+    def serve(said: str, *argv: str) -> tuple[int, str]:
+        config.write_text(f"[device]\nname = 'hub'\n{said}", encoding="utf-8")
+        started.clear()
+        rc, _, err = _siftd("serve", "--config", str(config), *argv)
+        return rc, err
+
+    auth = '[serve.auth]\nstatic_token = "not-a-real-token"\nread_scopes = "everyone"\n'
+    stores = [(), ("--vault", str(tmp_path / "other")), ("--index", str(tmp_path / "other.db"))]
+    for sign_in, backup, store in itertools.product((False, True), (False, True), stores):
+        marker.touch() if backup else marker.unlink(missing_ok=True)
+        for configured, asked in itertools.product((None, 0, 2), (None, 0, 0.5)):
+            said = "" if configured is None else f"ingest_every = {configured}\n"
+            flag = () if asked is None else ("--ingest-every", str(asked))
+            rc, err = serve(f"[serve]\n{said}{auth if sign_in else ''}", *store, *flag)
+            untold = 0 if sign_in or backup or store else 5
+            every = next(minutes for minutes in (asked, configured, untold) if minutes is not None)
+            assert rc == 0 and [how["every"] for how in started] == [60 * every], (sign_in, backup, store, said, flag)
+            assert ("taking in this machine's logs every" in err) is (every > 0)
+            assert every != 5 or "every 5 minutes; --ingest-every 0 turns that off\n" in err
+    for wrong in ("-1", "nan", "inf", "true", '"often"'):
+        rc, err = serve(f"[serve]\ningest_every = {wrong}\n")
+        assert (rc, started) == (2, []) and "ingest_every must be a number of minutes" in err
+
+
+@pytest.mark.serve
+def test_a_server_fills_itself_with_the_logs_of_its_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The commands of a server on a machine that has no archive yet, as they run, in a home with one log in it."""
+    for name, place in (home := own_home(tmp_path)).items():
+        monkeypatch.setenv(name, place)
+    for name in ("OPENCODE_DB", "COPILOT_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    looked_at = [Path(root).expanduser() for harness in HARNESSES for root in harness.roots]
+    assert looked_at and all(root.is_relative_to(home["HOME"]) for root in looked_at)
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
+    monkeypatch.setattr("siftd.serve.app.create_app", lambda **how: launched.append(how))
+    log = Path(home["HOME"]) / ".claude" / "projects" / "-w" / "s-made-up.jsonl"
+    log.parent.mkdir(parents=True)
+    turn = {"type": "user", "sessionId": "s-made-up", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z", "cwd": "/w"}
+    log.write_text(json.dumps({**turn, "message": {"role": "user", "content": "Hold the lease"}}) + "\n")
+    os.utime(log, (0, 0))  # nobody writes to it any more
+    assert _siftd("serve")[0] == 0
+    (server,) = launched
+
+    async def scenario() -> None:
+        async with server["refresher"].running(None):
+            with anyio.fail_after(60):
+                while not server["index_path"].is_file():
+                    await anyio.sleep(0.05)
+
+    anyio.run(scenario)
+    rows = idx_query.list_conversations(server["index_path"])["conversations"]
+    assert [row["id"] for row in rows] == [session_id(session_ref("claude_code", "s-made-up"))]
 
 
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

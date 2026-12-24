@@ -161,6 +161,16 @@ TOPIC_SESSIONS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+def own_home(folder: Path) -> dict[str, str]:
+    """The environment of somebody whose home is under ``folder`` and has nothing in it: for a siftd that runs by itself
+    and would else open the archive of whoever runs the tests, or take in their logs."""
+    home = folder / "home"
+    places = {"HOME": home, **{f"XDG_{kind}_HOME": home / kind for kind in ("DATA", "CONFIG", "CACHE", "STATE")}}
+    for place in places.values():
+        place.mkdir(parents=True, exist_ok=True)
+    return {name: str(place) for name, place in places.items()}
+
+
 def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", device: str = "dev-embed") -> Vault:
     """Write and capture the 4-topic ``claude_code`` corpus into ``vault_dir``."""
     logs_dir.mkdir(parents=True, exist_ok=True)
