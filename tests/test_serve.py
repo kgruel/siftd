@@ -1044,7 +1044,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     for resp in conc_responses:
         assert resp.status_code == 200
         body = resp.json()
-        assert body["mode"] == "hybrid" and body["result_count"] >= 1
+        ran = "semantic" if resp.request.url.params["mode"] == "semantic" else "hybrid"
+        assert body["mode"] == ran and body["result_count"] >= 1
         assert body["results"][0]["workspace"] == "/work/ops"
     assert stub_builds == [False]
 

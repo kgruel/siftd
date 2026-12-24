@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from harnesslog.decoders import claude_code, codex_cli, pi_agent
 from hypothesis import event, example, given, settings
@@ -1445,6 +1446,52 @@ def test_what_a_model_cost_is_what_each_provider_asked_for_it(
             without[model, provider] += 0 if (model, provider) in _RATES else sum(tokens)
         named = get_index_state(root / "index.db").unpriced
         assert {(m["model"], m["provider"]): m["tokens"] for m in named} == +without
+
+
+class _ByAngle:
+    """An embedder that knows how far a text is from every question: as many degrees as it says."""
+
+    identity, dim = "stub:angle", 2
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+        far = [0 if role == "query" else int(re.search(r"(\d+) degrees", text)[1]) for text in texts]  # ty: ignore
+        return np.array([[np.cos(a), np.sin(a)] for a in np.radians(far)], dtype=np.float32)
+
+
+@settings(max_examples=15, deadline=None)
+@given(
+    said=st.lists(st.tuples(st.booleans(), st.integers(0, 90)), min_size=1, max_size=8, unique_by=lambda one: one[1]),
+    n=st.integers(1, 10),
+)
+@example(said=[(False, 0), *((True, far) for far in range(30, 90))], n=2)
+def test_a_search_by_meaning_alone_does_not_go_by_the_words(said: list[tuple[bool, int]], n: int) -> None:
+    """ftsvec has no such search of its own: siftd asks it for no word, and it looks at the vectors of everything. What
+    is nearest comes first, however many others have every word of the question, and what is not near is there too as
+    long as there is room. An ftsvec that does otherwise is caught here."""
+    with workdir() as root:
+        vault, near = Vault(root / "vault", HOME_DEVICES[0]), {}
+        for at, (has_the_words, far) in enumerate(said):
+            sid, words = f"s-{at}", "the harbour at night" if has_the_words else "a jetty after dusk"
+            line = {"type": "user", "sessionId": sid, "uuid": "u", "timestamp": "2026-04-01T10:00:00Z"}
+            message = {"role": "user", "content": f"{words}, {far} degrees"}
+            (log := root / f"{sid}.jsonl").write_bytes(_jsonl([{**line, "message": message}]))
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+            near[session_id(session_ref("claude_code", sid))] = far
+        where: dict[str, Any] = {"vectors_dir": root / "vectors", "embedder": _ByAngle()}
+        rebuild_index(index_path=root / "index.db", vault_dir=vault.root, build_atlas=False, **where)
+
+        def found(mode: str, **asked: Any) -> list[int]:
+            answer = search_index(root / "index.db", "harbour night", mode=mode, n=n, **where, **asked)
+            assert not answer["results"] or answer["mode"] == {"auto": "hybrid"}.get(mode, mode)
+            return [near[hit["conversation_id"]] for hit in answer["results"]]
+
+        by_meaning = found("semantic")
+        assert by_meaning[0] == min(near.values()) and len({*by_meaning}) == min(n, len(near))
+        assert found("semantic", view="chunks")[0] == min(near.values())
+        assert found("semantic", workspace="/nowhere") == []
+        with_the_words = {far for has_the_words, far in said if has_the_words}
+        if with_the_words:
+            assert {*found("auto")} <= with_the_words, "but that finds by the words, and only orders by the meaning"
 
 
 def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
