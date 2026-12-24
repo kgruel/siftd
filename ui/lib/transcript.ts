@@ -560,7 +560,7 @@ function wornBy(c: any): { name: string; said: string; given: boolean; lead: str
 }
 
 /** By what its project is known (`project_by`, src/siftd/index/projects.py), in words, and whether that is a guess. */
-function knownBy(c: any): { known: string; guess: boolean } {
+export function knownBy(c: any): { known: string; guess: boolean } {
   const from = c?.project_from ?? {};
   if (!c?.project) return { known: 'In no project that siftd knows of.', guess: false };
   switch (c.project_by) {

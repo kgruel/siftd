@@ -15,9 +15,11 @@ export interface Deps {
 }
 
 /** Who siftd says is asking (`GET /api/v1/me`): the name their conversations have as `owner`, null where nobody signs in. */
-interface Me { name: string | null; tag: boolean; erase: 'own' | 'any' | 'none' }
-/** A siftd without that route has no way to erase, and refuses a tag only when it is sent. */
-const UNSAID: Me = { name: null, tag: true, erase: 'none' };
+interface Me { name: string | null; tag: boolean; erase: Whose; project: Whose }
+type Whose = 'own' | 'any' | 'none';
+const whoseOf = (said: unknown): Whose => (said === 'any' || said === 'own' ? said : 'none');
+/** A siftd without that route has no way to erase or to say a project, and refuses a tag only when it is sent. */
+const UNSAID: Me = { name: null, tag: true, erase: 'none', project: 'none' };
 
 /** siftd answers an erasure once its index has followed. */
 const ERASE_WAIT = 180_000;
@@ -37,7 +39,8 @@ export function makeErase(deps: Deps): Pick<Sources, 'may' | 'erasure' | 'erase'
   const whoAsks = (): Promise<Me> => me ??= deps.getJson<any>('/api/v1/me').then((said): Me => ({
     name: typeof said?.name === 'string' ? said.name : null,
     tag: said?.may?.tag !== false,
-    erase: said?.may?.erase === 'any' || said?.may?.erase === 'own' ? said.may.erase : 'none',
+    erase: whoseOf(said?.may?.erase),
+    project: whoseOf(said?.may?.project),
   }), (e) => {
     if (!(e instanceof Refusal && e.status === 404)) me = null;
     return UNSAID;
@@ -46,9 +49,10 @@ export function makeErase(deps: Deps): Pick<Sources, 'may' | 'erasure' | 'erase'
   /** What whoever asks may do to a conversation. One that only runs is not in the archive yet. */
   const standing = async (id: string): Promise<Result<'may'>> => {
     const c = await deps.findConversation(id), who = await whoAsks(), owner = c?.owner ?? '', whose = who.name !== null && owner !== who.name ? personSaid(owner) : '';
+    const its = (whose: Whose): boolean => c !== undefined && (whose === 'any' || (whose === 'own' && owner !== '' && owner === who.name));
     return {
       id, tag: who.tag, signed: who.name !== null,
-      erase: c !== undefined && (who.erase === 'any' || (who.erase === 'own' && owner !== '' && owner === who.name)),
+      erase: its(who.erase), project: its(who.project),
       whose,
       machines: who.name === null || owner === '' ? '' : whose === '' ? 'your' : `${whose}'s`,
     };
