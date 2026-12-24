@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -11,7 +12,10 @@ import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
+import traceback
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1045,3 +1049,40 @@ class RoamSession:
             document = (number, "pi.harness.durable", f"conversation:{conversation}", "pi.usage")
             conn.execute("INSERT OR IGNORE INTO chord_documents VALUES (?, ?, ?, ?)", document)
         return f"entries/{row}"
+
+
+_STEPS = frozenset({"open", "os.mkdir", "os.link", "os.rename", "os.remove", "os.truncate", "fcntl.flock"})
+
+
+def stopped_at(step: int, under: Path, work: Callable[[], object], *, killed: bool = True) -> bool:
+    """Do ``work`` in a process of its own, and stop it just before it touches a file ``under`` a folder for the
+    ``step``-th time: the process is ``killed`` there, with nothing cleared up, or told that the disk is full. Whether
+    it came to that; otherwise all of it is done."""
+    left = step
+
+    def stop(event: str, args: tuple[Any, ...]) -> None:
+        nonlocal left
+        if event in _STEPS and (event == "fcntl.flock" or str(args[0]).startswith(str(under))):
+            left -= 1
+            if left == 0 and killed:
+                os._exit(9)
+            if left == 0:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)  # of a fork beside threads, which this child never uses
+        child = os.fork()
+    if child == 0:
+        try:
+            tempfile.tempdir = tempfile.mkdtemp(dir=under.parent)  # it may leave something there
+            sys.addaudithook(stop)
+            work()
+        except BaseException:
+            if left > 0:
+                traceback.print_exc()
+                os._exit(1)
+        finally:
+            os._exit(9 if left <= 0 else 0)
+    ended = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    assert ended in (0, 9)
+    return ended == 9

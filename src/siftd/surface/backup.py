@@ -24,7 +24,7 @@ from pathlib import Path
 
 from rawcask import Address, Reader, Vault, VaultError
 
-from siftd.annotations import format_utc_instant, read_annotations
+from siftd.annotations import format_utc_instant, read_annotations, whole_lines
 from siftd.capture.vault import RAN_OUT, chunks_read, classify_vault_source, parts_read, sync_lock
 from siftd.ids import account_folder
 from siftd.index.fingerprints import UnreadableAccount, reading
@@ -161,12 +161,6 @@ def _mark(marker: int, what: Mapping[str, object]) -> None:
     os.ftruncate(marker, len(data))
 
 
-def _whole_lines(path: Path) -> bytes:
-    """A log as far as its last whole line: its writer may be in the middle of the next one."""
-    data = path.read_bytes()
-    return data[: data.rfind(b"\n") + 1]
-
-
 def _there(path: Path) -> bool:
     """Whether ``path`` exists. Where nobody may look, that is not known, and an error."""
     try:
@@ -204,7 +198,7 @@ class _Logs:
 
     def compare(self, logs: Iterable[Path], source: Path, place: str) -> None:
         for log in logs:
-            at, data = Path(place, log.relative_to(source)), _whole_lines(log)
+            at, data = Path(place, log.relative_to(source)), whole_lines(log.read_bytes())
             self.seen.add(at)
             path = self.into / at
             kept = path.read_bytes() if path.is_file() else b""

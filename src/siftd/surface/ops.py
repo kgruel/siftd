@@ -36,6 +36,7 @@ from rawcask import Address, Vault, VaultError
 
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
+from siftd.capture.exchange import Store
 from siftd.config import device_name as default_device_name
 from siftd.config import get_config, load_config, set_config, without_secrets
 from siftd.index import (
@@ -239,13 +240,18 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 
 def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[Remainder]:
     """Let what was erased in one copy of a log be erased in the others: in this machine's vault, and on a server in
-    each account's, by itself. Says which copies it could not be sure of, and which folders are no account's. An
-    account it cannot do that for is put with those ``unreadable``: its copies may hold what was erased."""
-    vaults: dict[str | None, Path] = {None: ctx.vault_dir}
+    each account's, by itself. First of all what a push or an erasure still owes that was cut off there. Says which
+    copies it could not be sure of, and which folders are no account's. An account it cannot do that for is put with
+    those ``unreadable``: its copies may hold what was erased."""
+    stores: dict[str | None, tuple[Path, Path]] = {None: (ctx.vault_dir, ctx.annotations_dir)}
     unknown: list[Path] = []
     if ctx.accounts_dir is not None:
         accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
-        vaults |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
+        stores |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account) for account in accounts}
+    vaults = {account: vault_dir for account, (vault_dir, _) in stores.items()}
+    for vault_dir, annotations_dir in stores.values():
+        with contextlib.suppress(OSError):  # of a folder that may not be opened, whoever reads it says so
+            Store(vault_dir, annotations_dir, _vault_device(ctx.device)).tidy()
     erased_from = {
         account: vault_dir
         for account, vault_dir in vaults.items()

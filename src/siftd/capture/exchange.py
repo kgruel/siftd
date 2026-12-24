@@ -29,10 +29,11 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, Protocol
@@ -40,8 +41,19 @@ from typing import BinaryIO, NamedTuple, Protocol
 from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
-from siftd.annotations import AnnotationEvent
-from siftd.capture.vault import LINE_COSTS, MAX_LOG, classify_vault_source, in_bytes, sync_lock, too_large
+from siftd.annotations import AnnotationEvent, whole_lines
+from siftd.capture.vault import (
+    LINE_COSTS,
+    MAX_LOG,
+    OWED,
+    Owing,
+    beside,
+    classify_vault_source,
+    in_bytes,
+    settle_owed,
+    sync_lock,
+    too_large,
+)
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -59,10 +71,13 @@ UNPACKS_TO, BESIDES = 100, MAX_CHUNK
 # The most a log of tags or of erasures holds, about 250,000 lines: every reader reads all of it, each time.
 MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
-# The most of them that wait at once, in bytes: what the largest log there may be packs to at the worst. For more, those
-# that have waited longest go, and whose push that breaks off sends them again.
+# The most of them that wait at once, with those that are still arriving, in bytes: what the largest log there may be
+# packs to at the worst. For more, those that have been still for longest go, and whose push that breaks off sends them
+# again.
 MAX_STAGED = MAX_LOG >> 2
-_LOOKED_EVERY = 1 << 24  # so many bytes that arrive, how much waits is looked at
+# Room is counted in multiples of this: no less than a disk takes for a file, be it tiny, and so much that no more files
+# fit than are counted in a second.
+_BLOCK = 1 << 16
 _STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -176,10 +191,6 @@ class Chosen:
     refs: Container[str]  # the reference that tags name each by
 
 
-def _whole_lines(data: bytes) -> bytes:
-    return data[: data.rfind(b"\n") + 1]
-
-
 def _lines(data: bytes) -> list[bytes]:
     return [line + b"\n" for line in data.split(b"\n")[:-1]]
 
@@ -245,7 +256,7 @@ class _Erasures(NamedTuple):
 def _erasures_in(logs: tuple[tuple[Path, int, int], ...]) -> _Erasures:
     found = _Erasures({}, set())
     for path, _size, _changed in logs:
-        for line in _lines(_whole_lines(path.read_bytes())):
+        for line in _lines(whole_lines(path.read_bytes())):
             at = _erased(record := json.loads(line))
             found.of.setdefault((at.device, at.source), []).append((path.parent.name, line))
             if "replace" in record:
@@ -300,35 +311,97 @@ def _cut(log: str, data: bytes, start: int = 0) -> Iterator[Tail]:
         yield piece()
 
 
-class Arriving:
-    """A chunk on its way into a store: written to a file beside where it is to be, and never held. It is told to
-    ``make_room`` as it grows, and raises what that does."""
+def _room_of(size: int) -> int:
+    return max(1, -(-size // _BLOCK)) * _BLOCK
 
-    def __init__(self, sha256: str, staged: Path, make_room: Callable[[], None]) -> None:
-        self._sha256, self._staged, self._make_room = sha256, staged, make_room
-        self._unseen = 0
+
+class _Room:
+    """The room that is left in one folder where chunks arrive, and wait for their logs.
+
+    Whoever writes there takes the room first, however many do so at once. So what is there is known without a look at
+    the folder until it may be too much: only then is it counted, and what nobody has written to for longest goes."""
+
+    def __init__(self) -> None:
+        self._lock, self._taken = threading.Lock(), MAX_LOG  # at most; nobody has looked yet
+
+    def take(self, size: int, folder: Path, own: str = "") -> None:
+        """Room for ``size`` more in ``folder``, for the file named ``own`` there. Raises :class:`TooLarge` when that
+        is too much by itself."""
+        with self._lock:
+            if self._taken + size > MAX_STAGED:
+                self._taken = self._make_room(size, folder, own)
+            self._taken += size
+
+    @staticmethod
+    def _make_room(size: int, folder: Path, own: str) -> int:
+        """What is taken once there is room for ``size`` more. A sixteenth is left free besides, so that not every chunk
+        that comes to a full folder has it counted again."""
+        taken, others = 0, list[tuple[int, int, Path]]()
+        for path in folder.iterdir():
+            with contextlib.suppress(FileNotFoundError):
+                stat = path.stat()
+                taken += _room_of(stat.st_size)
+                if path.name != own and path.suffix != OWED:
+                    others.append((stat.st_mtime_ns, _room_of(stat.st_size), path))
+        if taken + size > MAX_STAGED:
+            for _, room, path in sorted(others):
+                with contextlib.suppress(FileNotFoundError):  # it is whole just now, or was taken in
+                    _give_up(path)
+                taken -= room
+                if taken + size <= MAX_STAGED - (MAX_STAGED >> 4):
+                    break
+        if taken + size > MAX_STAGED:
+            raise TooLarge(f"a chunk is more than the {in_bytes(MAX_STAGED)} that may arrive at once")
+        return taken
+
+
+def _give_up(path: Path) -> None:
+    """Do away with a file that may still be written to: it takes no room from now on, and :class:`Arriving` sees that
+    it is gone. One that the vault has too stays whole there."""
+    with path.open("r+b") as file:
+        path.unlink()
+        if not os.fstat(file.fileno()).st_nlink:
+            file.truncate()
+
+
+class Arriving:
+    """A chunk on its way into a store: written to a file beside where it is to be, and never held. It takes its room
+    before each piece. When others need that and this one is held up, it is given up, and the next piece raises
+    :class:`TooLarge`. Its file is locked for as long as it goes on, by which others know it from one that was left
+    behind."""
+
+    def __init__(self, sha256: str, staged: Path, room: _Room) -> None:
+        self._sha256, self._staged, self._room, self._size = sha256, staged, room, 0
+        room.take(_room_of(0), staged.parent)
         fd, self._name = tempfile.mkstemp(dir=staged.parent, prefix=".tmp-")
         self._file: BinaryIO = os.fdopen(fd, "w+b")
+        fcntl.flock(self._file, fcntl.LOCK_EX)
+
+    def _still_there(self) -> None:
+        if not os.fstat(self._file.fileno()).st_nlink:
+            raise TooLarge("others needed the room, and this chunk was held up for longer: exchange again")
 
     def write(self, piece: bytes) -> None:
+        self._still_there()
+        more = _room_of(self._size + len(piece)) - _room_of(self._size)
+        self._room.take(more, self._staged.parent, os.path.basename(self._name))
+        self._size += len(piece)
         self._file.write(piece)
-        self._unseen += len(piece)
-        if self._unseen >= _LOOKED_EVERY:
-            self._look()
-
-    def _look(self) -> None:
-        self._file.flush()
-        self._make_room()
-        self._unseen = 0
+        self._file.flush()  # by the size of the file, others see how much room is left
 
     def keep(self) -> None:
         """Put it where it is to be, now that all of it is here. Raises :class:`ExchangeError` if it is not what its
         name says."""
         self._file.seek(0)
-        if _measured(self._sha256, self._file) is None:
+        is_whole = _measured(self._sha256, self._file) is not None
+        self._still_there()
+        if not is_whole:
             raise ExchangeError(f"chunk {self._sha256} arrived damaged")
-        self._look()
-        os.replace(self._name, self._staged)
+        try:
+            os.replace(self._name, self._staged)
+        except FileNotFoundError:
+            self._still_there()
+            raise
 
     def discard(self) -> None:
         """Be done with it; what was not kept is gone."""
@@ -339,15 +412,17 @@ class Arriving:
 
 @dataclass(frozen=True)
 class Store:
-    """The vault and the annotations of one owner on this machine. ``device`` is the name it writes under."""
+    """The vault and the annotations of one owner on this machine. ``device`` is the name it writes under. Chunks that
+    arrive at once arrive in one object of these, which knows how much they are together."""
 
     vault: Path
     annotations: Path
     device: str
+    _room: _Room = field(default_factory=_Room, repr=False, compare=False)
 
     @property
     def _staging(self) -> Path:
-        return self.vault.with_name(f"{self.vault.name}-incoming")
+        return beside(self.vault)
 
     def _staged(self, sha256: str) -> Path:
         return self._staging / f"{sha256}.zst"
@@ -375,7 +450,7 @@ class Store:
         return [self.vault / "devices" / device / log]
 
     def _read(self, device: str, log: str) -> bytes:
-        return b"".join(_whole_lines(p.read_bytes()) for p in self._paths(device, log) if p.is_file())
+        return b"".join(whole_lines(p.read_bytes()) for p in self._paths(device, log) if p.is_file())
 
     def _log_names(self, device: str) -> list[str]:
         """Every log ``device`` may have here, in the order to send them: what an erasure did away with, a manifest
@@ -461,24 +536,27 @@ class Store:
 
     def _with_chunks(self, device: str, tail: Tail) -> Tail:
         """``tail`` with the chunks to read it with. Of one that text was erased from, what stands in for it, also where
-        the whole one is still here for another log's sake; and none for one that is erased altogether."""
+        the whole one is still here for another log's sake; and none for one that is erased altogether, or where the
+        text is still owed (:func:`siftd.capture.vault.settle_owed`)."""
         named = dict.fromkeys(_named_chunks(tail.log, tail.data))
         if not named or (device, source_of(tail.log)) not in self._erasures().of:
             return replace(tail, chunks=tuple(filter(self._has, named)))
         reader, whole, stand_ins = Reader(self.vault), dict[str, None](), list[StandIn]()
 
         @cache
-        def read_from(number: int) -> dict[int, str]:
-            chunks = reader.read_from(Address(device, source_of(tail.log), number))
-            return {chunk.first_byte: chunk.sha256 for chunk in chunks}
+        def read_from(number: int) -> tuple[dict[int, str], tuple[tuple[int, int], ...]]:
+            at = Address(device, source_of(tail.log), number)
+            return {chunk.first_byte: chunk.sha256 for chunk in reader.read_from(at)}, reader.generation(at).erased
 
         for record in _records(tail.log, tail.data):
             for chunk in record.get("chunks", ()):
-                sha = read_from(record["generation"]).get(chunk["first_byte"])
+                (chunks, erased), first, size = read_from(record["generation"]), chunk["first_byte"], chunk["bytes"]
+                sha = chunks.get(first)
                 if sha is None or not self._has(sha):
                     continue
                 if sha == chunk["sha256"]:
-                    whole[sha] = None
+                    if not any(at < first + size and first < at + gone for at, gone in erased):
+                        whole[sha] = None
                 else:
                     stand_ins.append(StandIn(record["generation"], chunk["first_line"], sha))
         return replace(tail, chunks=tuple(whole), stand_ins=tuple(stand_ins))
@@ -509,43 +587,18 @@ class Store:
         """A chunk to be staged a piece at a time."""
         self._chunk_path(sha256)
         self._staging.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return Arriving(sha256, self._staged(sha256), self._make_room)
-
-    def _make_room(self) -> None:
-        """Do away with the chunks that have waited longest, for as long as more than :data:`MAX_STAGED` wait. Raises
-        :class:`TooLarge` when those that are still arriving are too many by themselves."""
-        waiting: list[tuple[int, int, Path]] = []
-        for path in self._staging.iterdir():
-            with contextlib.suppress(FileNotFoundError):
-                stat = path.stat()
-                waiting.append((stat.st_mtime_ns, stat.st_size, path))
-        over = sum(size for _, size, _ in waiting) - MAX_STAGED
-        for _, size, path in sorted(waiting) if over > 0 else ():
-            if _SHA256.match(path.stem) is None:
-                continue
-            if not self._has(path.stem):  # One that was taken in takes no room, and tidy() has to find it.
-                path.unlink(missing_ok=True)
-            over -= size
-            if over <= 0:
-                return
-        if over > 0:
-            raise TooLarge(f"more than {in_bytes(MAX_STAGED)} of text arrived at once")
+        return Arriving(sha256, self._staged(sha256), self._room)
 
     def tidy(self) -> None:
-        """Do away with what exchanges that were cut off left here an hour ago. To be called when one begins."""
-        if self._clear_staging(older_than=_STAGED_FOR):
-            Vault(self.vault, self.device).settle(gc=True)
-
-    def _clear_staging(self, *, older_than: float) -> bool:
-        """Delete the chunks that have waited so long; whether one had been taken in already, for a log that then may
-        never have come."""
-        taken_in = False
-        for path in self._staging.glob("*") if self._staging.is_dir() else ():
-            with contextlib.suppress(FileNotFoundError):
-                if path.stat().st_mtime <= time.time() - older_than:
-                    path.unlink()
-                    taken_in |= _SHA256.match(path.stem) is not None and self._has(path.stem)
-        return taken_in
+        """Do what exchanges and erasures that were cut off still owe, and away with the chunks that they left here an
+        hour ago. To be called when an exchange begins, and before the index is brought up to date."""
+        settle_owed(self.vault, self.device)
+        for path in (*self._staging.glob("*.zst"), *self._staging.glob(".tmp-*")):
+            with contextlib.suppress(FileNotFoundError, BlockingIOError):  # gone meanwhile, or still arriving
+                if path.stat().st_mtime <= time.time() - _STAGED_FOR:
+                    with path.open("rb") as left:
+                        fcntl.flock(left, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        path.unlink()
 
     def receive(self, device: str, parcel: Parcel) -> tuple[str, ...]:
         """Take ``parcel`` in, or name the chunks to :meth:`stage` first and take in nothing.
@@ -560,42 +613,46 @@ class Store:
         for tail, kept in paths:
             if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
                 raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
-        vault = Vault(self.vault, self.device)
-        news: set[str] = set()
-        with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
-            trial = Vault(tmp, "check")
-            told = self._told(device, parcel, trial)
-            absent = [sha for sha in parcel.chunks if not self._has(sha)]
-            if lacking := tuple(sha for sha in absent if not self._staged(sha).is_file()):
-                return lacking
-            try:
-                read_from = self._hold_against_chunks(device, parcel, told, trial)
-            except ExchangeError:
-                for sha in absent:
-                    self._staged(sha).unlink(missing_ok=True)
-                raise
-            taken = read_from.intersection(absent)  # no log here would be read from any other
-            for sha in taken:
-                self._chunk_path(sha).parent.mkdir(parents=True, exist_ok=True)
-                # It stays here too until its log is in: if this is cut off, tidy() finds it
-                with contextlib.suppress(FileExistsError):  # another exchange has just brought it
-                    os.link(self._staged(sha), self._chunk_path(sha))
-            os.sync()  # a log must not outlive, in a power cut, the chunks it names
-            for tail, kept in paths:
-                if _append(tail, kept):
-                    news.add(tail.log)
-            os.sync()  # once: each by itself would wait for the disk as long as all of them
-        sent = _stand_ins_of(device, parcel)
-        if ERASURES in news:
-            self._clear_staging(older_than=0)
-            vault.settle(gc=True, sent=sent)  # also of chunks that came in for a log which then never did
-        elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
-            (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
-        ):
-            vault.settle(sent=sent)  # what is erased here may just have come in once more
-        for sha in absent:
-            self._staged(sha).unlink(missing_ok=True)
+        settle_owed(self.vault, self.device, tried=False)  # this may come again because the first time was cut off
+        vault, sent = Vault(self.vault, self.device), _stand_ins_of(device, parcel)
+        with Owing(self.vault) as owing:
+            with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
+                trial = Vault(tmp, "check")
+                told = self._told(device, parcel, trial)
+                absent = [sha for sha in parcel.chunks if not self._has(sha)]
+                if lacking := tuple(sha for sha in absent if not self._staged(sha).is_file()):
+                    return lacking
+                try:
+                    read_from = self._hold_against_chunks(device, parcel, told, trial)
+                except ExchangeError:
+                    for sha in absent:
+                        self._staged(sha).unlink(missing_ok=True)
+                    raise
+                if any(tail.log != ANNOTATIONS for tail in parcel.tails):
+                    owing.note(sent)
+                taken = read_from.intersection(absent)  # no log here would be read from any other
+                news = self._take_in(taken, paths)
+            for waiting in self._staging.glob("*.zst") if ERASURES in news else map(self._staged, absent):
+                waiting.unlink(missing_ok=True)
+            if ERASURES in news:
+                vault.settle(gc=True, sent=sent)
+            elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
+                (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
+            ):
+                vault.settle(sent=sent)  # what is erased here may just have come in once more
         return ()
+
+    def _take_in(self, chunks: Iterable[str], paths: list[tuple[Tail, list[Path]]]) -> set[str]:
+        """Put ``chunks`` into the vault, and then the ends of logs that name them where each is kept. The logs that
+        there is more of now."""
+        for sha in chunks:
+            self._chunk_path(sha).parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(FileExistsError):  # another exchange has just brought it
+                os.link(self._staged(sha), self._chunk_path(sha))
+        os.sync()  # a log must not outlive, in a power cut, the chunks it names
+        news = {tail.log for tail, kept in paths if _append(tail, kept)}
+        os.sync()  # once: each by itself would wait for the disk as long as all of them
+        return news
 
     def news(self, device: str, parcel: Parcel) -> Parcel:
         """``parcel`` without the lines about every session that are here already."""
@@ -925,7 +982,7 @@ def _append(tail: Tail, kept: list[Path]) -> bool:
     with fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.seek(0)
-        whole = _whole_lines(fh.read())
+        whole = whole_lines(fh.read())
         after = whole[tail.after.size :]
         if tail.log in _ABOUT_ALL:
             held = {line for data in (whole, *(p.read_bytes() for p in others)) for line in _lines(data)}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import itertools
 import json
@@ -28,7 +29,7 @@ from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Generation, Reader, Vault, VaultError
-from verify.helpers import RoamSession
+from verify.helpers import RoamSession, stopped_at
 
 from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
 from siftd.capture import (
@@ -53,6 +54,7 @@ from siftd.capture.exchange import (
     StandIn,
     Store,
     Tail,
+    TooLarge,
     Unexplained,
     log_of,
     pull,
@@ -1453,11 +1455,11 @@ _SMALL = 700  # bytes of logs that go into one parcel here, so that most logs ta
 
 
 class _Unreliable:
-    """A side at the other end of a wire, which is cut off at the ``last`` call: before it does anything, or after, so
-    that its answer is lost."""
+    """A side at the other end of a wire, which is cut off at the ``last`` call: before it does anything, before the
+    ``step``-th thing that it does with its files, as if killed there, or after all, so that its answer is lost."""
 
-    def __init__(self, side: Store, last: int, *, answered: bool) -> None:
-        self._side, self._left, self._answered = side, last, answered
+    def __init__(self, side: Store, last: int, *, step: int) -> None:
+        self._side, self._left, self._step = side, last, step
 
     def __getattr__(self, name: str) -> Any:
         call = getattr(self._side, name)
@@ -1469,7 +1471,8 @@ class _Unreliable:
                 size = sum(len(tail.data) for tail in args[1].tails)
                 assert size <= _SMALL or [tail.data.count(b"\n") for tail in args[1].tails] == [1]
             self._left -= 1
-            if self._left == 0 and not self._answered:
+            if self._left == 0 and self._step:
+                stopped_at(self._step, self._side.vault.parent, lambda: call(*map(_crossed, args)))
                 raise ConnectionError(name)
             answer = _crossed(call(*map(_crossed, args)))
             if name == "parcels":
@@ -1479,6 +1482,132 @@ class _Unreliable:
             return answer
 
         return cut
+
+
+@given(said=st.integers(1, 4), cut=st.integers(0, 10**6))
+@settings(max_examples=40, deadline=None)
+def test_a_log_of_tags_that_was_cut_off_says_the_same_to_everybody(said: int, cut: int) -> None:
+    """As a power cut leaves it, anywhere in its lines: what is read here, pushed and backed up is every tag that was
+    written whole. And so it is once the next is written, which the rest of a line does not swallow."""
+    with tempfile.TemporaryDirectory(prefix="siftd_torn_") as tmp:
+        root = Path(tmp)
+        laptop, hub = (Store(root / name / "vault", root / name / "tags", name) for name in ("laptop", "hub"))
+        Vault(laptop.vault, "laptop")
+        events: list[AnnotationEvent] = []
+
+        def tag(name: str) -> None:
+            args: dict[str, Any] = {"target": "session:claude_code/s", "tag": name, "state": "present", "by": "me"}
+            events.append(append_annotation(laptop.annotations, "laptop", **args))
+
+        for n in range(said):
+            tag(f"{n}")
+        log = laptop.annotations / "laptop.jsonl"
+        data = log.read_bytes()
+        log.write_bytes(data[: cut % (len(data) + 1)])
+        del events[log.read_bytes().count(b"\n") :]
+        for again in (False, True):
+            if again:
+                tag("next")
+            push(laptop, hub)
+            back_up(
+                root / "backup",
+                vault_dir=laptop.vault,
+                annotations_dir=laptop.annotations,
+                legacy_db=None,
+                accounts_dir=None,
+            )
+            for folder in (laptop.annotations, hub.annotations, root / "backup" / "annotations"):
+                assert read_annotations(folder) == events
+
+
+_BLOCK, _ROOM = 65_536, 16 * 65_536
+
+
+@given(
+    steps=st.lists(
+        st.tuples(
+            st.sampled_from(["whole", "send", "write"]),
+            st.integers(0, 3),
+            st.sampled_from([1, 65_535, 150_000, 480_000]),
+        )
+        | st.tuples(st.just("write"), st.integers(0, 3), st.sampled_from([65_536, 480_000, 1_120_000]))
+        | st.tuples(st.sampled_from(["the rest", "keep", "give up", "tidy"]), st.integers(0, 3), st.just(0)),
+        max_size=40,
+    )
+)
+@settings(max_examples=200, deadline=None)
+@patch("siftd.capture.exchange.MAX_STAGED", _ROOM)
+def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(steps: list[tuple[str, int, int]]) -> None:
+    """Chunks come to one store side by side, in pieces, and wait there for their logs. At any time their files take no
+    more of the disk than all of them may. A piece is refused only where its own chunk is too much. When the room is
+    needed, and at no other time, those go that nothing was written to for longest, whether they are whole or not; but
+    never what another parcel notes there while it is taken in."""
+
+    def room(size: int) -> int:
+        return max(1, -(-size // _BLOCK)) * _BLOCK
+
+    with tempfile.TemporaryDirectory(prefix="siftd_room_") as tmp, contextlib.ExitStack() as opened:
+        hub, folder = Store(Path(tmp) / "vault", Path(tmp) / "tags", "hub"), Path(tmp) / "vault-incoming"
+        Vault(hub.vault, "hub")
+        (taken_in := Path(tmp) / "chunks").mkdir()
+        folder.mkdir()
+        live: dict[int, tuple[Any, str, bytes, list[bytes]]] = {}  # what arrives, its file, and what it is to be
+        there = {"note.owed": (0, _BLOCK)}  # each file, by when it was last written to, and the room it takes
+        fcntl.flock(opened.enter_context((folder / "note.owed").open("wb")), fcntl.LOCK_EX)
+
+        def make_room(own: str, more: int) -> bool:
+            """Whether there is some, once what has to go for it is gone."""
+            taken = sum(size for _, size in there.values()) + more
+            for _, size, name in sorted((*at, name) for name, at in there.items()) if taken > _ROOM else ():
+                if name not in (own, "note.owed") and taken > _ROOM - _ROOM // 16:
+                    del there[name]
+                    taken -= size
+            return taken <= _ROOM
+
+        of = {"whole": ("send", "the rest", "keep")}
+        single = [(one, which, size) for what, which, size in steps for one in of.get(what, (what,))]
+        for n, (what, which, size) in enumerate(single, start=int(time.time())):
+            if what == "tidy":
+                hub.tidy()
+            elif what in ("send", "write") and which not in live:
+                text = hashlib.shake_256(b"%d" % n).digest(size)
+                sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
+                assert make_room("", _BLOCK)
+                arriving, before = hub.arriving(sha), set(there)
+                opened.callback(arriving.discard)
+                (name,) = {path.name for path in folder.iterdir()} - before
+                there[name] = n, _BLOCK
+                live[which] = arriving, name, packed, []
+            if which in live and what not in ("tidy", "send"):
+                arriving, name, packed, pieces = live[which]
+                so_far = b"".join(pieces)
+                piece = packed[len(so_far) :] if what == "the rest" else bytes(size)
+                more = room(len(so_far) + len(piece)) - room(len(so_far))
+                if what in ("write", "the rest"):
+                    fits = name in there and make_room(name, more)
+                    with contextlib.nullcontext() if fits else pytest.raises(TooLarge):
+                        arriving.write(piece)
+                        pieces.append(piece)
+                        there[name] = n, room(len(so_far) + len(piece))
+                else:
+                    del live[which]
+                    is_there = there.pop(name, None)
+                    if what == "keep":
+                        refused = ExchangeError if is_there else TooLarge
+                        with contextlib.nullcontext() if is_there and so_far == packed else pytest.raises(refused):
+                            arriving.keep()
+                            name = f"{hashlib.sha256(rawcask_zstd.decompress(packed)).hexdigest()}.zst"
+                            there[name] = is_there or (0, 0)
+                            os.link(folder / name, taken_in / name)  # as for a log that is just being taken in
+                    arriving.discard()
+            for name, (at, _) in there.items():
+                os.utime(folder / name, (at, at))  # a clock may tell no two of them apart
+            assert {path.name: room(path.stat().st_size) for path in folder.iterdir()} == {
+                name: size for name, (_, size) in there.items()
+            }
+            assert sum(size for _, size in there.values()) <= _ROOM
+        for path in taken_in.iterdir():
+            assert hashlib.sha256(rawcask_zstd.decompress(path.read_bytes())).hexdigest() == path.stem
 
 
 _IMPORTS = _ROWS, _OLD_NAMES, _MORE = tuple(imported_source(f"session:{_OPEN}", kind) for kind in OLD_KINDS)
@@ -1509,7 +1638,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.erased: set[bytes] = set()
         self.tagged: list[AnnotationEvent] = []
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
-        self.forged: set[str] = set()  # chunks that nothing may be read from
+        self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
 
     _names = (*_SPOKES, "hub", "work")
 
@@ -1590,7 +1719,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             path.write_bytes(text)
             vault.capture(own[1], path, force=True)
         else:
-            self.forged.add(sha)
+            self.forged[sha] = name
         chunk_file = vault.root / "chunks" / sha[:2] / f"{sha}.zst"
         chunk_file.parent.mkdir(parents=True, exist_ok=True)
         chunk_file.write_bytes(rawcask_zstd.compress(text))
@@ -1655,8 +1784,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         told = {at for at in vault.sources() if any(text is not None for text in self._texts(vault, at))}
         self.indexed[name] = {(at.device, at.source) for at in told}
 
-    def _exchange(self, name: str, server: str, last: int = 0, *, answered: bool = True) -> None:
-        there = cast(Store, _Unreliable(self.stores[server], last, answered=answered))
+    def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> None:
+        self.stores[server].tidy()  # as a server does when it is asked for its devices
+        there = cast(Store, _Unreliable(self.stores[server], last, step=step))
         chosen = {at for at in self.indexed[name] if at[1] in _SHARED}
         chosen = Chosen(logs=chosen, refs={f"session:{_OPEN}"} if chosen else set())
         assert not push(self.stores[name], there, chosen if server == "work" else None).left_out
@@ -1666,11 +1796,11 @@ class ExchangeMachine(RuleBasedStateMachine):
         name=st.sampled_from(_SPOKES),
         server=st.sampled_from(["hub", "work"]),
         last=st.integers(1, 12),
-        answered=st.booleans(),
+        step=st.just(0) | st.integers(1, 60),
     )
-    def exchange_until_cut_off(self, name: str, server: str, last: int, answered: bool) -> None:
+    def exchange_until_cut_off(self, name: str, server: str, last: int, step: int) -> None:
         with contextlib.suppress(ConnectionError):
-            self._exchange(name, server, last, answered=answered)
+            self._exchange(name, server, last, step=step)
 
     @rule()
     def exchange_everything(self) -> None:
@@ -1705,9 +1835,8 @@ class ExchangeMachine(RuleBasedStateMachine):
             said = [t for t in self.tagged if t.by != other and (name != "work" or t.target == f"session:{_OPEN}")]
             if name != "work" or there:
                 assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(said)
-            Vault(store.vault, store.device).settle()
             for zst in store.vault.glob("chunks/*/*.zst"):
-                assert zst.stem not in self.forged
+                assert self.forged.get(zst.stem, name) == name  # it put the file there by hand
                 kept = set(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
                 assert not kept & (self.erased - spared)
 
