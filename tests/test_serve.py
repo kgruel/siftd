@@ -25,9 +25,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-pytest.importorskip("litestar")
-pytest.importorskip("jwt")
-
 pytestmark = pytest.mark.serve
 
 import jwt  # noqa: E402
@@ -327,8 +324,16 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
             held = {"If-None-Match": client.get(path).headers["etag"]}
             assert (client.get(path, headers=held).status_code, client.get(path, headers=held).content) == (304, b"")
         held = {"If-None-Match": client.get("/app.js").headers["etag"]}
+        was = (ui_dir / "app.js").stat()
         (ui_dir / "app.js").write_text("console.log('rebuilt');", encoding="utf-8")
         assert "rebuilt" in client.get("/app.js", headers=held).text
+        # An upgrade's files may be as old and as long as the last version's: another server goes by what is in them
+        (ui_dir / "app.js").write_text("console.log('up');", encoding="utf-8")
+        os.utime(ui_dir / "app.js", ns=(was.st_atime_ns, was.st_mtime_ns))
+        assert (ui_dir / "app.js").stat().st_size == was.st_size
+        upgraded = create_app(index_path=tmp_path / "index.db", annotations_dir=tmp_path / "ann", ui_dir=ui_dir)
+        with TestClient(app=upgraded) as after:
+            assert "up" in after.get("/app.js", headers=held).text
         assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
 
         # The archive's 13 Sieve data routes
@@ -1505,7 +1510,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("laptop", "db", "push", "hub")[0] == 1  # nothing is indexed yet, so no project is known
         assert siftd("laptop", "ingest", "--skip-capture", "--no-atlas")[0] == 0
         rc, out, err = siftd("laptop", "db", "push", "hub", "--dry-run")
-        assert rc == 0 and "Would send 1 session" in out and "/code/api" in out and "diary" not in out
+        assert rc == 0 and "Would send 1 conversation" in out and "/code/api" in out and "diary" not in out
         assert "no project here is called 'apu'" in err
         assert "Not to be sent, as it is a guess" in out and "    1 in /gone/api\n" in out
         assert not (tmp_path / "hub" / "accounts").exists()
@@ -1518,7 +1523,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert out == "Nothing new for hub\n" and "1 conversation not sent, as the project of it is a guess" in err
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
-        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
+        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 conversation from hub")
         (tmp_path / "bench" / "index.db").unlink()  # as if it had been busy: what is in the vault is read next time
         assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
@@ -1532,8 +1537,8 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
         assert siftd("laptop", "project", "api", guess)[0] == 0
         rc, out, err = siftd("laptop", "db", "push", "hub")
-        assert out.startswith("Pushed 1 session to hub") and "is a guess" not in err
-        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
+        assert out.startswith("Pushed 1 conversation to hub") and "is a guess" not in err
+        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 conversation from hub")
         for machine in ("laptop", "bench"):
             of_api = json.loads(siftd(machine, "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
             assert len(of_api) == 2, machine
@@ -1551,7 +1556,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         capture_source(Vault(theirs / "vault", "laptop"), claude_code.HARNESS, longer, force=True)
         rc, out, _err = siftd("laptop", "db", "pull", "hub")
         assert rc == 0 and "Not taken in: a tag in the name of this machine, which did not give it" in out
-        assert "Not taken in: what hub has more of 1 session than this machine. It is in the name of this" in out
+        assert "Not taken in: what hub has more of 1 conversation than this machine. It is in the name of this" in out
         told = json.loads(siftd("laptop", "db", "pull", "hub", "--json")[1])
         assert (told["not_heard"], told["in_our_name"], told["not_theirs"], told["sessions"]) == (1, 1, 1, 0)
         found = json.loads(siftd("laptop", "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
@@ -1999,6 +2004,72 @@ def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
                     await anyio.sleep(0.05)
             assert await one.updated() and not one.failed
             await until("<<")
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+
+
+def test_a_clock_takes_in_the_logs_of_this_machine_and_nobody_waits_for_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """They are captured first of all, so that the first index is made once, and each time an update follows. A push and
+    an erasure go before a capture that takes long. What fails is said once, whichever file it met with this time."""
+    ran, held, broken = tmp_path / "ran", tmp_path / "held", tmp_path / "broken"
+    update = f"open({str(ran)!r}, 'a').write('u')"
+    capture = (
+        "import os, sys, time\n"
+        f"open({str(ran)!r}, 'a').write('c')\n"
+        f"while os.path.exists({str(held)!r}): time.sleep(0.01)\n"
+        f"if os.path.exists({str(broken)!r}): sys.exit(f'may not open /vault/.tmp-{{os.getpid()}} (Read-only)')"
+    )
+
+    def refresher(every: float) -> Refresher:
+        commands = [[sys.executable, "-c", code] for code in (update, capture)]
+        return Refresher(commands[0], capture=commands[1], every=every, at_start=True, quiet=0.01)
+
+    async def until(done: Callable[[], bool]) -> None:
+        with anyio.fail_after(20):
+            while not done():
+                await anyio.sleep(0.02)
+
+    def says(what: str) -> bool:
+        return ran.exists() and ran.read_text() == what
+
+    def told() -> list[str]:
+        return [record.getMessage() for record in caplog.records if record.name == "siftd.serve"]
+
+    async def scenario() -> None:
+        async with refresher(0.05).running(None):
+            await until(lambda: ran.exists() and len(ran.read_text()) >= 6)
+        assert ran.read_text().startswith("cucucu") and not told()
+
+        ran.unlink()
+        async with (one := refresher(3600)).running(None):
+            await until(lambda: says("cu"))
+            one.pushed()
+            await until(lambda: says("cuu"))
+
+        ran.unlink()
+        held.touch()
+        async with (one := refresher(3600)).running(None):
+            await until(lambda: says("c"))
+            assert await one.updated() and says("cu")
+            held.unlink()
+            await until(lambda: says("cuu"))
+
+        ran.unlink()
+        broken.touch()
+        async with (one := refresher(0.05)).running(None):
+            await until(lambda: ran.exists() and len(ran.read_text()) >= 6)
+            assert one.failed and len(told()) == 1 and "/vault/.tmp-" in told()[0]
+            broken.unlink()
+            await until(lambda: not one.failed)
+            assert len(told()) == 2 and "again" in told()[1]
+
+        ran.unlink()
+        async with (one := refresher(0)).running(None):
+            await until(lambda: says("u"))
+            assert await one.updated() and says("uu")
 
     with anyio.from_thread.start_blocking_portal() as portal:
         portal.call(_within, 60, scenario)

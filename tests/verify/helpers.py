@@ -11,9 +11,12 @@ import shutil
 import socket
 import sqlite3
 import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 from ftsvec import EmbedderUnavailable
@@ -23,6 +26,7 @@ from rawcask.address import disk_name
 
 from siftd.capture.vault import capture_source
 from siftd.ids import imported_source
+from siftd.index import schema as idx_schema
 from siftd.paths import account_dirs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +34,7 @@ LEGACY_REPO = Path.home() / "code" / "siftd"
 LEGACY_PY = LEGACY_REPO / ".venv" / "bin" / "python"
 LOCAL_V16_DB = Path.home() / ".local" / "share" / "siftd" / "siftd.db"
 V16_SCHEMA_SQL = REPO_ROOT / "tests" / "fixtures" / "schemas" / "v16.sql"
-UI_DIST_DIR = REPO_ROOT / "ui" / "dist"
+UI_DIST_DIR = REPO_ROOT / "src" / "siftd" / "serve" / "page"
 CHECK_WIRE_SCRIPT = REPO_ROOT / "ui" / "tools" / "check-wire.ts"
 SIFTD_BIN = Path(sys.executable).parent / "siftd"
 
@@ -57,6 +61,37 @@ def file_sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+class HeldBuild:
+    """A build of the whole index in a thread of its own, stopped where it has read everything and is about to put what
+    it made in place, until it is told to ``go_on``. Every other build meanwhile goes on as always."""
+
+    def __init__(self, make: Callable[[], Any]) -> None:
+        self._stopped, self._goes_on = threading.Event(), threading.Event()
+        self._pool = ThreadPoolExecutor(1)
+        self._thread = self._pool.submit(threading.get_ident).result()
+        self._swap = idx_schema.finalize_and_swap_index
+        self._patch = patch.object(idx_schema, "finalize_and_swap_index", self._hold)
+        self._patch.start()
+        self._made = self._pool.submit(make)
+        self._made.add_done_callback(lambda _made: self._stopped.set())
+        assert self._stopped.wait(timeout=120)
+
+    def _hold(self, *args: Any, **kwargs: Any) -> None:
+        if threading.get_ident() == self._thread:
+            self._stopped.set()
+            assert self._goes_on.wait(timeout=600)
+        self._swap(*args, **kwargs)
+
+    def go_on(self) -> Any:
+        """What it makes in the end, or raises."""
+        self._goes_on.set()
+        try:
+            return self._made.result(timeout=120)
+        finally:
+            self._pool.shutdown()
+            self._patch.stop()
 
 
 class DeterministicHashEmbedder:
@@ -124,6 +159,16 @@ TOPIC_SESSIONS: tuple[tuple[str, str, str, str], ...] = (
     ("ui", "/work/ui", "Refine react css grid layout and viewport", "Fixed browser canvas styling."),
     ("rs", "/work/rs", "Resolve rust async borrow tokio error", "Cargo test suite passes."),
 )
+
+
+def own_home(folder: Path) -> dict[str, str]:
+    """The environment of somebody whose home is under ``folder`` and has nothing in it: for a siftd that runs by itself
+    and would else open the archive of whoever runs the tests, or take in their logs."""
+    home = folder / "home"
+    places = {"HOME": home, **{f"XDG_{kind}_HOME": home / kind for kind in ("DATA", "CONFIG", "CACHE", "STATE")}}
+    for place in places.values():
+        place.mkdir(parents=True, exist_ok=True)
+    return {name: str(place) for name, place in places.items()}
 
 
 def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", device: str = "dev-embed") -> Vault:

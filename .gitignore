@@ -16,6 +16,10 @@ build/
 .coverage
 htmlcov/
 
+# The web page inside the package, built by ./dev ui
+/src/siftd/serve/page/
+/src/siftd/serve/page.*/
+
 # Local SQLite / index / lock artifacts
 *.db
 *.db-wal

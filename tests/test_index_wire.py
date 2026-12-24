@@ -1863,9 +1863,10 @@ def test_an_update_that_would_hold_too_much_makes_the_index_anew(
     capture(0, 3)
     rebuild_index(**where, build_atlas=False)
     for count, stays in ((2, True), (3, False)):
-        stood = where["index_path"].stat().st_ino
+        stood, told = where["index_path"].stat().st_ino, []
         capture(count, count)
-        assert update_index(**where, build_atlas=False).sessions_indexed == 3
+        assert update_index(**where, build_atlas=False, on_whole=told.append).sessions_indexed == 3
+        assert told == ([] if stays else ["many-logs"])
         assert (where["index_path"].stat().st_ino == stood) is stays
         assert len(search_index(where["index_path"], f"turn {count}", mode="fts")["results"]) >= count
 

@@ -18,7 +18,7 @@ from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
-from siftd.surface.render import render_json
+from siftd.surface.render import counted, render_json, sized
 from siftd.surface.sync import Choice, Guess, Pulled, Pushed, pull_from, push_to
 
 _OWN = "what this machine itself captured and tagged"
@@ -107,12 +107,8 @@ def _import(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr:
     return 1 if done.left else 0
 
 
-def _size(count: int) -> str:
-    return f"{count / 2**20:,.1f} MiB" if count >= 2**20 // 10 else f"{count / 2**10:,.1f} KiB"
-
-
 def _conversations(count: int) -> str:
-    return f"{count:,} conversation{'' if count == 1 else 's'}"
+    return counted(count, "conversation")
 
 
 def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
@@ -123,12 +119,12 @@ def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
     if done.fuller:
         lines.append(f"{verb} {_conversations(done.fuller)} that siftd.db says more of than the log")
     if lines and done.size:
-        lines[-1] += f", {_size(done.size)}"
+        lines[-1] += f", {sized(done.size)}"
     if done.names:
         project = "project" if done.names == 1 else "projects"
         lines.append(f"{verb} the old ids and {project} of {_conversations(done.names)} that siftd has already")
     if done.tags:
-        lines.append(f"{verb} {done.tags:,} tag{'' if done.tags == 1 else 's'}")
+        lines.append(f"{verb} {counted(done.tags, 'tag')}")
     not_needed = not done.left and not (done.dry_run and lines)
     if not lines:
         lines.append("Nothing to import")
@@ -174,13 +170,13 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
     if choice and choice.unread:
         said.append(
-            f"{_logs(choice.unread)} not sent, as the index has not read all of {_it(choice.unread)}: `siftd ingest` "
-            "reads what is new"
+            f"{counted(choice.unread, 'log')} not sent, as the index has not read all of {_it(choice.unread)}: "
+            "`siftd ingest` reads what is new"
         )
     if choice and choice.mixed:
         said.append(
-            f"{_logs(choice.mixed)} not sent, with sessions of these projects and of others, or room for them "
-            "(OpenCode keeps all of a person's in one file): siftd sends a log whole"
+            f"{counted(choice.mixed, 'log')} not sent, with conversations of these projects and of others, or room "
+            "for them (OpenCode keeps all of a person's in one file): siftd sends a log whole"
         )
     if choice and choice.guesses and isinstance(done, Pushed) and not done.dry_run:
         said.append(
@@ -188,10 +184,6 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
             f"`siftd db push {done.remote} --dry-run` says which"
         )
     return said
-
-
-def _logs(count: int) -> str:
-    return f"{count:,} log{'' if count == 1 else 's'}"
 
 
 def _it(count: int) -> str:
@@ -223,8 +215,8 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
 
 
 def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
-    what = f"{done.sessions:,} session{'' if done.sessions == 1 else 's'}" if done.sessions else "tags or erasures"
-    size = _size(done.size)
+    what = counted(done.sessions, "conversation") if done.sessions else "tags or erasures"
+    size = sized(done.size)
     if isinstance(done, Pulled):
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
         for log in done.erased:
@@ -243,25 +235,25 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
                 f"  Not taken in: {tags} in the name of this machine, which did not give {_it(done.in_our_name)}"
             )
         if done.not_theirs:
-            what, are = (
-                ("1 session", "It is") if done.not_theirs == 1 else (f"{done.not_theirs:,} sessions", "They are")
-            )
+            are = "It is" if done.not_theirs == 1 else "They are"
             lines.append(
-                f"  Not taken in: what {done.remote} has more of {what} than this machine. {are} in the name of this "
-                "machine, or here from another server"
+                f"  Not taken in: what {done.remote} has more of {_conversations(done.not_theirs)} than this machine. "
+                f"{are} in the name of this machine, or here from another server"
             )
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:
         lines = [f"Pushed {what} to {done.remote}, {size}" if done.size else f"Nothing new for {done.remote}"]
     if choice and isinstance(done, Pushed) and done.dry_run:
-        lines.append("It is to get the sessions of these projects:")
+        lines.append("It is to get the conversations of these projects:")
         for project in choice.projects:
             lines.append(f"  {project.name}: {project.sessions:,} here")
             lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
         lines += _said_of_guesses(choice)
         if choice.in_none:
-            lines.append(f"{_logs(choice.in_none)} here {'is' if choice.in_none == 1 else 'are'} in no project")
+            lines.append(
+                f"{counted(choice.in_none, 'log')} here {'is' if choice.in_none == 1 else 'are'} in no project"
+            )
     return lines
 
 
@@ -312,9 +304,9 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr
 
 
 def _summary(done: BackupResult) -> str:
-    size = f"{done.files_written:,} files, {done.bytes_written / 2**20:,.1f} MiB"
+    size = f"{counted(done.files_written, 'file')}, {sized(done.bytes_written)}"
     old = ", and the old database" if done.legacy_copied else ""
     but = f", but not {_OWN}" if done.own_left_out else ""
     total = len(done.accounts) + len(done.accounts_left_out)
-    whose = f", with {len(done.accounts):,} of {total:,} account{'s' if total != 1 else ''}" if total else ""
+    whose = f", with {len(done.accounts):,} of {counted(total, 'account')}" if total else ""
     return f"Backed up to {done.target}{but}{whose}: wrote {size}{old}"

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import re
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -50,9 +51,21 @@ from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
+from siftd.index.stamp import WholeReason
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
-from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unread, unsure_copy
+from siftd.surface.doctor import (
+    after_the_first_index,
+    before_the_whole_index,
+    examine,
+    left_out,
+    no_account,
+    not_captured,
+    not_recognized,
+    unread,
+    unsure_copy,
+    why_the_whole_index,
+)
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.projects import projects, tag_project
 from siftd.surface.render import render_markdown
@@ -68,6 +81,10 @@ class CallContext:
     process that started it. Only a command line has that: an MCP server keeps the environment it was started with,
     also when the harness has gone on to another conversation. And only a command line tags a project,
     ``tagged_project``: other faces of siftd read which project things are in, and say nothing of it.
+
+    ``tell`` says a line to a person before work that takes long. A command line has it unless its output is for a
+    program (``--json``) or nobody (``--quiet``). Where there is one, an answer also has the little that only its words
+    need.
     """
 
     index_path: Path
@@ -81,6 +98,7 @@ class CallContext:
     config_path: Path | None = None
     run_from: Iterable[Environ] | None = None
     tagged_project: str | None = None
+    tell: Callable[[str], None] | None = None
 
 
 def default_call_context(
@@ -166,6 +184,7 @@ def _parse_config_value(raw: str) -> Any:
 
 
 def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> dict[str, Any]:
+    """How many logs were looked at, and of those with something new or still being written, what came of each."""
     return {
         "vault_dir": str(vault.root),
         "device": vault.device,
@@ -180,6 +199,7 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
                 "held": r.primary.held,
             }
             for r in results
+            if r.primary.reason != "unchanged"
         ],
     }
 
@@ -228,6 +248,13 @@ def _run_rebuild(
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     legacy_db = ctx.legacy_db if include_legacy else None
     legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db) if legacy_db is not None else None
+    on_whole = None
+    if (tell := ctx.tell) is not None:
+        old = legacy_db if legacy_db is not None and legacy_db.is_file() else None
+
+        def on_whole(reason: WholeReason) -> None:
+            tell(why_the_whole_index(reason, legacy_db=old))
+
     if incremental:
         res = idx_update.update_index(
             index_path=ctx.index_path,
@@ -242,6 +269,7 @@ def _run_rebuild(
             leave_out=unreadable,
             build_atlas=atlas,
             survey=survey,
+            on_whole=on_whole,
         )
     else:
         res = idx_rebuild.rebuild_index(
@@ -281,6 +309,17 @@ def _run_rebuild(
         },
         remainders,
     )
+
+
+def _tell_before(ctx: CallContext, *, include_legacy: bool, captures: bool) -> Path | None:
+    """Tell a person, if the whole index is about to be made, that it is and why. Answers with the siftd.db that the
+    first index here is about to be made with, for what is to be said at the end."""
+    if ctx.tell is None:
+        return None
+    old = ctx.legacy_db if include_legacy and ctx.legacy_db is not None and ctx.legacy_db.is_file() else None
+    if note := before_the_whole_index(ctx.index_path, legacy_db=old, captures=captures):
+        ctx.tell(note)
+    return None if ctx.index_path.is_file() else old
 
 
 def _with_not_captured(failed: Sequence[capture_vault.NotCaptured]) -> tuple[Remainder, ...]:
@@ -476,7 +515,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
-        data, remainders = _run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy)
+        ctx = _ctx(caller)
+        first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False)
+        data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy)
+        if first_with:
+            remainders += (after_the_first_index(data["from_legacy"], first_with, captured=False),)
         return Answer(data=data, remainder=_with_not_recognized(data, remainders))
 
     def ingest_op(
@@ -495,12 +538,19 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
             harnesses = _resolve_harnesses(harness)
+        first = not ctx.index_path.exists()
+        first_with = _tell_before(ctx, include_legacy=include_legacy, captures=not skip_capture)
+        if not skip_capture:
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=harnesses, force=force, failed=failed)
             )
         index_data, remainders = _run_rebuild(
             ctx, atlas=atlas, include_legacy=include_legacy, incremental=True, survey=survey
         )
+        if first_with:
+            remainders += (after_the_first_index(index_data["from_legacy"], first_with, captured=not skip_capture),)
+        if first and ctx.tell is not None:
+            index_data["first_index"] = True
         return Answer(
             data={"capture": cap_summary, "index": index_data},
             remainder=(*_with_not_captured(failed), *_with_not_recognized(index_data, remainders)),
@@ -666,23 +716,26 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
             raise BadInput("action 'delete' requires tag_name")
-        return Answer(
-            data=dict(
-                idx_tagmut.apply_tag_mutation(
-                    index_path=ctx.index_path,
-                    annotations_dir=ctx.annotations_dir,
-                    accounts_dir=ctx.accounts_dir,
-                    device=ctx.device,
-                    actor=ctx.actor,
-                    action=action,
-                    tags=tags,
-                    entity_id=entity_id,
-                    old_name=old_name,
-                    new_name=new_name,
-                    tag_name=tag_name,
-                )
+        data = dict(
+            idx_tagmut.apply_tag_mutation(
+                index_path=ctx.index_path,
+                annotations_dir=ctx.annotations_dir,
+                accounts_dir=ctx.accounts_dir,
+                device=ctx.device,
+                actor=ctx.actor,
+                action=action,
+                tags=tags,
+                entity_id=entity_id,
+                old_name=old_name,
+                new_name=new_name,
+                tag_name=tag_name,
             )
         )
+        if ctx.tell is not None and action in ("apply", "remove") and entity_id:
+            data["named"] = entity_id
+            with contextlib.suppress(IndexBusyError, IndexUnavailableError):  # the tag is written by now
+                data["named"] = idx_query.resolve_session_id(ctx.index_path, entity_id) or entity_id
+        return Answer(data=data)
 
     def export_op(
         ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
@@ -775,7 +828,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             return Answer(
                 data={"key": key, "found": found is not sentinel, "value": None if found is sentinel else found}
             )
-        return Answer(data={"config": load_config(ctx.config_path)})
+        data = {"config": load_config(ctx.config_path)}
+        if ctx.tell is not None and not data["config"]:
+            data["path"] = str(ctx.config_path or siftd_paths.config_file())
+        return Answer(data=data)
 
     ops: tuple[Op, ...] = (
         command(capture_op, name="capture", idempotent=True, destructive=False),

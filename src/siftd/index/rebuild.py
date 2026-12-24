@@ -24,13 +24,13 @@ import itertools
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
-from ftsvec import Chunk, Embedder, Unit, VectorStore
+from ftsvec import Chunk, Embedder, SchemaMismatch, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from rawcask import normalize_device
@@ -40,7 +40,13 @@ from siftd.config import device_name
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
-from siftd.index._db import IndexBusyError, is_sqlite_busy
+from siftd.index._db import (
+    IndexBusyError,
+    IndexUnavailableError,
+    file_identity,
+    is_sqlite_busy,
+    ro_connection,
+)
 from siftd.index._query_stats import UnreadLog, unread_logs
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
@@ -94,6 +100,7 @@ if TYPE_CHECKING:
     from siftd.legacy.reader import LegacySession, LegacyVectors
 
 _COMMIT_EVERY = 256
+_TIMES_ANEW = 3
 # Texts and vectors taken over from an old embeddings.db at a time: about 20 MB in memory.
 TAKE_OVER_BATCH = 4096
 # Old vectors embedded afresh, spread over the file, before any is taken; and the cosine each must reach. On the real
@@ -169,6 +176,29 @@ def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) 
                 if exc.account in left_out:
                     raise
                 left_out[exc.account] = exc.why
+
+    return cast("Make", whole)
+
+
+class Overtaken(Exception):
+    """While an index was made, somebody finished another that knows what this one does not, and an update cannot tell
+    it: this one may not take its place."""
+
+
+def _overtaken(**_inputs: Any) -> RebuildResult:
+    raise Overtaken
+
+
+def anew_when_overtaken[Make: Callable[..., RebuildResult]](make: Make) -> Make:
+    """Have ``make`` begin again when it was :class:`Overtaken`. That takes long and seldom happens, so it ends after a
+    few times: the index that stands is a whole one and newer, or nobody would have been overtaken."""
+
+    @functools.wraps(make)
+    def whole(**inputs: Any) -> RebuildResult:
+        for _ in range(_TIMES_ANEW):
+            with contextlib.suppress(Overtaken):
+                return make(**inputs)
+        raise IndexBusyError("the index was changed each time it had been made anew, and stands as it was left")
 
     return cast("Make", whole)
 
@@ -818,6 +848,49 @@ def _write_inc_state(conn: sqlite3.Connection, account: AccountBuild) -> None:
     conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (inc_state_key(account.name), record))
 
 
+def _what_it_knows(index_path: Path) -> object:
+    """Which index stands there and what of the stores it knows. Another answer than before means that one was put in
+    its place, or that it was brought up to date, also when what came in is gone again. A tag or a survey of the atlas
+    changes nothing of it; only where the file does not say, any change does."""
+    with contextlib.suppress(IndexBusyError, IndexUnavailableError, sqlite3.DatabaseError, SchemaMismatch):
+        with ro_connection(index_path, any_version=True) as conn:
+            index = SearchIndex(conn)
+            if index.holder is not None:
+                read = conn.execute("SELECT key, value FROM index_meta WHERE key LIKE 'inc_state%' ORDER BY key")
+                return index.holder, index.generation, hashlib.sha256(repr(list(map(tuple, read))).encode()).digest()
+    return file_identity(index_path)
+
+
+def _swap_once_told(
+    staged_conn: sqlite3.Connection, staged_path: Path, index_path: Path, update: Callable[[], RebuildResult]
+) -> RebuildResult:
+    """Put a staged index in the place of one that others changed while it was made: once an ``update`` of it, which
+    reads the stores as they are now, has told it what they know. They go on beside that, so a second may follow; the
+    last one holds the index, as long as an update of theirs would. ``Overtaken`` where an update cannot tell."""
+    staged_conn.commit()
+    staged_conn.execute("PRAGMA journal_mode = DELETE")  # as an update finds every index
+    told: list[RebuildResult] = []
+    for held in (False, False, True):  # A tag counts here too: it is an update that puts it on the staged one.
+        stood = file_identity(index_path)
+        if not held:
+            told.append(update())
+
+        def last_look(_conn: sqlite3.Connection, held: bool = held, stood: object = stood) -> None:
+            if held:
+                told.append(update())
+            elif file_identity(index_path) != stood:
+                raise Overtaken
+
+        try:
+            idx_schema.finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=last_look)
+            break
+        except Overtaken:
+            if held:
+                raise
+    return replace(told[-1], index_path=index_path, vectors_embedded=sum(done.vectors_embedded for done in told))
+
+
+@anew_when_overtaken
 @without_unreadable_accounts
 def rebuild_index(
     *,
@@ -843,11 +916,17 @@ def rebuild_index(
     conversation is of; ``vault_dir`` and ``annotations_dir`` are then one store more, without a name. ``device`` is
     this machine's name, which the server's own annotation logs go by (:func:`siftd.annotations.read_annotations`).
     ``leave_out`` are accounts the caller found unreadable, each with why: they are left out as those found here are.
+
+    It takes minutes, and nobody waits for it: updates and tags go on, and somebody may be told that what this has read
+    is erased. So where the index that stands at the end knows more than the one at the beginning, this one is brought
+    up to date before it takes its place (:func:`_swap_once_told`).
     """
+    known = _what_it_knows(index_path)  # before anything is read
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
     server = device if device is not None else device_name()
+    accounts_as_named = accounts_dir
     if accounts_dir is not None and not accounts_dir.is_dir():
         accounts_dir = None
     stamp = compute_build_stamp(
@@ -949,17 +1028,51 @@ def rebuild_index(
             account.sources.clear()
             account.ws_remotes.clear()
 
-        # Phase 5: replay live annotations under index_write_lock and atomically swap.
+        # Phase 5: under index_write_lock, replay live annotations and atomically swap, unless the index knows more now.
         def _on_before_swap(conn: sqlite3.Connection) -> None:
             nonlocal annotations_applied
+            if _what_it_knows(index_path) != known:
+                raise Overtaken
             annotations_applied = _replay_annotations(conn, accounts.values(), server=server)
 
+        def _update_staged() -> RebuildResult:
+            from siftd.index.update import update_index  # It falls back on this module.
+
+            return update_index(
+                index_path=staged_path,
+                stands_at=index_path,
+                vault_dir=vault_dir,
+                annotations_dir=annotations_dir,
+                legacy_db=legacy_db,
+                legacy_vectors=legacy_vectors,
+                vectors_dir=vectors_dir,
+                embedder=embedder,
+                accounts_dir=accounts_as_named,
+                device=device,
+                leave_out=leave_out,
+                build_atlas=build_atlas,
+                survey=False,
+                anew=_overtaken,
+            )
+
+        told: RebuildResult | None = None
         try:
-            idx_schema.finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
+            try:
+                idx_schema.finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
+            except Overtaken:
+                accounts.clear()
+                told = _swap_once_told(staged_conn, staged_path, index_path, _update_staged)
         except sqlite3.OperationalError as exc:
             if is_sqlite_busy(exc):
                 raise IndexBusyError("index database is busy") from exc
             raise
+    if told is not None:
+        return replace(
+            told,
+            vectors_taken_over=taken_over,
+            vectors_embedded=embedded_now + told.vectors_embedded,
+            old_vectors_note=old_vectors_note,
+        )
     return RebuildResult(
         index_path,
         sessions_indexed,

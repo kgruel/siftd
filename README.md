@@ -5,17 +5,44 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 ## Surface
 
 - `siftd capture` / `siftd erase` — capture harness logs into `rawcask` (with sidecars & host facts) and mark-and-sweep erase lines or sources. A session of Pi Roam is a database that changes in its middle: it is kept as lines, one for each row that is new or says something else, so an hour's work adds an hour's lines and one conversation of it can be erased.
-- `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. A log that cannot be read (damaged, of a form nobody knows, too much for the machine) is left out by itself, and each of these says so (`log-unread`). Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. `vectors_taken_over` and `vectors_embedded` in what they print say how many texts got their vector from the old release and how many were embedded.
+- `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. A log that cannot be read (damaged, of a form nobody knows, too much for the machine) is left out by itself, and each of these says so (`log-unread`). Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. What they print says how many texts were made ready for search by meaning, and how many of those were taken over from the old release (`vectors_embedded`, `vectors_taken_over` in `--json`).
 - `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, conversations that only the old `siftd.db` has. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
 - `siftd query` / `siftd show` / `siftd search` / `siftd stats` / `siftd export` — inspect, search, analyze, and export sessions.
 - `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`). An agent tags the conversation it is in with `siftd tag --current -t review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
-- `siftd serve` — JSON API + Sieve web UI (`--ui ui/dist`) + OIDC/static-token auth.
+- `siftd serve` — the web UI (Sieve, at `http://127.0.0.1:8484/`) + JSON API + OIDC/static-token auth. Every release has the web UI in it. A siftd installed from a checkout has it once `./dev ui` has run there, and else says at start and at `/` that it has only its API; `--ui DIR` (or `serve.ui_dir`) serves another build.
 - `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
 - `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
 - `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. `siftd db backup --help` says how to restore.
 - `siftd db import` — take what only the old `siftd.db` has into the vault, once, so that the file can go; `--dry-run` says how much that is.
 - `siftd config` — read and update `~/.config/siftd/config.toml`.
+
+## Keeping it up to date
+
+On your own machine `siftd serve` does it: when it starts, and again every 5 minutes, it takes in what your coding agents have logged, as `siftd ingest` does. Processes of their own do the work, so the page answers meanwhile; where there are many logs, the first run takes minutes. `--ingest-every MINUTES`, or `ingest_every` under `[serve]`, says how often, and 0 turns it off. It does not matter if you, or a timer, run `siftd ingest` at the same time.
+
+It takes in nothing by itself where the archive is not simply yours: on a server that people sign in to, for a backup, and when the command line names a store (`--vault`, `--index` and the like). There it does when you give it a number.
+
+To have it run whenever you are logged in, on Linux, write this into `~/.config/systemd/user/siftd.service` (`command -v siftd` says where your siftd is):
+
+```ini
+[Unit]
+Description=siftd: the web page, and this machine's logs every 5 minutes
+
+[Service]
+ExecStart=%h/.local/bin/siftd serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user enable --now siftd
+journalctl --user -u siftd          # what goes wrong is said here, once
+```
+
+It does not push. If you send sessions to a server, keep a timer for `siftd db push NAME`; it needs no `siftd ingest` before it while the server runs.
 
 ## Upgrading from 0.17
 

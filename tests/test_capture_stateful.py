@@ -1303,7 +1303,7 @@ class ExchangeMachine(RuleBasedStateMachine):
     @rule(device=st.sampled_from(_SPOKES))
     def import_other_names(self, device: str) -> None:
         """What a conversation is called since goes in once more, with what it was called before, unless that was
-        erased."""
+        erased. A machine that has not heard so cannot know, and all of it goes once the two have met."""
         vault = Vault(self.stores[device].vault, device)
         if device in self.on_a_new_disk:
             return
@@ -1558,6 +1558,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         gone = gone.union(*(said for (_, source), said in self.written.items() if source in by_name))
         if by_name & set(_SHARED) or gone & (of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]):
             gone = gone.union(*(of_it[source] for source in _IMPORTS))  # they may go with it
+        for (_, source), said in self.written.items():
+            if source == _OLD_NAMES and gone.intersection(said):
+                gone.update(said)  # each time they say again what they said before
         for name, store in self.stores.items():
             vault = Reader(store.vault)
             for at in self._sources(name) if name != "work" or self.is_honest else ():
@@ -1710,6 +1713,29 @@ def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(ste
                 for key, line in fold_annotations(there).items():
                     if line.project is not None and line in events and now[key] in own:
                         assert now[key].project == "open", "it goes on by what was taken back"
+
+
+@pytest.mark.parametrize("lines", [0, 2], ids=["names alone", "a log that goes on"])
+def test_names_go_in_again_where_nobody_has_heard_that_they_were_erased(lines: int) -> None:
+    """Steps that the machine above comes to once in many runs. A stateful test takes no ``@example``."""
+    machine = ExchangeMachine()
+    try:
+        machine.begin(lines=lines, importing=(), is_honest=True)
+        machine.import_from_an_old_database(device="laptop", source=_OLD_NAMES)
+        machine.exchange_everything()
+        machine.erase_the_conversation(name="bench")
+        if lines:
+            machine.write_and_capture(device="laptop", shared=True, lines=1)
+        machine.import_other_names(device="laptop")
+        machine.every_store_reads_what_was_written()
+        machine.exchange_everything()
+        machine.every_store_reads_what_was_written()
+        names = Address("laptop", _OLD_NAMES)
+        assert {name: machine._texts(Reader(one.vault), names) for name, one in machine.stores.items()} == {
+            name: [None, None] for name in machine.stores
+        }
+    finally:
+        machine.teardown()
 
 
 _ROAM_STEPS = st.one_of(

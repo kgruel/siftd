@@ -17,7 +17,7 @@ The `.mjs` tools drive headless Chromium (`CHROME`, default `/usr/bin/chromium`)
 playwright-core of the Exact checkout: the one `EXACT` names, else `~/code/exact` (`shot.mjs`,
 `card.mjs`) or the sibling of the repository (`sample.mjs`). In a worktree, set `EXACT`.
 
-## standin.ts: a big stand-in for `siftd serve --ui`
+## standin.ts: a big stand-in for `siftd serve`
 
 ```sh
 bun ui/tools/standin.ts --n 20000 --dist ui/dist --port 8794 [--seed 7] [--no-index] [--people 4]
@@ -25,7 +25,7 @@ bun ui/tools/standin.ts --n 20000 --dist ui/dist --port 8794 [--seed 7] [--no-in
 
 It serves a build's files and the JSON API the UI uses on one 127.0.0.1 origin, over a
 deterministic archive (a seeded generator, with "now" fixed at 2026-11-28T12:00:00Z), under the
-Content-Security-Policy of `siftd serve --ui`. Unknown paths outside the API answer the page, so
+Content-Security-Policy of `siftd serve`. Unknown paths outside the API answer the page, so
 `/c/<id>` can be opened. It has no running sessions. `ui/server.ts` is the small one, for the
 journeys.
 

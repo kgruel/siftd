@@ -32,7 +32,7 @@ const KIN: Fixture[] = [
 const more = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({ ...KIN[1]!, id: `K${100 + i}`, started_at: new Date(Date.parse(KIN[1]!.started_at) + 1000 * (i + 1)).toISOString(), agent_description: `verify:${i + 1}`, cost: 0.01 }));
 let sent: Fixture[] = [];
 
-let EXTRA: Fixture[] = [];
+let EXTRA: Fixture[] = [], none = false;
 const MODELS: [string, string][] = [['claude_code', 'claude-opus-5-5'], ['claude_code', 'claude-opus-5-5'], ['codex_cli', 'gpt-6.2-astra'], ['antigravity_cli', 'gemini-4-neon'], ['codex_cli', 'gpt-6.2-astra']];
 function extras(n: number): Fixture[] {
   const t0 = Date.parse('2026-11-27T00:00:00Z');
@@ -332,7 +332,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
   ...liveRoutes(send),
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': async (req) => {
-    const q = new URL(req.url).searchParams, terms = termsOf(q.get('search') ?? ''), all = [...CORPUS, ...EXTRA], one = (id: string) => all.find((c) => c.id === id)!;
+    const q = new URL(req.url).searchParams, terms = termsOf(q.get('search') ?? ''), all = none ? [] : [...CORPUS, ...EXTRA], one = (id: string) => all.find((c) => c.id === id)!;
     const fault = q.has('search') || q.has('file') || q.has('wrote') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
     if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
     if (fault === 'barred') return send({ status_code: 403, detail: 'the stand-in was told this caller may not read' }, 403);
@@ -364,7 +364,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     people = body?.people === true;
     spokenFor = body?.projects === true;
     OFF.clear();
-    return send({ extra: EXTRA.length, people, projects: spokenFor });
+    none = body?.none === true;
+    return send({ extra: EXTRA.length, people, projects: spokenFor, none });
   },
   '/__long': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);

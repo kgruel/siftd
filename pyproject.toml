@@ -31,13 +31,16 @@ dependencies = [
     "httpx",
     "mistune>=3.0",
     "numpy>=2.0",
+    "litestar",
+    "uvicorn",
+    "PyJWT[crypto]",
+    "mcp>=1.30,<2",
 ]
 
 [project.scripts]
 siftd = "siftd.cli:main"
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.30,<2"]
 embed-local = [
     "fastembed",
     "onnxruntime",
@@ -50,11 +53,9 @@ embed = [
     "tokenizers",
     "huggingface-hub",
 ]
-serve = [
-    "litestar[standard]",
-    "uvicorn",
-    "PyJWT[crypto]",
-]
+# Names of 0.17 for what is in siftd itself now. An install by them goes on working until 1.0.0.
+serve = []
+mcp = []
 dev = [
     "archpin>=0.2.0",
     "codehygiene",
@@ -73,8 +74,16 @@ browser = [
 [tool.uv.sources]
 codehygiene = { git = "https://github.com/brianbell-x/codehygiene.git", rev = "c14c3cd9b120af89f417ba24e91aae960806cedc" }
 
+[tool.hatch.build]
+# The web page, which `./dev ui` builds and git ignores. Both archives have it: Homebrew installs from the sdist.
+artifacts = ["/src/siftd/serve/page/"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/siftd"]
+
+[tool.hatch.build.targets.sdist]
+# Named one by one: hatch takes everything else that lies in the folder, but for what the .gitignore at the top names.
+only-include = ["src/siftd", "CHANGELOG.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -17,11 +17,37 @@
 # unauthenticated pulls so deployed VMs can `docker compose pull` without creds.
 
 stages:
+  - page
   - build
   - deploy
 
+# The web page (ui/, built with Exact). `./dev ui` puts it into src/siftd/serve/page, and image:build takes it from
+# there with the rest of the package. The builder image has Exact at one revision, and `./dev ui` refuses to build when
+# ui/exact.rev says another: the two move together (docker/exact-builder in the gruel.network repo).
+page:
+  stage: page
+  tags:
+    - homelab
+  image: $EXACT_BUILDER
+  variables:
+    EXACT_BUILDER: registry.gruel.network/infra/gruel.network/exact-builder:bb94e796
+    EXACT: /opt/exact
+  script:
+    - ./dev ui
+  artifacts:
+    paths:
+      - src/siftd/serve/page
+    expire_in: 1 week
+  rules: &image-rules
+    # Build and deploy only from release tags (v*), never on raw main pushes.
+    - if: $CI_COMMIT_TAG =~ /^v/
+    # Manual / scheduled trigger from the GitLab UI.
+    - if: $CI_PIPELINE_SOURCE == "web"
+
 image:build:
   stage: build
+  needs:
+    - page
   # Pin to the homelab Docker-executor runner. The instance's other runner
   # (osxcompute-primary) is a macOS *shell* executor that also takes untagged
   # jobs and ignores `image:`/`services:`, so an untagged dind job could run
@@ -36,10 +62,10 @@ image:build:
     DOCKER_TLS_CERTDIR: "/certs"
   script:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+    # The page's job has made it, but an image without one would build and start just as well.
+    - test -f src/siftd/serve/page/shell.html
     - |
       docker build \
-        --build-arg UI_MODE=exact \
-        ${EXACT_BUILDER:+--build-arg "EXACT_BUILDER=${EXACT_BUILDER}"} \
         --cache-from "${CI_REGISTRY_IMAGE}:latest" \
         --tag "${CI_REGISTRY_IMAGE}:latest" \
         --tag "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" \
@@ -50,11 +76,7 @@ image:build:
       if [ -n "${CI_COMMIT_TAG:-}" ]; then
         docker push "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
       fi
-  rules: &image-rules
-    # Build and deploy only from release tags (v*), never on raw main pushes.
-    - if: $CI_COMMIT_TAG =~ /^v/
-    # Manual / scheduled trigger from the GitLab UI.
-    - if: $CI_PIPELINE_SOURCE == "web"
+  rules: *image-rules
 
 # Roll the image just pushed onto the dev stack: gruel.network's
 # dev-service:deploy pulls and recreates only the siftd service. `depend`

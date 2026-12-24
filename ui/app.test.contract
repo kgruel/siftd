@@ -236,6 +236,19 @@ test "a sift that keeps nothing says so"
   expect text "kept" == "0"
   expect tree has "nothing"
 
+test "an archive with nothing in it says what fills it, and blames no filter"
+  at "/?m=migration"
+  clock data
+  expect tree missing "nothing"
+  request POST "/__fixture" {"n": 0, "none": true}
+  reload
+  clock data
+  clock settle
+  request POST "/__fixture" {"n": 0}
+  expect text "nothing-said" == "Nothing is kept here yet."
+  expect tree has "nothing-yet"
+  expect tree missing "nothing-words"
+
 test "a conversation opens inside the pan: the sift stays, the next kept is one step, and back returns"
   at "/?m=ws%3Aportal"
   clock data

@@ -29,7 +29,8 @@ Concurrency & crash-safety protocols (verified in ``specs/index_swap.spock`` and
   inode cleanly while ``os.replace(staged, live)`` atomically publishes a
   complete, self-contained new inode.
 - Full rebuilds stage into a temporary WAL DB, acquire exclusive ``flock`` on
-  ``<live>.lock``, replay annotations appended during the build, checkpoint and
+  ``<live>.lock``, make sure that the live index knows nothing of the stores that
+  the staged one does not, replay annotations appended during the build, checkpoint and
   switch to ``journal_mode=DELETE`` + ``fsync``, recover any hot rollback
   journal into its owning ``live_path`` inode via :func:`recover_hot_journal`,
   and only then ``os.replace(staged, live)`` + ``fsync(parent)``.
@@ -615,7 +616,9 @@ def finalize_and_swap_index(
     1. Acquire exclusive ``index_write_lock(live_path)`` so no in-place update,
        live annotation write, or competing rebuild races the swap.
     2. Run ``on_before_swap(staged_conn)`` (replaying any ``annotations/*.jsonl``
-       events appended during the build) and commit.
+       events appended during the build) and commit. Where the live index has moved
+       on since the staged one was made, it raises: the lock is let go, nothing has
+       changed, and ``staged_conn`` is still open for another try.
     3. Checkpoint WAL and switch ``staged_conn`` to ``PRAGMA journal_mode=DELETE``,
        eliminating ``-wal``/``-shm`` sidecars completely, then close and ``fsync``.
     4. Call :func:`recover_hot_journal` on ``live_path`` BEFORE ``os.replace`` so

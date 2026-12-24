@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import socket
 import sys
@@ -34,6 +35,7 @@ from siftd.peek import (
     list_live_sessions,
     read_live_session,
 )
+from siftd.surface.backup import in_backup
 from siftd.surface.mcp_server import run_mcp_stdio
 from siftd.surface.ops import CallContext, build_faces, default_call_context
 from siftd.surface.render import (
@@ -45,6 +47,7 @@ from siftd.surface.render import (
     resolve_ansi,
 )
 
+_STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db")  # as flags
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
@@ -134,10 +137,17 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_peek.add_argument("--last-response", action="store_true", help="Print only the last assistant response text")
     p_peek.add_argument("--last-prompt", action="store_true", help="Print only the last user prompt text")
 
-    p_serve = subparsers.add_parser("serve", help="Run the HTTP JSON API and Sieve web UI server", parents=[shared])
+    p_serve = subparsers.add_parser("serve", help="Run the web page and the HTTP JSON API", parents=[shared])
     p_serve.add_argument("--host", metavar="ADDR", help="Bind address (default: serve.host or 127.0.0.1)")
     p_serve.add_argument("--port", type=int, metavar="PORT", help="Listen port (default: serve.port or 8484)")
-    p_serve.add_argument("--ui", metavar="DIR", help="Serve prebuilt Sieve UI directory (built with ./dev ui)")
+    p_serve.add_argument("--ui", metavar="DIR", help="Serve the web page in DIR and not the one in this siftd")
+    p_serve.add_argument(
+        "--ingest-every",
+        type=float,
+        metavar="MINUTES",
+        help="Take in this machine's logs so often, 0 for never (default: serve.ingest_every, else 5, but never with "
+        "sign-in, for a backup, or with a store named here, such as --vault)",
+    )
     p_serve.add_argument("--no-auth", action="store_true", help="Disable authentication middleware")
     p_serve.add_argument(
         "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
@@ -301,6 +311,18 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
     return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
+def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: bool) -> float:
+    """After how many minutes the server takes in this machine's logs again, 0 for never: as ``--ingest-every`` says,
+    or ``serve.ingest_every``. Unsaid it is 5 for this machine's ``own_archive``, and 0 for any other: a server that
+    people sign in to holds what they push to it, a backup takes in nothing of its own, and whoever names a store on
+    the command line is looking at a copy, or trying something out. No real log is to get into that unasked.
+    """
+    every = given if given is not None else cfg.get("ingest_every", 5 if own_archive else 0)
+    if isinstance(every, bool) or not isinstance(every, (int, float)) or not 0 <= every < math.inf:
+        raise ValueError(f"ingest_every must be a number of minutes, or 0 for never, and not {every!r}")
+    return every
+
+
 def _python(code: str, *given: str) -> list[str]:
     """The command that runs ``code`` of siftd's as another process, with the arguments ``given``. Told to stop, it
     clears away what it was making first."""
@@ -308,9 +330,8 @@ def _python(code: str, *given: str) -> list[str]:
     return [sys.executable, "-P", "-c", f"import signal, sys; {stop}; {code}", *given]
 
 
-def _index_update(ctx: CallContext) -> list[str]:
-    """The command that updates the index of ``ctx`` from what its stores hold. It leaves a new survey of the atlas that
-    is due to :func:`_due_survey`: somebody may be waiting for the update."""
+def _siftd(ctx: CallContext, *command: str) -> list[str]:
+    """The siftd ``command`` that does its work in the stores of ``ctx``, and says nothing unless it fails."""
     paths = {
         "--index": ctx.index_path,
         "--vault": ctx.vault_dir,
@@ -323,7 +344,7 @@ def _index_update(ctx: CallContext) -> list[str]:
     }
     given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
     run = "from siftd.cli import main; sys.exit(main())"
-    return _python(run, *given, "--quiet", "ingest", "--skip-capture", "--no-survey")
+    return _python(run, *given, "--quiet", *command)
 
 
 def _due_survey(ctx: CallContext) -> list[str]:
@@ -333,17 +354,14 @@ def _due_survey(ctx: CallContext) -> list[str]:
 
 
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
-    try:
-        import uvicorn
+    import uvicorn
 
-        from siftd.serve.app import create_app
-        from siftd.serve.auth import validate_auth_config
-        from siftd.serve.origin import configured_hosts
-        from siftd.serve.refresh import Refresher
-        from siftd.surface.live import LiveDesk
-    except ImportError as exc:
-        _err(f"serve dependencies not installed ({exc}); install with 'uv sync --extra serve'", stderr=stderr)
-        return 1
+    from siftd.serve.app import create_app
+    from siftd.serve.auth import validate_auth_config
+    from siftd.serve.origin import configured_hosts
+    from siftd.serve.refresh import Refresher
+    from siftd.serve.ui_static import NO_PAGE, packaged_page
+    from siftd.surface.live import LiveDesk
 
     cfg = load_serve_config(ctx.config_path)
     host = ns.host or str(cfg.get("host") or "127.0.0.1")
@@ -376,6 +394,12 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         hosts = configured_hosts(cfg.get("hosts"))
     except ValueError as exc:
         problems.append(str(exc))
+    every = 0.0
+    own_archive = not (auth_cfg or in_backup(ctx.vault_dir) or any(_opt_path(ns, store) for store in _STORES))
+    try:
+        every = ingests_every(cfg, given=ns.ingest_every, own_archive=own_archive)
+    except ValueError as exc:
+        problems.append(str(exc))
     if problems:
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
@@ -395,6 +419,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
 
     live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
+    ui_dir = Path(str(ui_raw)).expanduser() if ui_raw else packaged_page()
     try:
         app = create_app(
             index_path=ctx.index_path,
@@ -405,10 +430,16 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             legacy_db=ctx.legacy_db,
             device=ctx.device,
             auth_config=auth_cfg,
-            ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
+            ui_dir=ui_dir,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
-            refresher=Refresher(_index_update(ctx), survey=_due_survey(ctx), at_start=True),
+            refresher=Refresher(
+                _siftd(ctx, "ingest", "--skip-capture", "--no-survey"),  # who waits for it waits for no new survey
+                survey=_due_survey(ctx),
+                capture=_siftd(ctx, "capture"),
+                every=60 * every,
+                at_start=True,
+            ),
             names=(host, socket.gethostname(), *hosts),
         )
     except ValueError as exc:
@@ -418,28 +449,29 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         # Before anybody can tag: a tag set while there are no accounts stays behind when its session is somebody's.
         ctx.accounts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    if ui_dir is None:
+        stderr.write(f"{NO_PAGE}\n")
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
+    if every:
+        often = "every minute" if every == 1 else f"every {every:g} minutes"
+        stderr.write(f"taking in this machine's logs {often}; --ingest-every 0 turns that off\n")
     stderr.flush()
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
 
 
-def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
-    try:
-        run_mcp_stdio(
-            index_path=ctx.index_path,
-            vault_dir=ctx.vault_dir,
-            annotations_dir=ctx.annotations_dir,
-            accounts_dir=ctx.accounts_dir,
-            vectors_dir=ctx.vectors_dir,
-            legacy_db=ctx.legacy_db,
-            device=ctx.device,
-            config_path=ctx.config_path,
-            read_only=bool(ns.read_only),
-        )
-    except RuntimeError as exc:
-        _err(str(exc), stderr=stderr)
-        return 1
+def _run_mcp(ns: argparse.Namespace, ctx: CallContext) -> int:
+    run_mcp_stdio(
+        index_path=ctx.index_path,
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        vectors_dir=ctx.vectors_dir,
+        legacy_db=ctx.legacy_db,
+        device=ctx.device,
+        config_path=ctx.config_path,
+        read_only=bool(ns.read_only),
+    )
     return 0
 
 
@@ -478,9 +510,11 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     if ns.command == "serve":
         return _run_serve(ns, ctx, stderr=err)
     if ns.command == "mcp":
-        return _run_mcp(ns, ctx, stderr=err)
+        return _run_mcp(ns, ctx)
 
     op = ops_by_cmd[ns.command]
+    if not (ns.quiet or ns.out_json):
+        ctx = replace(ctx, tell=lambda line: print(line, file=err, flush=True))
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
     if (tagged := getattr(ns, "tagged_project", None)) is not None:

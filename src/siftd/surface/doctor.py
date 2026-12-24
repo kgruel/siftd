@@ -23,11 +23,13 @@ from rawcask.address import disk_name
 
 from siftd.annotations import lines_of_other_kinds
 from siftd.capture.vault import NotCaptured, find_erased_copies
-from siftd.index import StoresGoneError, require_stores
+from siftd.index import IndexBusyError, StoresGoneError, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
+from siftd.index.stamp import WholeReason
 from siftd.paths import account_dirs, list_accounts
+from siftd.surface.render import counted
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
 _EXAMPLES = 5  # logs that a line of an ingest names
@@ -41,6 +43,54 @@ _INDEX_NOTES = {
     "other-harnesslog": "the index was made with another harnesslog than the one installed now, {version}, which reads "
     "some logs differently: `siftd ingest` reads them all again",
 }
+
+# Why the next ingest or rebuild makes the whole index, by its standing, and what that comes to. Where it is not named
+# here, only what changed is read, or nobody can tell beforehand what will be done.
+_WHOLE = {
+    "missing": ("No index yet", "making one from {logs}{old}"),
+    "other-siftd": ("The index was made by another version of siftd", "making it anew"),
+    "other-harnesslog": (
+        "The index was made with another harnesslog than the installed {version}",
+        "reading every log again",
+    ),
+}
+
+
+_HOW_LONG = "With thousands of conversations this takes many minutes."
+
+# Why an update in place gives up and the whole index is made (`update_index` says which).
+_OTHERWISE: Mapping[WholeReason, str] = {
+    "prices": "Prices have changed: working out the costs anew.",
+    "embeddings": "Search by meaning is not set up as it was when the index was made: making the index anew.",
+    "old-database": "siftd.db, the database of siftd 0.17, is not as it was: making the index anew.",
+    "many-logs": "Too many logs are new or have changed to take them in one by one: making the index anew.",
+}
+
+
+def _announced(why: str, legacy_db: Path | None) -> str:
+    """``why``, how long it takes, and, where siftd.db is read for it, that the file stays as it is."""
+    note = f"{why} {_HOW_LONG}"
+    return f"{note}\n{legacy_db}, the database of siftd 0.17, is only read and stays as it is." if legacy_db else note
+
+
+def why_the_whole_index(reason: WholeReason, *, legacy_db: Path | None) -> str:
+    """What a person is told when an ingest finds, after it began, that it makes the whole index."""
+    return _announced(_OTHERWISE[reason], legacy_db)
+
+
+def before_the_whole_index(index_path: Path, *, legacy_db: Path | None, captures: bool) -> str | None:
+    """What a person is told before an ingest, or a rebuild (which captures nothing), makes the whole index, and why;
+    None where it does not. ``legacy_db``: the siftd.db it reads, if it reads one."""
+    try:
+        standing = get_index_state(index_path).standing
+    except IndexBusyError:
+        return None  # the work itself says so
+    if standing not in _WHOLE:
+        return None
+    why, what = _WHOLE[standing]
+    what = what.format(logs="them" if captures else "the captured logs", old=" and from siftd.db" if legacy_db else "")
+    first = "capturing the logs, then " if captures else ""
+    return _announced(f"{why.format(version=harnesslog.__version__)}: {first}{what}.", legacy_db)
 
 
 def left_out(account: str, why: str) -> Remainder:
@@ -58,7 +108,7 @@ def no_account(folder: Path) -> Remainder:
 
 def not_recognized(records: int) -> Remainder:
     """The line of an ingest: what it is about stands in the answer of ``siftd doctor``."""
-    what = "1 record is of a kind" if records == 1 else f"{records:,} records are of kinds"
+    what = f"{counted(records, 'record')} {'is of a kind' if records == 1 else 'are of kinds'}"
     note = f"{what} that harnesslog {harnesslog.__version__} does not know: `siftd doctor` says which"
     return Remainder(kind="not-recognized", note=note, count=records)
 
@@ -71,20 +121,31 @@ def _named(what: Sequence[str]) -> str:
 def unread(logs: Sequence[UnreadLog]) -> Remainder:
     """The line of an ingest: what may be done about them stands in the answer of ``siftd doctor``."""
     which = _named([f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs])
-    what = "1 log cannot be read and is" if len(logs) == 1 else f"{len(logs):,} logs cannot be read and are"
+    what = f"{counted(len(logs), 'log')} cannot be read and {'is' if len(logs) == 1 else 'are'}"
     note = f"{what} left out of the index: {which}. `siftd doctor` says what may help"
     return Remainder(kind="log-unread", note=note, count=len(logs))
 
 
 def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
     which = _named([f"{log.path} ({log.kind})" for log in logs])
-    what = "1 log" if len(logs) == 1 else f"{len(logs):,} logs"
-    return Remainder(kind="log-not-captured", note=f"{what} could not be captured: {which}", count=len(logs))
+    note = f"{counted(len(logs), 'log')} could not be captured: {which}"
+    return Remainder(kind="log-not-captured", note=note, count=len(logs))
 
 
 def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
-    what, them = ("1 conversation is", "it") if count == 1 else (f"{count:,} conversations are", "them")
-    note = f"{what} only in {legacy_db}, the database of siftd 0.17: `siftd db import` takes {them} into the vault"
+    are, them = ("is", "it") if count == 1 else ("are", "them")
+    only = f"{counted(count, 'conversation')} {are} only in {legacy_db}, the database of siftd 0.17"
+    note = f"{only}: `siftd db import` takes {them} into the vault"
+    return Remainder(kind="old-database", note=note)
+
+
+def after_the_first_index(count: int, legacy_db: Path, *, captured: bool) -> Remainder:
+    """What to do next, at the end of the run that made the first index here with a siftd.db to read; ``count`` are the
+    conversations it took from that file alone."""
+    if captured and count:
+        return _only_in_old_database(count, legacy_db)
+    first = "" if captured else "run `siftd ingest`, which captures the logs, then "
+    note = f"{first}`siftd db import`, once: it takes into the vault what only {legacy_db} has"
     return Remainder(kind="old-database", note=note)
 
 

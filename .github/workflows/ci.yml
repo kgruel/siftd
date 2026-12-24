@@ -6,8 +6,102 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      release:
+        description: Build everything anew, and take nothing from a cache
+        type: boolean
+        default: false
 
 jobs:
+  # Local equivalent: ./dev exact DIR && EXACT=DIR ./dev ui
+  # The web page that goes into the wheel. Every run has one, so that a release is no first try. It takes some minutes
+  # when ui/ has changed, and else it is the one that was built last. A release builds its own: what any job may write
+  # into the cache does not get into what is published.
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The page of the same sources
+        id: held
+        if: ${{ !inputs.release }}
+        uses: actions/cache@v4
+        with:
+          path: src/siftd/serve/page
+          key: page-${{ hashFiles('ui/**', '!ui/tests/**', '!ui/tools/**', '!ui/**/*.md', 'scripts/ui.sh', 'scripts/exact.sh') }}
+
+      - name: Fetch Exact, at the revision in ui/exact.rev
+        if: steps.held.outputs.cache-hit != 'true'
+        run: ./dev exact "$RUNNER_TEMP/exact"
+
+      - name: Build the page
+        if: steps.held.outputs.cache-hit != 'true'
+        run: EXACT="$RUNNER_TEMP/exact" ./dev ui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+          if-no-files-found: error
+
+  # Local equivalent: ./dev package
+  # The sdist and the wheel, with the page. publish.yml publishes these, and builds none of its own.
+  package:
+    needs: page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: The web page
+        uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+
+      - name: Build the sdist and the wheel
+        run: ./dev package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  # The formula that publish.yml puts into the tap, tried on a Mac before there is a release it could fail for.
+  homebrew:
+    needs: package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Install siftd with its formula
+        run: |
+          sdist="$(ls "$PWD"/dist/siftd-*.tar.gz)"
+          brew tap-new --no-git siftd/try
+          ./dev formula "$sdist" "file://$sdist" > "$(brew --repository siftd/try)/Formula/siftd.rb"
+          brew install --build-from-source siftd/try/siftd
+          brew test siftd/try/siftd
+
+      - name: Ask it for the page
+        run: |
+          siftd serve --port 8499 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8499/ | grep -q '<title>siftd</title>'
+
   # Local near-equivalent: ./dev check
   test:
     runs-on: ubuntu-latest
@@ -27,7 +121,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra serve --extra mcp
+        run: uv sync --extra dev
 
       - name: Configure git for tests
         run: |
@@ -48,9 +142,21 @@ jobs:
 
   # Local equivalent: ./dev test-serve
   test-with-serve:
+    needs: page
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: The web page
+        uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -60,8 +166,8 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
 
-      - name: Install dependencies with serve
-        run: uv sync --extra dev --extra serve
+      - name: Install dependencies
+        run: uv sync --extra dev
 
       - name: Run serve tests
         run: uv run pytest tests/ -v --tb=short -m "serve and not embeddings"
@@ -81,7 +187,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies with embeddings
-        run: uv sync --extra dev --extra embed-local --extra serve
+        run: uv sync --extra dev --extra embed-local
 
       - name: Cache fastembed models
         uses: actions/cache@v4
@@ -94,9 +200,21 @@ jobs:
 
   # Local equivalent: ./dev test-slow
   test-slow:
+    needs: page
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: The web page
+        uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -107,7 +225,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra serve --extra mcp
+        run: uv sync --extra dev
 
       - name: Configure git for tests
         run: |
