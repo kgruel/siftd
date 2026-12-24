@@ -1987,14 +1987,20 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
         refresher = Refresher(failing, at_start=True, quiet=0.01, again=(0.05, 0.1))
         app = create_app(index_path=tmp_path / "index.db", refresher=refresher)
         health = functools.partial(TestClient(app=app).get, "/api/v1/health")
-        assert "update_failed" not in health().json()
+
+        def listed() -> tuple[int, str | None]:  # there is no index, and it says what becomes of that
+            answer = TestClient(app=app).get("/api/v1/conversations")
+            return answer.status_code, answer.json().get("kind")
+
+        assert "update_failed" not in health().json() and listed() == (503, "making_index")
         async with refresher.running(None):
             await until(3)
             assert (told := health().json())["update_failed"] is True and told["status"] == "ok"
+            assert listed() == (503, "index_not_made")
             mended.touch()
             while refresher.failed:
                 await anyio.sleep(0.02)
-        assert "update_failed" not in health().json()
+        assert "update_failed" not in health().json() and listed() == (503, None)
 
         # Whoever asks to be told waits for an update that began after they asked, however long pushes are waited for
         ran.unlink()
