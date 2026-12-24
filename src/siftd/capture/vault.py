@@ -522,9 +522,10 @@ def scan_vault_sources(
     harnesses: Iterable[Format] = HARNESSES,
     device: str | None = None,
     also_unknown: bool = False,
-) -> list[ScannedSource]:
-    """Walk ``vault`` once and fetch ``generation()`` once per primary, facts, and side source. With ``also_unknown``
-    those of any other harness come last.
+) -> Iterator[ScannedSource]:
+    """Walk ``vault`` once and fetch ``generation()`` once per primary, facts, and side source, each as it is asked for:
+    all of them together are more than anybody needs to hold. With ``also_unknown`` those of any other harness come
+    last.
 
     A source whose own files are damaged comes with that said, and keeps nobody from the others. What does is an
     erasure that cannot be followed, for then nobody can say what may still be shown: a damaged erasure log, or the
@@ -554,7 +555,6 @@ def scan_vault_sources(
         elif cls.kind == "side":
             sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
-    scanned: list[ScannedSource] = []
     for harness in sorted(harness_list, key=lambda h: h.name if isinstance(h, UnknownFormat) else ""):
         addrs = sorted(
             primaries_by_harness[harness.name],
@@ -562,8 +562,7 @@ def scan_vault_sources(
         )
         for at in addrs:
             beside = sorted(sides_by_parent.get((at.device, at.source), ()), key=lambda side: (side[0], side[1].source))
-            scanned.append(_scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside))
-    return scanned
+            yield _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
 
 
 def _scan_source(

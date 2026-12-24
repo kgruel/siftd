@@ -53,6 +53,7 @@ from siftd.index.changes import (
     join_old_names,
     rank_for_folded,
     should_replace_existing,
+    split_source_key,
 )
 from siftd.index.fingerprints import (
     UnreadableAccount,
@@ -390,8 +391,10 @@ def _read_vault(
     today: str,
 ) -> None:
     """Stream an account's captured sessions into staging, all but those of logs that cannot be read."""
-    reads = reader.read(scan.logs.values(), pricing, account=account.name)
-    for (key, log), read in zip(scan.logs.items(), reads, strict=True):
+    keys = [*scan.logs]
+    # What is known of a log goes once it is read: of all of them together it is more than what is kept.
+    reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name)
+    for key, read in zip(keys, reads, strict=True):
         refs = [said.ref for said in read.old_names]
         account.old_names += read.old_names
         for folded in read.sessions:
@@ -399,7 +402,7 @@ def _read_vault(
             stage.upsert(account, folded)
             # Free before the next conversation comes in to halve per-session peak memory.
             del folded
-        account.sources[key] = read.entry(log.address.source, scan.fingerprints[key], refs, today=today)
+        account.sources[key] = read.entry(split_source_key(key)[1], scan.fingerprints.pop(key), refs, today=today)
         insert_many(stage.conn, "source_ledger", read.ledger)
         stage.maybe_commit()
 

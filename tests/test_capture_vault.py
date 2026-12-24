@@ -931,8 +931,8 @@ def test_capture_all_discovers_all_eight_harnesses_and_respects_empty_roots(tmp_
     for res in results:
         doc = json.loads(vault.read(Address("laptop", f"{res.source}/facts.json")).decode("utf-8"))
         assert doc["v"] == ENVELOPE_VERSION
-    assert scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="other-box") == []
-    assert len(scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="laptop")) == 1
+    assert not [*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="other-box")]
+    assert len([*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="laptop")]) == 1
 
 
 def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> None:
@@ -1712,7 +1712,7 @@ def test_capture_all_disambiguates_colliding_live_paths_and_stays_idempotent(tmp
     pass3 = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": [claude_root]}, force=True)
     assert len(pass3) == 2
     assert all(r.primary.reason == "unchanged" for r in pass3)
-    assert len(scan_vault_sources(vault, harnesses=(claude_code.HARNESS,))) == 4
+    assert len([*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,))]) == 4
 
     # Direct capture_source on the remaining journal also resolves to its existing hashed source
     direct_res = capture_source(vault, claude_code.HARNESS, wf_paths[2], force=True)
@@ -1898,11 +1898,11 @@ def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> No
         return expected
 
     for dev in (None, "laptop", "bench", "missing-dev"):
-        got = scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)
+        got = [*scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)]
         assert [replace(s, damage=None) for s in got] == _expected(dev)
 
     # Verify missing facts.json yields facts_generation=None, and what is said of the wrong shape and unknown harness.
-    all_got = scan_vault_sources(analyzer)
+    all_got = [*scan_vault_sources(analyzer)]
     no_facts_item = next(s for s in all_got if s.address.source == "claude_code/no-facts")
     assert no_facts_item.facts_generation is None
     (wrong,) = [s for s in all_got if s.damage is not None]

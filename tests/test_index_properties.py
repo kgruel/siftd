@@ -1741,7 +1741,7 @@ def test_duplicate_idempotence(case: tuple[Corpus, int, str]) -> None:
             )
             twice = build(root / "twice", corpus, extra=[copy])
             vaults = [Vault(b.root / "vault", "reader") for b in (once, twice)]
-            counted = [len(scan_vault_sources(vault, harnesses=(HARNESSES[s.harness],))) for vault in vaults]
+            counted = [len([*scan_vault_sources(vault, harnesses=(HARNESSES[s.harness],))]) for vault in vaults]
             assert counted[1] == counted[0] + 1, "the second copy is its own vault source"
         assert_same(observe(once.index, corpus.probes()), observe(twice.index, corpus.probes()))
 
