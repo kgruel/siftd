@@ -22,8 +22,8 @@ from harnesslog.decoders import HARNESSES
 
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
+from siftd.config import as_port, given_device_name
 from siftd.config import auth_config as load_auth_config
-from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, StoresGoneError, require_stores
 from siftd.peek import (
@@ -356,7 +356,6 @@ def _run_serve(
 
     cfg = load_serve_config(ctx.config_path)
     host = ns.host or str(cfg.get("host") or "127.0.0.1")
-    port = int(ns.port if ns.port is not None else (cfg.get("port") or 8484))
     auth_cfg = None if ns.no_auth else load_auth_config(ctx.config_path)
     if host not in _LOOPBACK_HOSTS and not auth_cfg and not ns.unsafe_public_no_auth:
         _err(
@@ -368,7 +367,11 @@ def _run_serve(
         )
         return 2
 
-    problems = []
+    problems, port = [], 0
+    try:
+        port = as_port(ns.port if ns.port is not None else (cfg.get("port") or 8484))
+    except ValueError as exc:
+        problems.append(str(exc))
     if auth_cfg:
         try:
             validate_auth_config(auth_cfg)
@@ -507,9 +510,15 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return cli_auth.run(ns, _opt_path(ns, "config_path"), stdout=out, stderr=err)
     try:
         ctx = _context_from_args(ns)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         _err(f"config.toml cannot be read: {exc}", stderr=err)
         return 2
+    except ValueError as exc:
+        if ns.command != "config":
+            _err(str(exc), stderr=err)
+            return 2
+        ns.device = "local"  # it needs none, and is what mends one that cannot be used
+        ctx = _context_from_args(ns)
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":

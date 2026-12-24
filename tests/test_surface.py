@@ -32,6 +32,7 @@ from urllib.parse import parse_qsl
 import anyio
 import httpx
 import pytest
+import tomlkit
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
@@ -1930,11 +1931,58 @@ def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
     assert (rc, out) == (1, "") and said in err
 
 
-@pytest.mark.parametrize("command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",)])
-def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command: tuple[str, ...]) -> None:
-    (tmp_path / "config.toml").write_text("[sync.remotes.home\n")
+@pytest.mark.parametrize("config", [b"[sync.remotes.home\n", b'name = "\xff"\n'])
+@pytest.mark.parametrize("command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",), ("config",)])
+def test_a_config_that_cannot_be_read_is_said_in_a_line(
+    tmp_path: Path, command: tuple[str, ...], config: bytes
+) -> None:
+    (tmp_path / "config.toml").write_bytes(config)
     rc, out, err = _siftd(*command, "--config", str(tmp_path / "config.toml"))
     assert (rc, out) == (2, "") and err.startswith("error: config.toml cannot be read: ") and err.count("\n") == 1
+
+
+_NEEDS = {  # the commands that a value stops
+    "device.name": (("query",), ("doctor",), ("ingest",), ("db", "push", "x"), ("mcp",), ("serve",)),
+    "serve.port": (("serve",),),
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "bad", "good"),
+    [
+        *(("device.name", bad, "homelab") for bad in ("---", "_._", "日本", ["a"])),
+        *(("serve.port", bad, 8485) for bad in ("eighty", -1, 65536, 80.5, {"a": 1})),
+    ],
+)
+def test_a_value_that_cannot_be_used_is_refused_where_it_is_set_and_said_where_it_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, bad: Any, good: Any
+) -> None:
+    """And `siftd config`, which mends it, works with it."""
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *_, **__: pytest.fail("it started")))
+    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **_: pytest.fail("it started"))
+    where = [f"--{of}={tmp_path / of}" for of in ("config", "index", "vault", "annotations", "legacy-db")]
+    file, typed = tmp_path / "config", f"--value={bad if isinstance(bad, str) else json.dumps(bad)}"
+
+    def refused(*command: str) -> None:
+        rc, out, err = _siftd(*where, *command)
+        assert (rc, out, err.count("\n")) == (2, "", 1) and re.match("error: .*is no (device name|port),", err)
+
+    refused("config", key, typed)
+    assert not file.exists()
+    table, name = key.split(".")
+    file.write_text(stood := tomlkit.dumps({table: {name: bad}}))
+    for command in _NEEDS[key]:
+        refused(*command)
+    refused("config", key, typed)
+    assert file.read_text() == stood
+    for rest in ((), (key,), (key, f"--value={good}")):
+        assert _siftd(where[0], "config", *rest)[0] == 0
+    assert tomlkit.parse(file.read_text()).unwrap() == {table: {name: good}}
+    if key == "device.name" and isinstance(bad, str):
+        assert _siftd(*where, "ingest", "--skip-capture", "--quiet")[0] == 0
+        refused(f"--device={bad}", "query")
+        monkeypatch.setenv("SIFTD_DEVICE", bad)
+        refused("query")
 
 
 @pytest.mark.parametrize(

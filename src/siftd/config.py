@@ -6,7 +6,7 @@ import os
 import re
 import socket
 import tomllib
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +36,7 @@ def get_config(key: str, *, default: Any = None, path: Path | None = None) -> An
 
 
 def set_config(key: str, value: Any, *, path: Path | None = None) -> Path:
-    """Write a dotted key into config.toml atomically, preserving formatting."""
+    """Write a dotted key into config.toml atomically, preserving formatting. ValueError where it cannot be that."""
     cfg = path or config_file()
     doc = tomlkit.parse(cfg.read_text(encoding="utf-8")) if cfg.exists() else tomlkit.document()
     parts = key.split(".")
@@ -52,22 +52,50 @@ def set_config(key: str, value: Any, *, path: Path | None = None) -> Path:
         else:
             target = existing
     target[parts[-1]] = value
+    if check := _CHECKS.get(key):
+        check(value)
     atomic_write_secure(cfg, tomlkit.dumps(doc))
     return cfg
 
 
-def given_device_name(override: str | None = None, *, path: Path | None = None) -> str | None:
-    """The name somebody gave this device, or None where only its host name says what it is called."""
-    return override or os.environ.get("SIFTD_DEVICE") or get_config("device.name", path=path) or None
+def given_device_name(override: str | None = None, *, path: Path | None = None) -> tuple[str, Any] | None:
+    """The name somebody gave this device and where, or None where only its host name says what it is called."""
+    if override:
+        return "--device", override
+    if named := os.environ.get("SIFTD_DEVICE"):
+        return "SIFTD_DEVICE", named
+    if named := get_config("device.name", path=path):
+        return "device.name in config.toml", named
+    return None
 
 
 def device_name(override: str | None = None, *, path: Path | None = None) -> str:
     """Resolve the local device identifier for rawcask & annotations.jsonl."""
-    raw = given_device_name(override, path=path) or socket.gethostname()
+    where, raw = given_device_name(override, path=path) or ("the host name", socket.gethostname())
+    try:
+        return _as_device(raw)
+    except ValueError as exc:
+        mends = "" if where in ("--device", "SIFTD_DEVICE") else "; `siftd config device.name --value NAME` sets one"
+        raise ValueError(f"{where}: {exc}{mends}") from None
+
+
+def _as_device(raw: Any) -> str:
     cleaned = _DEVICE_SAFE_RE.sub("-", str(raw).strip()).strip("-.")
-    if not cleaned:
-        raise ValueError(f"invalid device name: {raw!r}")
+    if isinstance(raw, (dict, list)) or not re.search("[A-Za-z0-9]", cleaned):
+        raise ValueError(f"{raw!r} is no device name, which has a letter from a to z or a digit in it")
     return cleaned
+
+
+def as_port(raw: Any) -> int:
+    """The port that somebody typed, or wrote into the config."""
+    port = int(raw) if str(raw).isdecimal() else -1
+    if not 0 <= port <= 65535:
+        raise ValueError(f"{raw!r} is no port, which is a number up to 65535")
+    return port
+
+
+#: Of keys whose value is good or bad whatever else the config says: a bad one is refused before it is written.
+_CHECKS: dict[str, Callable[[Any], object]] = {"device.name": _as_device, "serve.port": as_port}
 
 
 def serve_config(path: Path | None = None) -> dict[str, Any]:
