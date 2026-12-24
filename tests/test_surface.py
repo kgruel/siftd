@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -3800,6 +3801,31 @@ def test_what_is_left_out_of_a_conversation_is_counted(
         if sum(len(block["content"]) for block in said) <= LONG_TURN:
             assert after == before
     assert len(outline(conversation)) == 2 * len(turns)
+
+
+@pytest.mark.parametrize(
+    ("command", "unread"),
+    [
+        (("query",), "stdout"),  # little, which is written out when all is said
+        (("export", "--tools"), "stdout"),  # much, which is written as it is said
+        (("query", "--help"), "stdout"),  # by argparse
+        (("upgrade",), "stdout"),  # by a command that reports what goes wrong in its work
+        (("show", "s_nobody"), "stderr"),
+    ],
+)
+def test_output_that_nobody_reads_to_its_end_ends_quietly(
+    tidepool: tuple[list[str], dict[str, str]], command: tuple[str, ...], unread: str
+) -> None:
+    """`siftd export | head -1`, where `head` has gone."""
+    store = tidepool[0] if command[0] != "upgrade" else []
+    read, write = os.pipe()
+    os.close(read)
+    ran = subprocess.run(
+        [sys.executable, "-c", "import sys; from siftd.cli import main; sys.exit(main())", *command, *store],
+        **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, unread: write},
+    )
+    os.close(write)
+    assert (ran.returncode, ran.stdout or b"", ran.stderr or b"") == (128 + signal.SIGPIPE, b"", b"")
 
 
 def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:

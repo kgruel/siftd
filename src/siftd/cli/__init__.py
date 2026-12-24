@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import signal
 import socket
 import sys
 import tomllib
@@ -505,9 +506,23 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
     ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
     ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
+
+    Once nobody reads the output any more, as after `| head`, it ends without a word, with the code a shell gives a
+    program that a closed pipe has ended.
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
-    args_list = _joined(sys.argv[1:] if argv is None else argv)
+    try:
+        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err)
+        out.flush()  # here, and not when Python ends, which could only complain
+        return code
+    except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        for stream in (out, err):
+            os.dup2(nowhere, stream.fileno())  # for what is still to be flushed when Python ends
+        return 128 + signal.SIGPIPE
+
+
+def _dispatch(args_list: list[str], out: TextIO, err: TextIO) -> int:
     catalog = build_faces()
     parser, ops_by_cmd = _build_parser(catalog)
     if not args_list:
