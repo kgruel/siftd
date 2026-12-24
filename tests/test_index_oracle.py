@@ -39,7 +39,8 @@ from rawcask.address import disk_name
 from verify.helpers import DAMAGES, RoamSession, damage_account
 
 from siftd.annotations import append_annotation
-from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
+from siftd.capture import HostFacts, capture_source, erase_source, erase_sources, spread_erasures
+from siftd.capture.vault import find_erased_copies
 from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import StoresGoneError
 from siftd.index.ledger import UNNAMED
@@ -2054,7 +2055,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     def _import_and_compare(self, cut_after: int | None, *, ingest_then: bool, put_away: bool) -> None:
         assert self.legacy_db is not None
-        if not self.synced or self._inc_state_dropped:
+        # An import updates the index as `siftd ingest` does, which first passes on to other copies what was erased
+        spread = [spread_erasures(vault) for vault in self._vaults_with_more_to_erase()]
+        if spread or not self.synced or self._inc_state_dropped:
             self._ingest()
         said = said_of_everything(self.index_path)
         alone_before = self._only_in_the_old_database()
@@ -2087,6 +2090,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._ingest()
             assert_still_says(self.index_path, said)
             self.legacy_db = None
+
+    def _vaults_with_more_to_erase(self) -> list[Vault]:
+        vaults = [Vault(store.vault_dir, SERVER) for store in self.stores.values()]
+        return [vault for vault in vaults if find_erased_copies(vault)[0]]
 
     def _imported(self) -> list[tuple[str, str]]:
         """The device and the source of all that was imported into the store at hand and is still there."""
