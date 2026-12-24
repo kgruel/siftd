@@ -379,8 +379,8 @@ component Reader
               if given.line != ""
                 row gap=8 align-items="center" min-width=0 margin="10px 0 0" role="status" aria-live="polite" testId="given"
                   text given.said class=Stamp color="ink" flex="none" testId="given-said"
-                  input id="given" value=given.line readonly=true aria-label=given.label testId="given-line"
-                    appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0
+                  input id="given" value=given.line readonly=true title=given.line aria-label=given.label testId="given-line"
+                    appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0 text-overflow="ellipsis"
                     font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
               if asking
@@ -468,7 +468,7 @@ component Reader
                           column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
                             text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
                             if t.pieces.length == 0
-                              text t.prompt markup="markdown" data-moment=t.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere" testId=`${t.key}-asked`
+                              text t.prompt markup="markdown" white-space="pre-wrap" data-moment=t.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere" testId=`${t.key}-asked`
                             else
                               column gap=14 min-width=0 testId=`${t.key}-asked`
                                 for p, k in t.pieces key=p.key
@@ -477,9 +477,9 @@ component Reader
                                       // Where a prompt begins with it, the turn's heading says so.
                                       if k > 0
                                         text "pasted" class=Stamp color="ink.soft"
-                                      text p.text markup="markdown" data-moment=p.moment font-size=16 line-height=1.5 color="ink" overflow-wrap="anywhere"
+                                      text p.text markup="markdown" white-space="pre-wrap" data-moment=p.moment font-size=16 line-height=1.5 color="ink" overflow-wrap="anywhere"
                                   else
-                                    text p.text markup="markdown" data-moment=p.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere" testId=p.key
+                                    text p.text markup="markdown" white-space="pre-wrap" data-moment=p.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere" testId=p.key
                         for p, k in t.told key=p.key
                           row align-items=(p.more == "" ? "baseline" : "flex-start") gap=8 min-width=0
                             ToldLine(p=p)
@@ -493,12 +493,12 @@ component Reader
                               if startsSaying(t.events, j)
                                 text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
                               if e.parts.length == 0
-                                text e.body markup="markdown" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                                text e.body markup="markdown" white-space="pre-wrap" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
                               else
                                 column gap=16 min-width=0 data-moment=e.moment
                                   for p in e.parts key=p.key
                                     if p.text != ""
-                                      text p.text markup="markdown" max-width="35rem" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                                      text p.text markup="markdown" white-space="pre-wrap" max-width="35rem" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
                                     else
                                       Tabled(p=p, tid=`table-${e.key}-${p.key}`)
                           if e.kind == "thought"

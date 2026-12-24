@@ -268,6 +268,12 @@ group('the chrome\'s material', () => {
   });
 });
 
+test('what is laid as Markdown keeps its spaces, so code keeps its indentation; a table\'s cell alone does not', () => {
+  const laid = read('reader.contract').split('\n').filter((line) => line.includes('markup="markdown"') && !line.includes(' c.text '));
+  expect(laid.length).toBeGreaterThan(0);
+  expect(laid.filter((line) => !line.includes('white-space="pre-wrap"'))).toEqual([]);
+});
+
 group('the list\'s edges', () => {
   test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
     const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));

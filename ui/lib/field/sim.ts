@@ -92,6 +92,9 @@ function setMass(i: number, m: number) {
 
 const split = (s: string) => (s === '' ? [] : s.split('|'));
 
+/** A draft that is a span of days, as a drag across the picture writes it. */
+export const isSpan = (draft: string) => /^on:.+\.\./.test(draft);
+
 /** What moved the field, from the answer it followed before and this one. */
 export function triggerOf(prev: Targets | undefined, t: Targets): string {
   if (!prev || S.n === 0) return 'pour';
@@ -107,7 +110,7 @@ export function triggerOf(prev: Targets | undefined, t: Targets): string {
     return 'lift';
   }
   if (prev.arrange !== t.arrange) return 'arrange';
-  if (prev.draft !== t.draft) return /^on:.+\.\./.test(t.draft) || /^on:.+\.\./.test(prev.draft) ? 'brush' : 'draft';
+  if (prev.draft !== t.draft) return isSpan(t.draft) || isSpan(prev.draft) ? 'brush' : 'draft';
   return prev.ids !== t.ids ? 'news' : 'same';
 }
 

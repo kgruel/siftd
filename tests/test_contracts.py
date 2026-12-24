@@ -37,8 +37,7 @@ from siftd.annotations import (
 )
 from siftd.config import set_config
 from siftd.ids import (
-    OLD_NAMES,
-    OLD_ROWS,
+    OLD_KINDS,
     account_folder,
     account_of_folder,
     annotation_edge_ref,
@@ -220,20 +219,21 @@ _ODD_SID_ST = st.text(st.sampled_from("aAbZ09-_.:/%~é編") | st.characters(code
 @given(
     harness=_HARNESS_ST,
     sid=_ODD_SID_ST.filter(lambda sid: not any(map(str.isspace, sid))),
-    kinds=st.permutations([OLD_ROWS, OLD_NAMES]),
+    kinds=st.permutations(OLD_KINDS),
     junk=st.text(alphabet="aA/%2F.", max_size=8),
 )
 @settings(max_examples=300)
 def test_rows_of_siftd_db_are_kept_under_the_name_of_their_conversation(
     harness: str, sid: str, kinds: list[str], junk: str
 ) -> None:
-    """A source of either kind says whose rows it holds by its name alone, in one spelling, and no two are one on a disk
+    """A source of any kind says whose rows it holds by its name alone, in one spelling, and no two are one on a disk
     that knows no capitals. No harness has a source of that name, and no other source is taken for one."""
-    ref, (kind, other) = session_ref(harness, sid), kinds
+    ref, (kind, *others) = session_ref(harness, sid), kinds
     source = imported_source(ref, kind)
     assert Address("laptop", source).source == source and source.count("/") == 1
     assert imported_ref(source) == ref
-    for another in (imported_source(ref, other), imported_source(session_ref(harness, sid.swapcase()), kind)):
+    of_others = [imported_source(ref, other) for other in others]
+    for another in (*of_others, imported_source(session_ref(harness, sid.swapcase()), kind)):
         assert (disk_name(another).casefold() == disk_name(source).casefold()) == (another == source)
     with pytest.raises(ValueError):
         session_ref(kind, sid)

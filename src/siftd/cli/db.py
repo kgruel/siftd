@@ -112,10 +112,14 @@ def _conversations(count: int) -> str:
 
 
 def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
-    verb, size = "Would import" if done.dry_run else "Imported", f", {_size(done.size)}" if done.size else ""
+    verb = "Would import" if done.dry_run else "Imported"
     lines = []
     if done.conversations:
-        lines.append(f"{verb} {_conversations(done.conversations)} that nothing but siftd.db had{size}")
+        lines.append(f"{verb} {_conversations(done.conversations)} that nothing but siftd.db had")
+    if done.fuller:
+        lines.append(f"{verb} {_conversations(done.fuller)} that siftd.db says more of than the log")
+    if lines and done.size:
+        lines[-1] += f", {_size(done.size)}"
     if done.names:
         lines.append(f"{verb} the old ids of {_conversations(done.names)} that siftd has a log of")
     if done.tags:
@@ -125,6 +129,10 @@ def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
         lines.append("Nothing to import")
     if done.empty:
         lines.append(f"Left out {_conversations(done.empty)} in which nobody said anything, as siftd does everywhere")
+    if done.erased:
+        lines.append(
+            f"Left out what siftd.db still says of {_conversations(done.erased)} that something was erased from"
+        )
     if not_needed:
         lines.append(f"siftd does not need {ctx.legacy_db} any more: you can delete it, or put it away")
     return lines

@@ -1554,7 +1554,8 @@ def _kept_cells(data: bytes) -> dict[str, tuple[list[str], set[tuple[Any, ...]]]
 def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order: Any) -> None:
     """Rows of a conversation are read as the file is, and hold every value that is about it, with the type it has
     there: whatever the values are, and whichever columns and tables an older file lacks. The same conversation gives
-    the same bytes, wherever its rows stand in the file. What only says its names says nothing of what is in it."""
+    the same bytes, wherever its rows stand in the file. What only says its names says nothing of what is in it. Some
+    of the file's conversations read by themselves are as they are among all."""
     with tempfile.TemporaryDirectory(prefix="siftd_old_rows_") as tmp:
         path, other = (_write_old(Path(tmp) / f"{n}.db", tables, order) for n in "ab")
         try:
@@ -1567,6 +1568,8 @@ def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order:
             event(f"no siftd reads the file: {type(exc).__name__}")
             return
         event("a file that is read")
+        some = {i for i in whole if order.random() < 0.5}
+        assert [*read_legacy_db(path, only=some)] == [old for i, old in whole.items() if i in some]
         with open_old_database(path) as old, open_old_database(other) as same:
             found = {one.id: one for one in old.conversations()}
             assert {i: one.ref for i, one in found.items()} == refs

@@ -62,7 +62,7 @@ from siftd.capture.wire import (
     refusal_from_json,
     refusal_to_json,
 )
-from siftd.ids import OLD_NAMES, OLD_ROWS, imported_source
+from siftd.ids import OLD_KINDS, imported_source
 from siftd.paths import account_dirs
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
@@ -1064,8 +1064,8 @@ class _Unreliable:
         return cut
 
 
-_ROWS, _OLD_NAMES = (imported_source(f"session:{_OPEN}", kind) for kind in (OLD_ROWS, OLD_NAMES))
-_SHARED = (_OPEN, _ROWS, _OLD_NAMES)
+_IMPORTS = _ROWS, _OLD_NAMES, _MORE = tuple(imported_source(f"session:{_OPEN}", kind) for kind in OLD_KINDS)
+_SHARED = (_OPEN, *_IMPORTS)
 
 
 class ExchangeMachine(RuleBasedStateMachine):
@@ -1073,8 +1073,8 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     Both have a session of their own and a copy of one session. Every line is written once, so its text names it. They
     exchange with a hub that holds everything, and with ``work``, which may hold that one session only. Either may
-    import what an old database had of that session: its rows, whose text nobody can compare with the log's, or its
-    names alone.
+    import what an old database had of that session: its rows, whose text nobody can compare with the log's, by
+    themselves or beside the log, or its names alone.
     """
 
     def __init__(self) -> None:
@@ -1127,7 +1127,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         if not Reader(self.stores[name].vault).sources():
             name = "laptop"
         vault = Vault(self.stores[name].vault, name)
-        logs = [at for at in vault.sources() if at.source not in (_ROWS, _OLD_NAMES)]
+        logs = [at for at in vault.sources() if at.source not in _IMPORTS]
         logs = [at for at in logs if shared and at.source == _OPEN] or logs
         lines = [line for at in logs for line in vault.lines(at) if line.data is not None]
         if lines:
@@ -1136,7 +1136,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             erase_source(vault, line.address, reason="exchange")
             self.erased.add(line.data)
 
-    @rule(device=st.sampled_from(_SPOKES), source=st.sampled_from([_ROWS, _ROWS, _OLD_NAMES]))
+    @rule(device=st.sampled_from(_SPOKES), source=st.sampled_from([_ROWS, _ROWS, _MORE, _OLD_NAMES]))
     def import_from_an_old_database(self, device: str, source: str) -> None:
         """The same rows again change nothing, also once they are erased."""
         said = self.written.setdefault((device, source), [f"{device} in {source}\n".encode()])
@@ -1236,8 +1236,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         """Where all that a machine has of it is erased, no machine keeps any rows of it; where it is erased in part, or
         went on since, what is left of the rows is told of; and where nobody erased a thing, none is."""
         texts = {at: self._texts(hub, at) for at in hub.sources()}
-        said = [now for at, now in texts.items() if at.source in (_OPEN, _ROWS)]
-        rows = [at for at, now in texts.items() if at.source == _ROWS and now != [None]]
+        said = [now for at, now in texts.items() if at.source in (_OPEN, _ROWS, _MORE)]
+        rows = [at for at, now in texts.items() if at.source in (_ROWS, _MORE) and now != [None]]
         if any(set(now) == {None} for now in said):
             assert not rows
         told = {(at.device, at.source) for at in unsure}
@@ -1253,8 +1253,8 @@ class ExchangeMachine(RuleBasedStateMachine):
             for source in _SHARED
         }
         gone = set(self.erased)
-        if self.erased & (of_it[_OPEN] | of_it[_ROWS]):
-            gone |= of_it[_ROWS] | of_it[_OLD_NAMES]  # they may go with it
+        if self.erased & (of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]):
+            gone = gone.union(*(of_it[source] for source in _IMPORTS))  # they may go with it
         for name, store in self.stores.items():
             vault = Reader(store.vault)
             for at in vault.sources():

@@ -66,7 +66,7 @@ from siftd.capture.exchange import (
     push,
 )
 from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
-from siftd.ids import OLD_NAMES, OLD_ROWS, imported_source
+from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1124,12 +1124,13 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("erased", "gone", "unsure"),
     [
-        (["log"], ["log", "names", "rows"], []),
-        (["line"], ["line"], ["rows"]),
-        (["log", "goes on"], ["log"], ["rows"]),
-        (["rows"], ["names", "rows"], ["log"]),
-        (["rows", "line"], ["line", "names", "rows"], ["log"]),
-        (["rows", "log", "goes on"], ["log", "names", "rows"], []),
+        (["log"], ["log", "more", "names", "rows"], []),
+        (["line"], ["line"], ["more", "rows"]),
+        (["log", "goes on"], ["log"], ["more", "rows"]),
+        (["rows"], ["more", "names", "rows"], ["log"]),
+        (["more"], ["more", "names", "rows"], ["log"]),
+        (["rows", "line"], ["line", "more", "names", "rows"], ["log"]),
+        (["rows", "log", "goes on"], ["log", "more", "names", "rows"], []),
         (["names"], ["names"], []),
         (["agent's log"], ["agent's log"], []),
     ],
@@ -1148,7 +1149,7 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
     at["line"] = Address("laptop", at["log"].source, 1, 2)
     at["agent's log"] = Address("laptop", "claude_code/s1.a1")
     vault.capture(at["agent's log"].source, log, force=True)
-    for name, kind in (("rows", OLD_ROWS), ("names", OLD_NAMES)):
+    for name, kind in zip(("rows", "names", "more"), OLD_KINDS, strict=True):
         at[name] = Address("bench", imported_source(ref, kind))
         bench.put(at[name].source, name.encode())
     for name in erased:

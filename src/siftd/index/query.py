@@ -6,7 +6,8 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -14,9 +15,11 @@ from typing import Any, Literal
 from ftsvec import Embedder, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
+from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent
-from siftd.ids import imported_ref, normalize_workspace_path
+from siftd.capture.vault import erased_from
+from siftd.ids import canonical_sid, imported_ref, normalize_workspace_path, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
     AmbiguousPrefixError,
@@ -47,8 +50,9 @@ from siftd.index._query_stats import (
     build_workspaces_list,
     unread_logs,
 )
-from siftd.index._rules import ASIDE_TAGS, parse_date_bound
+from siftd.index._rules import ASIDE_TAGS, parse_date_bound, said_only_in
 from siftd.index.changes import (
+    SourceEntry,
     decode_source_entry,
     inc_state_key,
     parse_inc_state,
@@ -58,18 +62,21 @@ from siftd.index.changes import (
 )
 from siftd.index.fingerprints import (
     UnreadableAccount,
+    fold_old_conversation,
     harness_versions,
     legacy_digest,
     scan_account,
     scan_vault_fingerprints,
 )
+from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import legacy_tags_to_events
 from siftd.index.workspaces import project_names
-from siftd.legacy.reader import read_legacy_watermark
+from siftd.legacy.reader import LegacySession, read_legacy_watermark
 from siftd.paths import account_dirs, pricing_override_file
+from siftd.pricing import PricingTable
 
 __all__ = [
     "AmbiguousPrefixError",
@@ -852,6 +859,7 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
     return {folder: places[path] for folder, path in asked.items()}
 
 
+_NO_PRICES = PricingTable(())
 _UNNOTED = "the index does not say where its conversations came from; run 'siftd ingest'"
 
 
@@ -990,10 +998,10 @@ class OldShare:
     """What an account's part of the index has to do with ``siftd.db``: its conversations, by reference."""
 
     only_there: frozenset[str]  # the index takes them from it, as nothing else has them
-    #: A log in the vault is about them, or what another machine imported, and nothing this one imported says what
-    #: siftd.db called them. The rest of what the vault is about is among them, also what siftd.db never knew.
-    unnamed: frozenset[str]
+    in_vault: frozenset[str]  # a log is about them, or what was imported before, also of what siftd.db never knew
+    erased: frozenset[str]  # something was erased from a source that is about them, or all of it
     empty: frozenset[str]  # nobody said anything in them or tagged them, so they are not in the index
+    imported: frozenset[str]  # the vault sources that this machine imported, also those erased since
     tags: tuple[AnnotationEvent, ...]  # what it says of the tags of all but the last
 
 
@@ -1021,34 +1029,70 @@ def shares_of_old_database(
         return None
     shares = {}
     for account, state in states.items():
+        vault = vault_dir
         if account is None or over is None:
-            now = scan_vault_fingerprints(vault_dir).fingerprints
+            now = scan_vault_fingerprints(vault).fingerprints
         else:
             try:
-                dirs = account_dirs(over, account)
+                vault, tags = account_dirs(over, account)
             except ValueError:
                 continue  # Only siftd.db names it, and no folder can be called that.
             try:
-                now = scan_account(account, *dirs).fingerprints
+                now = scan_account(account, vault, tags).fingerprints
             except UnreadableAccount:
                 return None  # It could be read then.
         noted = source_fingerprints_from_state(state["sources"])
         # Of a log whose files are damaged none is noted, for every ingest is to try it: nothing in it was taken for so.
         now = {key: "" if noted.get(key) == "" else fingerprint for key, fingerprint in now.items()}
         at = {key: split_source_key(key) for key in now}
-        imported = {key: ref for key, (by, source) in at.items() if by == device and (ref := imported_ref(source))}
+        imported = {key: source for key, (by, source) in at.items() if by == device and imported_ref(source)}
         if any(key in noted or key not in imported for key, _ in now.items() ^ noted.items()):
             return None
-        entries = [decode_source_entry(split_source_key(key)[1], raw) for key, raw in state["sources"].items()]
-        in_vault = {ref for entry in entries if not entry.erased for ref in entry.refs}
+        entries = {at[key]: decode_source_entry(at[key][1], raw) for key, raw in state["sources"].items()}
+        in_vault = {ref for entry in entries.values() if not entry.erased for ref in entry.refs}
         there = only_there.get(account, set())
         shares[account] = OldShare(
             only_there=frozenset(there),
-            unnamed=frozenset(in_vault - there - {*imported.values()}),
+            in_vault=frozenset(in_vault - there),
+            erased=frozenset(_with_something_erased(vault, entries)),
             empty=frozenset(ref for ref, (_why, _old, kept) in state["unsaid"].items() if not kept) - in_vault,
+            imported=frozenset(imported.values()),
             tags=tuple(e for e in legacy_tags_to_events(state["legacy_tags"]) if e.target in there | in_vault),
         )
     return shares
+
+
+def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], SourceEntry]) -> Iterator[str]:
+    """The conversations that a source says something of, by ``entries``, from which something was erased."""
+    for at in erased_from(Reader(vault_dir)) if (vault_dir / "vault.json").is_file() else ():
+        yield from entries[at].refs if at in entries else ()
+        if (ref := imported_ref(at[1])) is not None:
+            yield ref
+
+
+def only_in_old_database(
+    index_path: Path, copies: Iterable[LegacySession], *, account: str | None
+) -> Iterator[tuple[str, Counter[str]]]:
+    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say something the
+    index does not: the reference, and the texts. That is so where a harness cut its log, or wrote it anew, before siftd
+    kept it."""
+    with ro_connection(index_path) as conn:
+        for copy in copies:
+            ref = session_ref(copy.harness, canonical_sid(copy.harness, copy.conversation.external_id))
+            kept = [
+                str(told)
+                for row in conn.execute(
+                    "SELECT e.tool_input, e.tool_result, c.content FROM events e "
+                    "LEFT JOIN event_content c ON c.event_id = e.id WHERE e.session_id = ?",
+                    (session_id(ref, account=account),),
+                )
+                for told in row
+                if told is not None
+            ]
+            if texts := said_only_in(said_in(copy.conversation), kept):
+                old = fold_old_conversation(copy, _NO_PRICES, ref=ref, kind="legacy", at=(None, ""), account=account)
+                if not old.nothing_in:
+                    yield ref, texts
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:

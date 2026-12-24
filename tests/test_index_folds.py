@@ -9,6 +9,7 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
@@ -42,6 +43,7 @@ from hypothesis import strategies as st
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
+    OLD_MORE,
     OLD_NAMES,
     OLD_ROWS,
     canonical_sid,
@@ -85,7 +87,9 @@ from siftd.index._rules import (
     person_opening,
     safe_instant,
     safe_utc_z,
+    said_only_in,
     shell_tag_for_call,
+    texts_of,
     to_utc,
     unrecorded_file_note,
 )
@@ -126,7 +130,7 @@ from siftd.index.changes import (
     with_retries_due,
 )
 from siftd.index.columns import encode_columns
-from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.folds import FoldedSession, fold_conversation, said_in
 from siftd.index.ledger import UNNAMED, LedgerEntry, is_news, ledger_entries, reason_name
 from siftd.index.lineage import (
     LinkRow,
@@ -1465,6 +1469,18 @@ def test_fold_is_deterministic_and_blind_to_dict_order(case: tuple[Conversation,
 
 @given(case=_FOLD_ST)
 @settings(max_examples=50, deadline=None)
+def test_what_is_said_in_a_conversation_is_what_the_index_keeps_of_it(
+    case: tuple[Conversation, dict[str, Any]],
+) -> None:
+    conv, kw = case
+    folded = fold_conversation(conv, **kw)
+    of_tools = [event[side] for event in folded.events for side in ("tool_input", "tool_result")]
+    kept = [*(row["content"] for row in folded.event_content), *(told for told in of_tools if told is not None)]
+    assert Counter(said_in(conv)) == Counter(kept)
+
+
+@given(case=_FOLD_ST)
+@settings(max_examples=50, deadline=None)
 def test_fold_emits_one_safe_distinct_event_per_node_in_document_order(
     case: tuple[Conversation, dict[str, Any]],
 ) -> None:
@@ -2133,6 +2149,64 @@ def test_parse_model_name_is_idempotent_on_its_own_names(
 def test_parse_model_name_keeps_the_maker_of_its_own_names(raw: str) -> None:
     name, creator = parse_model_name(raw)
     assert name is None or parse_model_name(name) == (name, creator)
+
+
+_TOLD = st.recursive(
+    st.none() | st.booleans() | st.integers(0, 12) | st.text(alphabet="ab1 é\n", max_size=3),
+    lambda inner: st.lists(inner, max_size=3)
+    | st.dictionaries(st.sampled_from(["type", "text", "content", "source", "filtered_reason"]), inner, max_size=3),
+    max_leaves=6,
+)
+
+
+def _told(value: Any) -> Iterator[str]:
+    if isinstance(value, (dict, list)):
+        for inner in value.values() if isinstance(value, dict) else value:
+            yield from _told(inner)
+    elif value not in (None, True, False) or type(value) is int:
+        yield from [text] if (text := str(value).strip()) else []
+
+
+@given(alone=st.lists(_TOLD, max_size=3), both=st.lists(_TOLD, max_size=3), more=st.lists(_TOLD, max_size=3))
+@settings(max_examples=300, deadline=None)
+def test_what_one_of_two_copies_says_alone_is_every_text_the_other_has_fewer_of(
+    alone: list[Any], both: list[Any], more: list[Any]
+) -> None:
+    """Whatever the blocks are called and however they are nested, and in any order. It is what is lost with a copy."""
+    one, other = [dump_json(told) for told in (*alone, *both)], [dump_json(told) for told in (*both[::-1], *more)]
+    assert texts_of(one) == Counter([*_told(alone), *_told(both)])
+    assert said_only_in(one, other) == Counter(_told(alone)) - Counter(_told(more))
+    assert not said_only_in(one, one) and said_only_in(one, []) == texts_of(one)
+
+
+@given(
+    data=st.text(alphabet="AZaz09+/", min_size=500, max_size=520),
+    media=st.sampled_from(["image/png", "application/pdf"]),
+    beside=st.sampled_from(["", "It says 3 errors"]),
+    kind=st.sampled_from(["image", "document", "input_image", "text"]),
+)
+@settings(max_examples=60, deadline=None)
+def test_what_siftd_0_17_wrote_in_place_of_a_picture_says_nothing(
+    data: str, media: str, beside: str, kind: str
+) -> None:
+    """0.17 kept no picture and no binary file of a tool's result, and wrote what it had left out. A log has the thing
+    itself, so there siftd.db says less, not more. What it says beside it counts, and so does what only looks alike."""
+    source = {"type": "base64", "media_type": media, "data": data}
+    size = {"original_size": len(data), "filtered_reason": "binary_content"}
+    filtered = {"type": "filtered", "original_type": "base64", "media_type": media, **size}
+    if kind == "text":
+        log: Any = {"content": data, "note": beside}
+        old: Any = {**log, "content": "[base64 content filtered]", **size, "filtered_reason": "base64_content"}
+    else:
+        picture = {"image_url": f"data:{media};base64,{data}"} if kind == "input_image" else {"source": source}
+        log = {"content": [{"type": kind, **picture}, {"type": "text", "text": beside}]}
+        old = {"content": [{"type": kind, "source": filtered}, {"type": "text", "text": beside}]}
+    assert not said_only_in([dump_json(old)], [dump_json(log)])
+    assert not texts_of([dump_json(filtered)])
+    lacks = {"content": [{"type": kind}, {"type": "text"}]}
+    assert said_only_in([dump_json(old)], [dump_json(lacks)]) == Counter([beside] if beside else [])
+    alike = {**filtered, "filtered_reason": ["spam"]}
+    assert texts_of([dump_json(alike)]) == Counter(["filtered", "base64", media, str(len(data)), "spam"])
 
 
 @given(text=st.text(alphabet=" ab…\n", max_size=14), limit=st.integers(1, 10))
@@ -3037,7 +3111,7 @@ def test_changes_rules_examples() -> None:
     assert erased_refs_for("claude_code", "claude_code/", "bad id") == ()
     ref = "session:claude_code/sess-1"
     assert erased_refs_for(OLD_ROWS, imported_source(ref)) == (ref,)
-    assert erased_refs_for(OLD_NAMES, imported_source(ref, OLD_NAMES)) == ()
+    assert [erased_refs_for(kind, imported_source(ref, kind)) for kind in (OLD_NAMES, OLD_MORE)] == [(), ()]
 
     # Cross-device erasure expansion
     k_er, k_peer, k_other = (
