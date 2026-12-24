@@ -135,6 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `siftd ingest --import`, which took in the exports of ChatGPT, Claude and Gemini Apps, is not in this release; it is to come back in 0.19. What 0.17 imported stays: `siftd db import` takes it over from `siftd.db` like the rest. Keep your export files, and the folder `~/.local/share/siftd/mirror`, until then.
 - The checks and fixes of `siftd doctor`: `doctor run`, `doctor list`, `doctor fix`, `--strict` and the rest. What they repaired is made anew by an ingest. A script that went by the exit code of `--strict` reads `ok` in `siftd doctor --json`.
 - The mode of `siftd serve` in which a caller sees only their own conversations, and all that was kept for it: `[serve.auth] read_all_scopes`, a map and neighbours for each owner, and an owner on every other question the index answers. The global `--owner` and the MCP server's owner went with it.
 
