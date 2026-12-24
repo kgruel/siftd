@@ -151,18 +151,18 @@ def append_annotation(
         at=at if at is not None else format_utc_instant(),
         by=by,
     )
-    annotations_dir.mkdir(parents=True, exist_ok=True)
-    log_path = device_log_path(annotations_dir, device)
-    line = ev.to_json_line()
-    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        os.write(fd, line)
-        os.fsync(fd)
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+    append_annotations(annotations_dir, device, [ev])
     return ev
+
+
+def append_annotations(annotations_dir: Path, device: str, events: Iterable[AnnotationEvent]) -> None:
+    """Append several, a line at a time and with one wait for the disk. Cut off, it leaves the first of them."""
+    annotations_dir.mkdir(parents=True, exist_ok=True)
+    with device_log_path(annotations_dir, device).open("ab", buffering=0) as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
+        for event in events:
+            log.write(event.to_json_line())
+        os.fsync(log.fileno())
 
 
 def read_device_log(path: Path) -> list[AnnotationEvent]:

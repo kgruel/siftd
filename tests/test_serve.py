@@ -81,6 +81,7 @@ from siftd.serve.app import create_app  # noqa: E402
 from siftd.serve.origin import configured_hosts, refusal  # noqa: E402
 from siftd.serve.refresh import Refresher  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
+from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
 from siftd.surface.remote import ASKED_AT_ONCE, HttpSide, Remote, RemoteError  # noqa: E402
@@ -1496,6 +1497,76 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
 
 
+def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pushed to a server that is meant to hold its project, by the project the index gives it, and pulled from there
+    with its tags. Erased by its owner on the server, it is gone everywhere, and siftd.db does not bring it back."""
+    config, hub = tmp_path / "config.toml", tmp_path / "hub"
+    app, updates = _sync_server(hub, audience="siftd", updates=True)
+
+    def siftd(machine: str, *argv: str) -> Any:
+        out, err, root = io.StringIO(), io.StringIO(), tmp_path / machine
+        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
+        named |= {"vectors": "vectors", "legacy-db": "siftd.db"}
+        args = [*(f"--{flag}={root / name}" for flag, name in named.items()), f"--config={config}", "--json"]
+        assert main([*args, f"--device={machine}", *argv], stdout=out, stderr=err) == 0, err.getvalue()
+        return json.loads(out.getvalue())
+
+    def listed(machine: str, project: str) -> list[dict[str, Any]]:
+        rows = siftd(machine, "query", "-n", "0", "--set-aside")["conversations"]
+        return [row for row in rows if row["project"] == project]
+
+    (tmp_path / "laptop").mkdir()
+    build_rich_v16_db(tmp_path / "laptop" / "siftd.db")
+    (tmp_path / "logs").mkdir()
+    said = {"type": "user", "uuid": "u1", "cwd": "/proj/shared", "timestamp": "2026-06-05T14:00:00Z"}
+    (tmp_path / "logs" / "bob-shared.jsonl").write_text(json.dumps({**said, "message": {"content": "Late"}}) + "\n")
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        token = _mint_jwt("ada", scopes="siftd:read siftd:write")
+        config.write_text(
+            f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["shared"]\n[auth]\ntoken = "{token}"\n'
+        )
+        siftd("laptop", "ingest", "--skip-capture", "--no-atlas")
+        before = listed("laptop", "shared")
+        assert len(before) == 4 and siftd("laptop", "db", "push", "hub")["sessions"] == 0
+        assert siftd("laptop", "db", "import")["conversations"] == 7
+
+        sent = siftd("laptop", "db", "push", "hub")
+        assert (sent["sessions"], sent["held_back"], sent["mixed"]) == (4, 0, 0)
+        assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
+        assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))
+        assert siftd("bench", "db", "pull", "hub")["sessions"] == 4
+        assert listed("bench", "shared") == before == listed("laptop", "shared")
+
+        # The log of one turns up after all: it is what is listed, and neither it nor the rows are held back
+        siftd("laptop", "capture", "--path", str(tmp_path / "logs" / "bob-shared.jsonl"), "--force")
+        siftd("laptop", "ingest", "--skip-capture", "--no-atlas")
+        assert [len(listed(m, "shared")) for m in ("laptop", "bench")] == [4, 4]
+        sent = siftd("laptop", "db", "push", "hub")
+        assert (sent["sessions"], sent["held_back"]) == (1, 0)
+        assert siftd("laptop", "db", "push", "hub")["bytes"] == 0
+
+        anyio.run(updates.updated)
+        gone = {session_id(session_ref("claude_code", sid)) for sid in ("alice-parent", "alice-parent.a101")}
+        theirs = session_id(session_ref("claude_code", "alice-parent"), account="ada")
+        headers = {"Authorization": f"Bearer {token}"}
+        done = client.post(f"/api/v1/conversations/{theirs}/erase", json={"agents": True}, headers=headers).json()
+        assert (len(done["erased"]), done["in_old_database"], done["indexed"]) == (2, [], True)
+        told = siftd("laptop", "db", "pull", "hub")["erased"]
+        assert [(log["device"], log["source"], log["by"]) for log in told] == [
+            ("laptop", "claude_code/alice-parent", "ada"),
+            ("laptop", "claude_code/alice-parent.a101", "ada"),
+        ]
+        siftd("bench", "db", "pull", "hub")
+        for machine in ("laptop", "bench"):
+            siftd(machine, "rebuild", "--no-atlas")
+            assert not gone & {row["id"] for row in listed(machine, "shared")}, machine
+            assert len(listed(machine, "shared")) == 2
+
+
 class _Kept:
     """A client that outlives whoever closes it."""
 
@@ -1621,14 +1692,27 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     legacy, idx = tmp_path / "legacy.db", tmp_path / "index.db"
     meta = build_rich_v16_db(legacy)
     idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", legacy_db=legacy, build_atlas=False)
-    app = create_app(index_path=idx, vault_dir=tmp_path / "vault", accounts_dir=tmp_path / "accounts")
+    ctx = CallContext(idx, tmp_path / "vault", tmp_path / "tags", tmp_path / "vectors", legacy, device="hub")
+    app = create_app(index_path=idx, vault_dir=ctx.vault_dir, accounts_dir=tmp_path / "accounts", legacy_db=legacy)
     with TestClient(app=app) as client:
         assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any"}}
         told = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={"agents": False})
         assert (told.status_code, told.json()["kind"]) == (409, "old_database")
         met = client.get(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase").json()
         assert met == {"agents": 0, "also_kept_by": [], "refused": told.json()}
-        assert idx_query.resolve_session_id(idx, meta["codex_legacy_id"])
+        codex = idx_query.resolve_session_id(idx, meta["codex_legacy_id"])
+        assert codex and "`siftd db import`" in told.json()["error"]
+
+        # Imported, it can be erased; siftd.db has the text until it is put away, and that is said
+        import_old_database(ctx)
+        done = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={})
+        assert (done.status_code, done.json()["erased"], done.json()["in_old_database"]) == (200, [codex], [codex])
+        idx_rebuild.rebuild_index(index_path=idx, vault_dir=ctx.vault_dir, legacy_db=legacy, build_atlas=False)
+        assert idx_query.resolve_session_id(idx, meta["codex_legacy_id"]) is None
+        legacy.unlink()
+        done = client.post(f"/api/v1/conversations/{meta['unpriced_legacy_id']}/erase", json={}).json()
+        assert (len(done["erased"]), done["in_old_database"]) == (1, [])
+    shutil.rmtree(ctx.vault_dir)
 
     # Aider keeps every conversation of a folder in one file
     log = tmp_path / "repo" / ".aider.chat.history.md"

@@ -1,4 +1,4 @@
-"""``siftd db``: back up what siftd keeps, and push it to a server or pull it from one."""
+"""``siftd db``: back up what siftd keeps, push it to a server or pull it from one, and take in the old database."""
 
 from __future__ import annotations
 
@@ -7,9 +7,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO
 
+from rawcask import VaultError
+
 from siftd.capture.exchange import ExchangeError
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface.backup import BackupResult, back_up
+from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import render_json
@@ -60,10 +63,71 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         parents=[shared],
     )
     pull.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
+    old = commands.add_parser(
+        "import",
+        help="Take in what only siftd.db has, the database of siftd 0.17, so that it can be put away",
+        description=(
+            "Take into the vault what only siftd.db has, the database of siftd 0.17 and earlier: the conversations "
+            "whose logs are gone, the ids by which it knew the others, and the tags. siftd shows those conversations "
+            "already, but reads them from that file every time, and cannot erase, push or pull them; from then on they "
+            "are as any other. It needs an index that is up to date, so run `siftd ingest` first. siftd.db is only "
+            "read. What was imported already is not imported again, so an import that was cut off is finished by the "
+            "next. When the command says that siftd no longer needs siftd.db, delete the file or put it away; until "
+            "you do, it still holds the text of conversations you erase. What siftd has no use for any more stays in "
+            "there: which searches were run, pins, and tags on folders and single exchanges."
+        ),
+        parents=[shared],
+    )
+    old.add_argument("--dry-run", action="store_true", help="Say what would be imported, and import nothing")
 
 
 def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
-    return (_back_up if ns.db_command == "backup" else _exchange)(ns, ctx, stdout=stdout, stderr=stderr)
+    command = {"backup": _back_up, "import": _import}.get(ns.db_command, _exchange)
+    return command(ns, ctx, stdout=stdout, stderr=stderr)
+
+
+def _import(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+    try:
+        done = import_old_database(ctx, dry_run=ns.dry_run)
+    except (ValueError, VaultError, IndexUnavailableError, IndexBusyError, OSError) as exc:
+        stderr.write(f"error: {exc}\n")
+        return 1
+    for remainder in done.notes:
+        stderr.write(f"warning: {remainder.note}\n")
+    for why, count in done.left.items():
+        stderr.write(f"warning: {_conversations(count)} stay{'s' * (count == 1)} in siftd.db alone: {why}\n")
+    if ns.out_json:
+        stdout.write(render_json(asdict(done)) + "\n")
+    elif not ns.quiet:
+        stdout.write("\n".join(_said_of_import(done, ctx)) + "\n")
+    return 1 if done.left else 0
+
+
+def _size(count: int) -> str:
+    return f"{count / 2**20:,.1f} MiB" if count >= 2**20 // 10 else f"{count / 2**10:,.1f} KiB"
+
+
+def _conversations(count: int) -> str:
+    return f"{count:,} conversation{'' if count == 1 else 's'}"
+
+
+def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
+    verb, size = "Would import" if done.dry_run else "Imported", f", {_size(done.size)}" if done.size else ""
+    lines = []
+    if done.conversations:
+        lines.append(f"{verb} {_conversations(done.conversations)} that nothing but siftd.db had{size}")
+    if done.names:
+        lines.append(f"{verb} the old ids of {_conversations(done.names)} that siftd has a log of")
+    if done.tags:
+        lines.append(f"{verb} {done.tags:,} tag{'' if done.tags == 1 else 's'}")
+    not_needed = not done.left and not (done.dry_run and lines)
+    if not lines:
+        lines.append("Nothing to import")
+    if done.empty:
+        lines.append(f"Left out {_conversations(done.empty)} in which nobody said anything, as siftd does everywhere")
+    if not_needed:
+        lines.append(f"siftd does not need {ctx.legacy_db} any more: you can delete it, or put it away")
+    return lines
 
 
 def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
@@ -127,7 +191,7 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
 
 def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     what = f"{done.sessions:,} session{'' if done.sessions == 1 else 's'}" if done.sessions else "tags or erasures"
-    size = f"{done.size / 2**20:,.1f} MiB" if done.size >= 2**20 // 10 else f"{done.size / 2**10:,.1f} KiB"
+    size = _size(done.size)
     if isinstance(done, Pulled):
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
         for log in done.erased:

@@ -30,12 +30,16 @@ def _not_erased(exc: Exception) -> Response:
 
 
 @get("/api/v1/conversations/{id:str}/erase")
-async def erasure_route(request: Request, index_path: Path, id: str, agents: bool | None = None) -> Response:
+async def erasure_route(
+    request: Request, index_path: Path, legacy_db: Path | None, id: str, agents: bool | None = None
+) -> Response:
     """What the POST would meet, for whoever may send it: nobody can take an erasure back, so a page says first who
     else keeps the conversation and whether it can be erased."""
     only_of = owner_filter(request, Access.ERASE)
     try:
-        plan = await asyncio.to_thread(plan_erasure, id, index_path=index_path, agents=agents, only_of=only_of)
+        plan = await asyncio.to_thread(
+            plan_erasure, id, index_path=index_path, legacy_db=legacy_db, agents=agents, only_of=only_of
+        )
     except (PermissionError, FileNotFoundError) as exc:
         return _not_erased(exc)
     return Response(
@@ -53,6 +57,7 @@ async def erase_route(
     index_path: Path,
     vault_dir: Path,
     accounts_dir: Path,
+    legacy_db: Path | None,
     device: str,
     updated: Callable[[], Awaitable[bool]],
     id: str,
@@ -73,6 +78,7 @@ async def erase_route(
             index_path=index_path,
             vault_dir=vault_dir,
             accounts_dir=accounts_dir,
+            legacy_db=legacy_db,
             device=device,
             agents=agents,
             by=erased_by(request),

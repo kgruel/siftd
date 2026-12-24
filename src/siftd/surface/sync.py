@@ -109,7 +109,7 @@ def choose(logs: Iterable[CapturedLog], placed: Mapping[str, Placed], names: Col
 
 def _sessions(moved: Moved) -> int:
     logs = {(device, classify_vault_source(source_of(log))) for device, log in moved.logs if log.startswith("sources/")}
-    return sum(layout is not None and layout.kind == "primary" for _, layout in logs)
+    return sum(layout is not None and layout.holds_conversation for _, layout in logs)
 
 
 def own_store(ctx: CallContext) -> Store:

@@ -20,7 +20,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -35,11 +35,12 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Reader, Vault
+from rawcask.address import disk_name
 from verify.helpers import DAMAGES, damage_account
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
-from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import StoresGoneError
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
@@ -60,6 +61,8 @@ from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.paths import account_dirs
+from siftd.surface.importing import OldImport, import_old_database
+from siftd.surface.ops import CallContext
 
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
 PEOPLE = ("ada@example.org", "Bob B")  # who may have an account; the old database knows zoë too
@@ -214,6 +217,42 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
         return out
     finally:
         conn.close()
+
+
+def said_of_everything(index_path: Path) -> dict[str, Any]:
+    """All that an index says but for where each conversation comes from, and in how many files that is."""
+    said: dict[str, Any] = {**dump_normalized_index(index_path), **_snapshot_read_api(index_path)}
+    del said["index_meta"]
+    counts = {what: count for what, count in said["stats"]["counts"].items() if what != "ingested_files"}
+    said["stats"] = {**said["stats"], "counts": counts}
+    with contextlib.closing(open_index_ro(index_path)) as conn:
+        columns = [name for (name,) in conn.execute("SELECT name FROM pragma_table_info('sessions')")]
+    whence = [columns.index(name) for name in ("source_kind", "source_device", "source_ref")]
+    said["sessions"] = [tuple(cell for i, cell in enumerate(row) if i not in whence) for row in said["sessions"]]
+    return said
+
+
+def assert_still_says(index_path: Path, said: dict[str, Any]) -> None:
+    now = said_of_everything(index_path)
+    assert [key for key in said if now[key] != said[key]] == []
+
+
+class _CutOff(BaseException):
+    """What a test stops an import with."""
+
+
+@contextlib.contextmanager
+def _cut_off(after: int) -> Iterator[None]:
+    """Whatever is put in a vault after so many comes to nothing, as when the import is killed there."""
+    put, left = Vault.put, iter(range(after))
+
+    def until(self: Vault, *args: Any, **kw: Any) -> Any:
+        if next(left, None) is None:
+            raise _CutOff
+        return put(self, *args, **kw)
+
+    with patch.object(Vault, "put", until), contextlib.suppress(_CutOff):
+        yield
 
 
 def _snapshot_read_api(index_path: Path) -> dict[str, Any]:
@@ -799,11 +838,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
             build_atlas=False,
         )
 
-    @initialize(mode=st.sampled_from(["vault_only", "vault_and_legacy"]), server=st.booleans())
-    def seed_initial(self, mode: str, server: bool) -> None:
+    @initialize(
+        mode=st.sampled_from(["vault_only", "vault_and_legacy", "imported", "imported_and_put_away"]),
+        server=st.booleans(),
+        cut_after=st.sampled_from([None, 1, 2]),
+    )
+    def seed_initial(self, mode: str, server: bool, cut_after: int | None) -> None:
         if server:
             self.accounts_dir.mkdir()
-        if mode == "vault_and_legacy":
+        if mode != "vault_only":
             self.legacy_db = self.root / "siftd.db"
             self._init_legacy_db()
         else:
@@ -818,6 +861,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._oracle_checked = True
         if server:
             self._push_first(PEOPLE[0], "git@example:org/alpha-b.git", sync_now=True)
+        if mode.startswith("imported"):
+            self._import_and_compare(cut_after, ingest_then=False, put_away=mode == "imported_and_put_away")
 
     @rule(whose=st.sampled_from(PEOPLE), remote=st.sampled_from(REMOTES), sync_now=st.sampled_from([True, True, False]))
     def account_appears(self, whose: str, remote: str | None, sync_now: bool) -> None:
@@ -984,8 +1029,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         conn = sqlite3.connect(self.legacy_db)
         try:
             for external_id, workspace, day, hour, owner, tag in (
-                (shadow, "/work/alpha", 2, 10, PEOPLE[0], "legacy-seed"),
+                (shadow, "/work/alpha", 2, 10, PEOPLE[0], "siftd:derivative"),
                 ("claude_code::legacy-only-0", "/work/gamma", 2, 9, PEOPLE[1], "legacy-seed"),
+                ("claude_code::legacy-only-1", "/work/alpha", 3, 9, None, "bug"),
                 (older, "/work/beta", 4, 9, None, None),
             ):
                 self._insert_legacy_conv(
@@ -1721,7 +1767,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         ),
         pick=st.integers(0, 30),
         owner=st.sampled_from([*PEOPLE, "zoë", None]),
-        tag=st.sampled_from(["legacy-seed", "bug", "perf", "ship"]),
+        tag=st.sampled_from(["legacy-seed", "bug", "perf", "ship", "siftd:derivative"]),
         branch=st.sampled_from(["main", "legacy/branch", "hotfix"]),
         ws=st.sampled_from(WORKSPACES),
         sync_now=st.booleans(),
@@ -1872,6 +1918,106 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._live_tag(device, action, old_name=old_name, new_name=f"ren-{self._bump_seq()}")
         else:
             self._live_tag(device, action, tag_name=old_name)
+
+    def _import(self) -> OldImport:
+        assert self.legacy_db is not None
+        return import_old_database(
+            CallContext(
+                index_path=self.index_path,
+                vault_dir=self.stores[None].vault_dir,
+                annotations_dir=self.stores[None].ann_dir,
+                vectors_dir=self.root / "vectors",
+                legacy_db=self.legacy_db,
+                accounts_dir=self.accounts_dir,
+                device=SERVER,
+                config_path=self.root / "no-config.toml",
+            )
+        )
+
+    @precondition(lambda self: self.legacy_db is not None)
+    @rule(cut_after=st.sampled_from([None, None, 0, 1, 3]), ingest_then=st.booleans(), put_away=st.booleans())
+    def import_the_old_database(self, cut_after: int | None, ingest_then: bool, put_away: bool) -> None:
+        """``siftd db import``. The index says after it what it said before, also once siftd.db is put away, and one
+        that is cut off changes nothing the index says either: the next one finishes it. Of an account that nobody can
+        read it leaves everything, and says so."""
+        self._import_and_compare(cut_after, ingest_then=ingest_then, put_away=put_away)
+
+    def _import_and_compare(self, cut_after: int | None, *, ingest_then: bool, put_away: bool) -> None:
+        assert self.legacy_db is not None
+        if not self.synced or self._inc_state_dropped:
+            self._ingest()
+        said = said_of_everything(self.index_path)
+        if cut_after is not None:
+            with _cut_off(cut_after):
+                self._import()
+            if ingest_then:
+                self._ingest()
+            assert_still_says(self.index_path, said)
+        done = self._import()
+        with contextlib.closing(sqlite3.connect(self.legacy_db)) as conn:
+            owners = {owner for (owner,) in conn.execute("SELECT DISTINCT user_id FROM conversation_owners")}
+        assert bool(done.left) == bool(owners & self.broken.keys())
+        assert_still_says(self.index_path, said)
+        again = self._import()
+        assert (again.conversations, again.names, again.tags, again.size) == (0, 0, 0, 0)
+        self._oracle_checked = False
+        if put_away and not done.left:
+            self.legacy_db.unlink()
+            self._ingest()
+            assert_still_says(self.index_path, said)
+            self.legacy_db = None
+
+    def _imported(self) -> list[tuple[str, str]]:
+        """The device and the source of all that was imported into the store at hand and is still there."""
+        vault = Reader(self.here.vault_dir)
+        found = [at for at in vault.sources() if imported_ref(at.source) and not vault.generation(at).erased]
+        return [(at.device, at.source) for at in found]
+
+    @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def erase_what_was_imported(self, pick: int, sync_now: bool) -> None:
+        """It is gone as any other conversation, and does not come out of siftd.db again."""
+        if not (there := self._imported()):
+            return
+        device, source = there[pick % len(there)]
+        vault = Vault(self.here.vault_dir, device)
+        erase_source(vault, Address(device, source), reason="oracle: erase what was imported", gc=True)
+        self._finish_durable_change(sync_now)
+        if sync_now and source.startswith(f"{OLD_ROWS}/"):
+            with contextlib.closing(open_index_ro(self.index_path)) as conn:
+                listed = conn.execute(
+                    "SELECT 1 FROM sessions WHERE canonical_ref = ? AND owner IS ?",
+                    (imported_ref(source), self.here.name),
+                ).fetchone()
+            assert listed is None
+
+    @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def what_was_imported_goes_from_the_vault(self, pick: int, sync_now: bool) -> None:
+        """As after an older backup was put back: siftd.db has it still, or nothing has."""
+        if there := self._imported():
+            device, source = there[pick % len(there)]
+            (self.here.vault_dir / "devices" / device / "sources" / f"{disk_name(source)}.jsonl").unlink()
+            self._finish_durable_change(sync_now)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        device=st.sampled_from(DEVICES),
+        ws=st.sampled_from(WORKSPACES),
+        turns=st.integers(0, 2),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def log_of_an_imported_conversation_turns_up(
+        self, pick: int, device: str, ws: str, turns: int, sync_now: bool
+    ) -> None:
+        """Captured after all, or pushed from another machine: the log is what counts from then on."""
+        refs = [ref for _, source in self._imported() if (ref := imported_ref(source)) and "claude_code/legacy" in ref]
+        if not refs:
+            return
+        sid = refs[pick % len(refs)].partition("/")[2]
+        sess = self.here.vault_sessions.setdefault(
+            sid, _VaultSession(sid=sid, harness="claude_code", workspace=ws, day=2, hour=9, opens=OPENS[0])
+        )
+        self._write_and_capture_copy(sess, device=device, origin="origin", turns=turns, git_remote=None, branch="main")
+        self._finish_durable_change(sync_now)
 
     def _live_tag(self, device: str, action: str, **what: Any) -> dict[str, Any]:
         """Tag as whoever asks, on a server always by the server, under its one name. It is refused over an account

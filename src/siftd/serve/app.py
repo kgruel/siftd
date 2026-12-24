@@ -198,6 +198,7 @@ def create_app(
     annotations_dir: Path | None = None,
     accounts_dir: Path | None = None,
     vectors_dir: Path | None = None,
+    legacy_db: Path | None = None,
     device: str | None = None,
     auth_config: dict[str, Any] | None = None,
     ui_dir: Path | None = None,
@@ -211,6 +212,7 @@ def create_app(
     Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
     ``live`` reads this machine's session logs; without one the live routes say there is nothing live. A tag is
     written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
+    ``legacy_db`` is the ``siftd.db`` whose conversations are in the index too, to say whose text is still in there.
     ``refresher`` brings the index up to date after a push; without one, that is somebody else's to do.
     ``names`` are those a server without sign-in is reached by, besides loopback and addresses: whoever puts the
     application on a socket gives them, and it answers to no other.
@@ -267,6 +269,7 @@ def create_app(
             "annotations_dir": Provide(_const(resolved_annotations)),
             "accounts_dir": Provide(_const(resolved_accounts)),
             "vectors_dir": Provide(_const(resolved_vectors)),
+            "legacy_db": Provide(_const(legacy_db)),
             "device": Provide(_const(resolved_device)),
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
