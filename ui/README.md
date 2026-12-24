@@ -856,11 +856,11 @@ kept glows (pyrite). Geometry never changes between the two; only the material d
 
 ### What Kyle has settled
 
-He said these from the running app. They come before any rule of taste in this file, and a
-change that touches one is his to make.
+Kyle said these from the running app. They come before any rule of taste in this file, and a
+change that touches one is theirs to make.
 
-- He loves the identity, the motion, `PLATE` and the sound. There is one identity: a choice of
-  three (`Stark`, `Instrument`, `Folio`) was proposed and not built, and is a question for him.
+- They love the identity, the motion, `PLATE` and the sound. There is one identity: a choice of
+  three (`Stark`, `Instrument`, `Folio`) was proposed and not built, and is a question for them.
 - The pan's first floor was "busy and hard on the eyes". So the panel joints are a small cross
   at every fifth intersection, the tie holes are at about a tenth of the ink, and nothing is
   drawn behind the head's text.
@@ -876,7 +876,7 @@ change that touches one is his to make.
   strip: it is not pressable, its hidden text names what it stands for, and `by:` or `via:`
   typed reaches them.
 - The assay's prose was locked, and is open again since December 22, 2026: its words change with
-  the rest, to the list he approved that day ("Words").
+  the rest, to the list they approved that day ("Words").
 - Of the atlas: "I love the atlas concept, even if it seems slightly sparse at the moment."
 
 ### Colour
@@ -1210,6 +1210,10 @@ repository with every commit that changes it: that is why none is committed.
 - **To go to another revision of Exact**: change `exact.rev`, and the `exact-builder` image that
   `.gitlab-ci.yml` names, which has Exact ready for the container image. `./dev ui` says when
   its checkout is at another revision, and refuses to build with that in CI.
+- **Two of Exact's own files, `markdown.wasm` and `grant-admission.js`, may differ by a few
+  bytes** (18 at most, so far) between a fresh checkout of one revision and one long in use.
+  Nobody knows why. All the others, and all that is siftd's, came out byte for byte the same
+  wherever they were built, so a difference in those two alone is not of your making.
 - **A siftd without a page** is made and installed all the same, from a checkout where nobody ran
   `./dev ui`. It serves the API, and says what it lacks when it starts and at `/`.
 

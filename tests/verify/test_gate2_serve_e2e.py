@@ -194,8 +194,18 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
     run("uv", "venv", "--python", sys.executable, tmp_path / "venv")
     run("uv", "pip", "install", "--python", tmp_path / "venv", str(wheel))
     port = free_port()
-    base, env = f"http://127.0.0.1:{port}", {**os.environ, "HOME": str(home)}  # an empty one, and never a person's own
+    base, env = f"http://127.0.0.1:{port}", {"PATH": os.environ["PATH"], "HOME": str(home)}
     env |= {f"XDG_{kind}_HOME": str(home / kind) for kind in ("DATA", "CONFIG", "CACHE", "STATE")}
+    # An installed siftd opens the archive of whoever runs it: this one is asked where it would look before it does.
+    where = ["data_dir", "config_dir", "cache_dir", "state_dir", "vault_dir", "annotations_dir", "accounts_dir"]
+    where += ["vectors_dir", "index_db_path", "legacy_db_path"]
+    ask = (
+        f"import pathlib; from siftd import paths; print(pathlib.Path.home(), *(getattr(paths, p)() for p in {where}))"
+    )
+    python = tmp_path / "venv" / "bin" / "python"
+    said = subprocess.run([python, "-c", ask], cwd=tmp_path, env=env, check=True, capture_output=True, text=True).stdout
+    assert len(said.split()) == 1 + len(where)
+    assert all(Path(place).is_relative_to(home) for place in said.split()), f"not in the empty home: {said}"
     server = subprocess.Popen(
         [tmp_path / "venv" / "bin" / "siftd", "serve", "--port", str(port)],
         cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
