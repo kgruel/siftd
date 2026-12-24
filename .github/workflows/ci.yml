@@ -97,10 +97,11 @@ jobs:
           brew install --build-from-source siftd/try/siftd
           brew test siftd/try/siftd
 
-      - name: Ask it for the page
+      - name: Ask it for the page, as the service that it can be
         run: |
-          siftd serve --port 8499 &
-          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8499/ | grep -q '<title>siftd</title>'
+          brew services start siftd/try/siftd
+          curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:8484/ | grep -q '<title>siftd</title>' \
+            || { cat "$(brew --prefix)/var/log/siftd.log"; exit 1; }
 
   # Local near-equivalent: ./dev check
   test:

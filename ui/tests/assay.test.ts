@@ -83,7 +83,7 @@ test('with no price it leads with tokens, with neither with conversations, and s
   expect(lead('cost', UNPRICED)).toEqual(['tokens', '4.0k', 'None of it has a known price, so the page counts tokens.', '']);
   expect(lead('cost', BARE)).toEqual(['count', '2', 'No tokens and no price were recorded, so the page counts conversations.', '']);
   expect(lead('tokens', BARE)).toEqual(['count', '2', 'No tokens were recorded, so the page counts conversations.', '']);
-  expect(lead('cost', [conv({ cost: 0, tokens: 4000, usage: usageOf(4000, 0) })])).toEqual(['tokens', '4.0k', 'All of it is free at API prices, so the page counts tokens.', 'Every token has a known price.']);
+  expect(lead('cost', [conv({ cost: 0, tokens: 4000, usage: usageOf(4000, 0) })])).toEqual(['tokens', '4.0k', 'All of it is free at API prices, so the page counts tokens.', 'Every conversation has a cost.']);
   expect(run('cost', '', UNPRICED).beside.map((f) => f.label)).toEqual(['day worked']);
   // Whatever is counted by is there to count: no figure on the page is all noughts for want of a price.
   for (const list of [kept, UNPRICED, BARE]) for (const want of ['cost', 'tokens', 'count'] as Weigh[]) {
@@ -92,12 +92,13 @@ test('with no price it leads with tokens, with neither with conversations, and s
   }
 });
 
-test('how much has a known price is said once, and never as all of it while some has none', () => {
-  expect(run().coverage).toBe('99.7% of the tokens have a known price. 1 conversation has none.');
-  expect(run('cost', '', [...kept, ...BARE]).coverage).toBe('99.7% of the tokens have a known price. 3 conversations have none; 2 of those recorded no tokens.');
-  expect(run('cost', '', [kept[0]!, BARE[0]!]).coverage).toBe('Every token has a known price. 1 conversation has none, and recorded no tokens.');
-  expect(run('cost', '', [conv({ tokens: 9_999_999 }), conv({ tokens: 1, cost: null, usage: { ...usageOf(0, null), input: 1 } })]).coverage).toStartWith('99.9% of');
-  expect(run('cost', '', [kept[0]!]).coverage).toBe('Every token has a known price.');
+test('of how many conversations the cost speaks is said once, never as all while one has none, and never of the tokens in those that have one', () => {
+  expect(run().coverage).toBe('7 of 8 conversations have a cost. The other has 0.3% of the tokens.');
+  expect(run('cost', '', [...kept, ...BARE]).coverage).toBe('7 of 10 conversations have a cost. The others have 0.3% of the tokens; 2 of them recorded none.');
+  expect(run('cost', '', [kept[0]!, BARE[0]!]).coverage).toBe('1 of 2 conversations has a cost. The other recorded no tokens.');
+  expect(run('cost', '', [conv({ tokens: 9_999_999 }), conv({ tokens: 1, cost: null })]).coverage).toBe('1 of 2 conversations has a cost. The other has 0.1% of the tokens.');
+  // It may have used two models, one of them without a price: siftd sends one cost, and not of how many of its tokens.
+  expect(run('cost', '', [kept[0]!]).coverage).toBe('Every conversation has a cost.');
 });
 
 test('each total is said once: at the head, and in the sum that explains it', () => {
@@ -225,7 +226,7 @@ test('what qualifies a figure is said beside it, only when it does', () => {
   expect(said(kept)).toContain('One-hour cache writes');
   expect(said(kept)).toContain('no known price');
   const plain = said([conv({ usage: { ...usageOf(1000, 1), cacheWrite1h: 0 } })]);
-  expect(plain).toBe('“At API prices” is the tokens at list price. It is not what you were billed.');
+  expect(plain).toBe('“At API prices” is each token at its model’s list price, where one is known. It is not what you were billed.');
   expect(said([conv({ usage: { ...usageOf(100_000, 1), reasoning: 500 } })])).toContain('500 of the output is known to be reasoning');
 });
 

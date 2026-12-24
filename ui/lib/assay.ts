@@ -145,17 +145,22 @@ function whyNot(kept: readonly Conversation[], want: Weigh, by: Weigh): string {
   return `${lacks}, so the page counts ${measureName(by)}.`;
 }
 
-/** How much of it has a known price, by tokens; '' when that says nothing. */
-export const coverageOf = (e: Economy): string =>
-  e.tokens <= 0 || e.paid === null ? '' : e.unpriced.tokens === 0 ? 'Every token has a known price' : `${nearly(e.pricedShare)} of the tokens have a known price`;
+/**
+ * Of how many the cost speaks; '' when that says nothing. It is said of conversations and not of tokens: one that used
+ * two models has the cost of the one with a known price, and what siftd sends does not tell how much of it that is.
+ */
+export function coverageOf(kept: readonly Conversation[]): string {
+  const priced = kept.filter((c) => c.cost !== null).length;
+  if (priced === 0 || !kept.some((c) => c.tokens > 0)) return '';
+  return priced === kept.length ? 'Every conversation has a cost' : `${thousands(priced)} of ${conversations(kept.length)} ${priced === 1 ? 'has' : 'have'} a cost`;
+}
 
-function unpricedSaid(kept: readonly Conversation[], e: Economy): string {
-  const said = coverageOf(e), none = kept.filter((c) => c.cost === null);
-  if (said === '') return '';
-  if (none.length === 0) return `${said}.`;
-  const empty = none.filter((c) => c.tokens === 0).length;
-  const why = empty === 0 ? '' : empty === none.length ? `, and recorded no tokens` : `; ${thousands(empty)} of those recorded no tokens`;
-  return `${said}. ${conversations(none.length)} ${none.length === 1 ? 'has' : 'have'} none${why}.`;
+function unpricedSaid(kept: readonly Conversation[]): string {
+  const said = coverageOf(kept), none = kept.filter((c) => c.cost === null);
+  if (said === '' || none.length === 0) return said && `${said}.`;
+  const empty = none.filter((c) => c.tokens === 0).length, one = none.length === 1;
+  if (empty === none.length) return `${said}. The other${one ? '' : 's'} recorded no tokens.`;
+  return `${said}. The other${one ? ' has' : 's have'} ${nearly(sum(none.map((c) => c.tokens)) / sum(kept.map((c) => c.tokens)))} of the tokens${empty === 0 ? '' : `; ${thousands(empty)} of them recorded none`}.`;
 }
 
 const daysWorked = (kept: readonly Conversation[], zone: string) => new Set(kept.map((c) => dayAt(zone, c.at))).size;
@@ -428,9 +433,9 @@ function savedOf(e: Economy): Pick<Assay, 'sum' | 'cached' | 'priced' | 'kinds' 
     { label: 'the same tokens at full price', value: dollars(e.full), token: '=' },
   ]);
   const notes: string[] = [];
-  if (e.paid !== null) notes.push('“At API prices” is the tokens at list price. It is not what you were billed.');
+  if (e.paid !== null) notes.push('“At API prices” is each token at its model’s list price, where one is known. It is not what you were billed.');
   if (e.write1h > 0 && e.paid !== null) notes.push('One-hour cache writes are priced here at the five-minute rate, so the cost reads a little low and the saving a little high.');
-  if (e.unpriced.tokens > 0 && e.paid !== null) notes.push(`The dashed end is ${compact(e.unpriced.tokens)} tokens with no known price: in the tokens, in no cost.`);
+  if (e.unpriced.tokens > 0 && e.paid !== null) notes.push(`The dashed end is ${compact(e.unpriced.tokens)} tokens of conversations with no known price: in the tokens, in no cost.`);
   if (e.reasoning > 0) notes.push(`${compact(e.reasoning)} of the output is known to be reasoning. Only Codex CLI says; elsewhere it is counted as output and not told apart.`);
   return { sum: sumOf(), cached: e.paid === null && e.tokens > 0 ? `Nothing here has a known price, so what caching saved is not known. ${cached}`.trim() : cached, priced: e.paid !== null, kinds: kindsOf(e), savedNotes: notes };
 }
@@ -445,7 +450,7 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
     span: spanText(span.first, span.last),
     issued: `${now.getUTCDate()} ${MONTHS[now.getUTCMonth()]} ${now.getUTCFullYear()}`,
     lead: leadOf(kept, e, weigh),
-    coverage: coverageOf(e),
+    coverage: coverageOf(kept),
     figures: [
       ...besideOf(kept, weigh, zone).map((f): [string, string] => [f.label, f.value]),
       ['input from cache', e.input > 0 ? nearly(e.hitShare) : '–'],
@@ -497,7 +502,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     unit: lead.unit,
     why: whyNot(kept, want, weigh),
     saved: lead.saved,
-    coverage: unpricedSaid(kept, e),
+    coverage: unpricedSaid(kept),
     beside: besideOf(kept, weigh, zone, true),
     ...asideOf(opts.aside ?? []),
 

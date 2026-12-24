@@ -34,6 +34,9 @@ class Siftd < Formula
   sha256 "$sha"
   license "MIT"
 
+  # Homebrew writes the ids of a keg's libraries anew, and the compiled ones in the wheels are to keep theirs.
+  preserve_rpath
+
   depends_on "python@3.12"
 
   def locked
@@ -50,8 +53,19 @@ $(sed 's/^/      /' <<<"$locked")
     venv.pip_install_and_link buildpath
   end
 
+  # brew services start siftd: the web page, from login on.
+  service do
+    run [opt_bin/"siftd", "serve"]
+    keep_alive true
+    environment_variables PATH: std_service_path_env
+    log_path var/"log/siftd.log"
+    error_log_path var/"log/siftd.log"
+  end
+
   test do
     assert_match "usage", shell_output("#{bin}/siftd --help")
+    # Each has a compiled library in it.
+    system libexec/"bin/python", "-c", "import cryptography.hazmat.bindings._rust, numpy, pydantic_core, siftd.serve.app"
   end
 end
 EOF
