@@ -1451,7 +1451,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
         0,
         "Would import 6 conversations that nothing but siftd.db had\n"
         "Would import 1 conversation that siftd.db says more of than the log\n"
-        "Would import the old ids of 1 conversation that siftd has a log of\nWould import 4 tags\n",
+        "Would import the old ids and project of 1 conversation that siftd has already\nWould import 4 tags\n",
         "",
     )
     assert _everything_under(tmp_path) == stores
@@ -1459,7 +1459,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     assert (rc, err) == (0, "") and re.fullmatch(
         r"Imported 6 conversations that nothing but siftd.db had\n"
         r"Imported 1 conversation that siftd.db says more of than the log, [\d.]+ KiB\n"
-        r"Imported the old ids of 1 conversation that siftd has a log of\nImported 4 tags\n"
+        r"Imported the old ids and project of 1 conversation that siftd has already\nImported 4 tags\n"
         rf"siftd does not need {re.escape(str(old))} any more: you can delete it, or put it away\n",
         out,
     )
@@ -1509,13 +1509,35 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     old.write_bytes(as_it_was)
     assert run(*ingest) == (0, "", "") and run("db", "import") == done
 
+    # siftd 0.17 went on: a conversation with a log and one without get a tag of its own from it, then another id twice,
+    # and last their folder is of another project, and is not after all. They keep all that, and what they were called
+    its, at = "WHERE external_id LIKE 'claude_code::bob-%'", "2026-06-08T10:00:00Z"
+    tag = f"SELECT 'late' || c.id, 'conversation', c.id, 'tg_deriv', '{at}' FROM conversations c"
+    again = "Imported the old ids and projects of 2 conversations that siftd has already"
+    for changes in (
+        [f"INSERT INTO tag_assignments {tag} {its}"],
+        [f"UPDATE conversations SET id = 'anew-' || id {its}"],
+        [f"UPDATE conversations SET id = 'newer-' || id {its}"],
+        [f"INSERT INTO workspaces VALUES ('moved', '/moved', 'git@example:moved/here.git', '{at}')"]
+        + [f"UPDATE conversations SET workspace_id = 'moved' {its}"],
+        [f"UPDATE conversations SET workspace_id = 'w_shared' {its}"],
+    ):
+        with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+            for change in changes:
+                conn.execute(change)
+        assert run(*ingest) == (0, "", "")
+        assert run("db", "import") == (0, done[1].replace("Nothing to import", again), ""), changes
+        assert run("db", "import") == done
+    late, _ = bobs = [session_id(session_ref("claude_code", sid)) for sid in ("bob-shared", "bob-private")]
+    left = [{**row, "tags": sorted([*row["tags"], *["siftd:derivative"][: row["id"] in bobs]])} for row in left]
+
     old.unlink()
     assert run(*ingest) == (0, "", "") and rows() == left and findings() == []
-    for legacy_id in (*ids["alice_legacy_ids"], *ids["bob_legacy_ids"]):
+    since = [f"{new}{was}" for new in ("anew-", "newer-anew-") for was in ids["bob_legacy_ids"]]
+    for legacy_id in (*ids["alice_legacy_ids"], *ids["bob_legacy_ids"], *since):
         assert (run("show", legacy_id, "--json")[0] == 0) is (legacy_id != ids["codex_legacy_id"])
 
     # The log and what siftd.db had of the conversation are erased together. When it goes on, it is there again
-    late = session_id(session_ref("claude_code", "bob-shared"))
     assert run("erase", late, "--quiet") == (0, "", "") and rows() == [row for row in left if row["id"] != late]
     more = {**said, "uuid": "u2", "message": {"role": "user", "content": "A new day"}}
     log.write_text(log.read_text() + json.dumps(more) + "\n")
