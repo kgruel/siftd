@@ -2247,8 +2247,7 @@ component Nothing
         PanMark(size=32, state="empty")
         text (whole == 0 ? "Nothing is kept here yet." : "Nothing got through.") class=Display font-size=20 color="ink" testId="nothing-said"
       if whole == 0
-        text "This takes in what your coding agents have logged. Then load the page again." font-size=13 line-height=1.4 color="ink.soft" testId="nothing-yet"
-        text "siftd ingest" class=Fact font-size=13 line-height="18px" color="ink" user-select="all"
+        text "siftd serve takes in what your coding agents have logged on its machine, and a shared server what is pushed to it. Whatever comes in shows here by itself." font-size=13 line-height=1.4 color="ink.soft" max-width=560 testId="nothing-yet"
       if worded and whole > 0
         text "Words are looked for in what was asked and said, not in what tools printed." font-size=13 line-height=1.4 color="ink.soft" testId="nothing-words"
       if aside > 0
