@@ -1382,6 +1382,31 @@ def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkey
             assert store.held("laptop") == laptop.held("laptop") and _read(store) == _read(laptop)
 
 
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_a_route_is_reached_by_one_spelling_of_its_path(tmp_path: Path, sign_in: bool) -> None:
+    """Whatever stands in front of a server and lets people through by the path sees the path that siftd goes by."""
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "shell.html").write_text("<!doctype html>")
+    app = create_app(index_path=tmp_path / "index.db", ui_dir=ui)
+    if sign_in:
+        app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    routes = {(how, route.path) for route in app.routes for how in getattr(route, "methods", ()) if how != "OPTIONS"}
+    assert {("GET", "/api/v1/sync/devices"), ("GET", "/static/{file_path:path}")} < routes
+    with TestClient(app=app) as client:
+        base = str(client.base_url).rstrip("/")
+        for how, path in sorted(routes):
+            path = re.sub(r"\{.*?\}", "x-1", path)
+            slashes = [i for i, char in enumerate(path) if char == "/"]
+            others = [f"{path[: i + 1]}{more}{path[i + 1 :]}" for i in slashes for more in ("/", "%2F", "%2f")]
+            others += [path + "//", *(f"{path[:i]}%2F{path[i + 1 :]}" for i in slashes[1:])]
+            others += [f"{path[:i]}%{ord(path[i]):02x}{path[i + 1 :]}" for i in range(1, len(path)) if path[i] != "/"]
+            for other in others:
+                told = client.request(how, base + other)
+                assert told.status_code == 404 and (how == "HEAD" or "spelled" in told.text), (how, other)
+            assert "spelled" not in client.request(how, base + path).text
+
+
 def test_a_server_without_sign_in_takes_a_push_into_its_own_store(tmp_path: Path) -> None:
     app, pushes = _sync_server(tmp_path / "hub")
     ada = _machine(tmp_path / "ada", "laptop", "one")
