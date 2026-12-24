@@ -28,6 +28,8 @@ _HEAD_LINES, _HEAD_BYTES = 256, 1 << 20
 _ASK_BRANCH = frozenset({"aider", "antigravity_cli", "vscode"})
 # Pi Roam's tools may run on another machine, whose folders are not here. It calls its own by this name at first.
 _THIS_MACHINE = "This device"
+# So long git may take for a folder, and so long no folder is asked about that is where one gave no answer.
+ANSWERS_IN_S, SILENT_S = 2.0, 60.0
 # What a git that calls siftd, as a hook does, says of its own repository, which is not the one asked about.
 _OF_THE_CALLER = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX")
 
@@ -51,21 +53,37 @@ class HostFacts:
         )
 
 
+class NoAnswer(Exception):
+    """Git had to be given up. It is ``asked`` still when the folder is on a network drive that is gone: what waits for
+    such a one cannot be ended."""
+
+    def __init__(self, asked: subprocess.Popen[str]) -> None:
+        super().__init__(asked.args)
+        self.asked = asked
+
+
 def _git(folder: Path, *args: str) -> tuple[str | None, str]:
-    """What git answers, None when it fails; and what it complains of."""
+    """What git answers, None when it fails; and what it complains of. Raises ``NoAnswer`` when it says neither."""
     env = {name: value for name, value in os.environ.items() if name not in _OF_THE_CALLER}
     try:
-        res = subprocess.run(
+        asked = subprocess.Popen(
             ["git", "-C", str(folder), *args],
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=2.0,
-            check=False,
             env=env | {"LC_ALL": "C"},
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, ""
-    return (res.stdout.strip() if res.returncode == 0 else None), res.stderr
+    try:
+        said, complaint = asked.communicate(timeout=ANSWERS_IN_S)
+    except subprocess.TimeoutExpired:
+        asked.kill()  # and not waited for, as ``subprocess.run`` would
+        raise NoAnswer(asked) from None
+    except ValueError:  # no UTF-8
+        return None, ""
+    return (said.strip() if asked.returncode == 0 else None), complaint
 
 
 def _repository_of(folder: Path) -> str | None:
@@ -79,11 +97,7 @@ def _repository_of(folder: Path) -> str | None:
     return str(at.parent if at.name.startswith(".") else at)  # A bare one is a folder itself.
 
 
-def collect_host_facts(folder: Path | None = None, *, tz: tzinfo | None = None, branch: bool = True) -> HostFacts:
-    """What git says of ``folder`` now. An address loses its credentials, and one that may still have some is not
-    kept."""
-    if folder is None or not folder.is_dir():
-        return HostFacts(tz=tz)
+def _asked(folder: Path, *, tz: tzinfo | None, branch: bool) -> HostFacts:
     if not (at := _repository_of(folder)):
         return HostFacts(tz=tz, repository=at)
     remote, _ = _git(folder, "remote", "get-url", "origin")
@@ -91,20 +105,59 @@ def collect_host_facts(folder: Path | None = None, *, tz: tzinfo | None = None, 
     return HostFacts(clean_remote(remote) if remote else None, checked_out or None, tz, at)
 
 
+def collect_host_facts(folder: Path | None = None, *, tz: tzinfo | None = None, branch: bool = True) -> HostFacts:
+    """What git says of ``folder`` now, which is nothing of one that gives no answer. An address loses its credentials,
+    and one that may still have some is not kept."""
+    try:
+        return HostFacts(tz=tz) if folder is None else _asked(folder, tz=tz, branch=branch)
+    except NoAnswer:
+        return HostFacts(tz=tz)
+
+
+def _silent_from(folder: Path, asked: subprocess.Popen[str]) -> tuple[Path, subprocess.Popen[str]]:
+    """The highest folder above ``folder`` that gives no answer, where the drive begins, and the git that asked."""
+    for above in reversed(folder.parents):
+        try:
+            _git(above, "version")
+        except NoAnswer as hangs:
+            return above, hangs.asked
+    return folder, asked
+
+
 class Git:
-    """Asks git once about each folder, however many logs name it, and again once the answer is ``keep_s`` old."""
+    """Asks git once about each folder, however many logs name it, and again once the answer is ``keep_s`` old.
+
+    Nothing here touches a folder itself: one on a network drive that is gone would keep siftd waiting for good, and
+    whoever wants to capture after it.
+    """
 
     def __init__(self, keep_s: float = math.inf) -> None:
         self._said: dict[tuple[Path, bool], tuple[float, HostFacts]] = {}
+        self._silent: dict[Path, tuple[float, subprocess.Popen[str]]] = {}
         self._keep_s = keep_s
 
     def of(self, folder: Path | None, *, branch: bool = False) -> HostFacts:
         if folder is None:
             return HostFacts()
         now, key = time.monotonic(), (folder, branch)
-        if (said := self._said.get(key)) is None or now - said[0] >= self._keep_s:
-            said = self._said[key] = (now, collect_host_facts(folder, branch=branch))
-        return said[1]
+        said = self._said.get(key)
+        if said is not None and now - said[0] < self._keep_s:
+            return said[1]
+        known = said[1] if said is not None else HostFacts()
+        if any(folder.is_relative_to(top) and self._hangs(top, now) for top in tuple(self._silent)):
+            return known
+        try:
+            facts = _asked(folder, tz=None, branch=branch)
+        except NoAnswer as hangs:
+            top, asked = _silent_from(folder, hangs.asked)
+            self._silent[top] = (time.monotonic(), asked)
+            return known
+        self._said[key] = (now, facts)
+        return facts
+
+    def _hangs(self, top: Path, now: float) -> bool:
+        since, asked = self._silent[top]
+        return asked.poll() is None or now - since < SILENT_S
 
     def of_log(
         self, harness: Harness, path: Path, lines: Iterable[VaultLine], extracted: dict[str, object]
