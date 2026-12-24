@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import itertools
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -123,9 +125,72 @@ def test_what_is_no_exchange_is_refused_as_one(raw: Any) -> None:
     assert refusal_from_json(raw) is None
 
 
+_TOUCHED: list[str] | None = None  # every path that is opened or made, while somebody wants to know
+_TOUCHES = frozenset({"open", "os.mkdir", "os.link", "os.rename", "os.remove", "os.symlink", "os.scandir"})
+
+
+def _note_touched(event: str, args: tuple[Any, ...]) -> None:
+    if _TOUCHED is not None and event in _TOUCHES:
+        named = [os.fsdecode(arg) for arg in args[:2] if isinstance(arg, (str, bytes, os.PathLike))]
+        _TOUCHED.extend(os.path.realpath(path) for path in named if os.path.isabs(path))  # others: a folder's clearing
+
+
+sys.addaudithook(_note_touched)
+
+_PIECES = st.sampled_from(
+    ["..", ".", "", "~", "x", "X", "claude_code", "both", "%2e%2e", "%2E%2E", "%58", "a\0b", "\\"]
+)
+
+
+@given(
+    pieces=st.lists(_PIECES, max_size=5),
+    up=st.integers(0, 12),
+    target=st.sampled_from(["", "canary", "theirs/tags/laptop", "theirs/vault/devices/laptop/erasures"]),
+    ends=st.sampled_from([("sources/", ".jsonl"), ("sources/", ""), ("", ".jsonl"), ("", "")]),
+    device=st.sampled_from(["laptop", "../laptop", "..", "Laptop", ""]),
+    after=st.sampled_from([0, 4]),
+)
+@settings(max_examples=400, deadline=None)
+def test_no_name_that_comes_in_leads_out_of_its_store(
+    pieces: list[str], up: int, target: str, ends: tuple[str, str], device: str, after: int
+) -> None:
+    """A device and a log are named by whoever pushes or asks, and each name is part of a path. Whatever they say, no
+    file outside their own store is read, made or changed, whether it is refused or not."""
+    global _TOUCHED
+    with tempfile.TemporaryDirectory(prefix="siftd_names_") as tmp:
+        root = Path(os.path.realpath(tmp))
+        theirs = root / "theirs"
+        outside = [root / "canary.jsonl", theirs / "tags/laptop.jsonl", theirs / "vault/devices/laptop/erasures.jsonl"]
+        for path in outside:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"own\nits\n")
+        store = Store(root / "mine" / "vault", root / "mine" / "tags", "hub")
+        (root / "mine" / "vault" / "devices" / "laptop" / "sources" / "x").mkdir(parents=True)  # as after a push
+        absolute = [str(root / target)[1:]] if target else []
+        log = "/".join([*pieces, *[".."] * (up + 12 * bool(target)), *absolute]).join(ends)
+        said = Held(after, hashlib.sha256(b"own\n"[:after]).hexdigest())
+        given_back: list[bytes] = []
+        touched = _TOUCHED = []
+        try:
+            with contextlib.suppress(ExchangeError):
+                store.receive(device, Parcel((Tail(log, said, b'{"generation": 1}\n'),)))
+            with contextlib.suppress(ExchangeError):
+                given_back += [t.data for parcel in store.parcels(device, {log: said}, [log]) for t in parcel.tails]
+            with contextlib.suppress(ExchangeError):
+                store.held(device)
+        finally:
+            _TOUCHED = None
+        ours = (str(root / "mine"), os.path.realpath(tempfile.gettempdir()) + "/siftd-parcel-")
+        logs = [path for path in touched if path.endswith(".jsonl") or path.startswith(str(root))]
+        assert [path for path in logs if not path.startswith(ours)] == []
+        assert not any(b"its" in data for data in given_back)
+        assert all(path.read_bytes() == b"own\nits\n" for path in outside)
+
+
 _SHAS = ["0" * 64, "f" * 64]
 _VALUES = st.sampled_from(
     [0, 1, 2, 3, 10**30, -1, None, True, "", "lines", "blob", *_SHAS, [], {}, "cap:laptop/claude_code/s@1:1", "cap:x"]
+    + ["../../../x", "cap:laptop/../../x@1:1", "cap:../laptop/s@1:1"]
 )
 _KEYS = ["v", "generation", "shape", "chunks", "through_line", "through_byte", "terminated", "path"]
 _KEYS += ["target", "tag", "state", "at", "by", "edge"]
