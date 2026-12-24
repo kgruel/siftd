@@ -989,7 +989,13 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
     def _back_up_whole(self, *, verify: bool = False) -> BackupResult:
         done = self._back_up(verify=verify)
-        assert (done.own_left_out, done.accounts_left_out, done.not_whole, done.ahead) == (None, {}, (), ())
+        assert (done.own_left_out, done.accounts_left_out, done.not_whole, done.ahead, done.gone) == (
+            None,
+            {},
+            (),
+            (),
+            (),
+        )
         assert set(done.accounts) == set(list_accounts(self.accounts)[0]) >= self.erased_in.keys()
         return done
 
