@@ -1799,6 +1799,14 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
         with pytest.raises(ProcessLookupError):
             os.kill(int(ran.read_text()), 0)
 
+        # One that does not end is ended, and has failed
+        ran.unlink()
+        endless = f"import os, time; open({str(ran)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+        async with (refresher := Refresher([sys.executable, "-c", endless], limit=4.0)).running(None):
+            assert not await refresher.updated()
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(ran.read_text()), 0)
+
     async def until_asleep() -> None:
         await anyio.sleep(0.05)
 
