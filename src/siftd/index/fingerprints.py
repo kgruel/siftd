@@ -143,6 +143,14 @@ class VaultScan(NamedTuple):
     logs: dict[str, Log]
     fingerprints: dict[str, str]
 
+    def untold(self) -> set[str]:
+        """The sources whose own files do not say so much as whether they are erased."""
+        return {key for key, log in self.logs.items() if log.generation is None}
+
+    def went_on(self) -> set[str]:
+        """The logs that were erased altogether, and went on."""
+        return {key for key, log in self.logs.items() if log.generation and cap_vault.begins_erased(log.generation)}
+
 
 @dataclass(frozen=True, slots=True)
 class DecodedVaultSource:

@@ -25,7 +25,7 @@ from typing import Any, Literal
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
-from rawcask import VaultError
+from rawcask import VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent
 from siftd.config import device_name
@@ -42,8 +42,10 @@ from siftd.index._db import (
 )
 from siftd.index._query_stats import unread_logs
 from siftd.index.changes import (
+    ErasureExpansion,
     OldNames,
     SessionRank,
+    SourceEntry,
     Unsaid,
     count_unsaid,
     decode_source_entry,
@@ -55,6 +57,8 @@ from siftd.index.changes import (
     inc_state_key,
     join_old_names,
     no_inc_state,
+    old_names_erased,
+    old_texts_erased,
     parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
@@ -70,6 +74,7 @@ from siftd.index.changes import (
 from siftd.index.fingerprints import (
     Log,
     UnreadableAccount,
+    VaultScan,
     compute_build_stamp,
     scan_account,
     scan_vault_fingerprints,
@@ -482,9 +487,17 @@ def _plan_incremental_vault(
     if account.has_legacy:
         # siftd.db may have a copy to put in the place of one that went. And which ids are siftd.db's own is not noted:
         # what a source in the vault no longer says may still stand there.
-        lost = {ref for key in (*modified, *removed) if (ref := imported_ref(split_source_key(key)[1]))}
+        lost = {
+            ref
+            for key in (*modified, *removed)
+            if (ref := imported_ref(split_source_key(key)[1])) and not _says_nothing_still(key, prev_info, expansion)
+        }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
+        if _staying_there(account, expansion.decoded) != _staying_there(account, prev_info):
+            return None
+        if any(imported_ref(log.address.source) in affected_refs for log in logs.values() if log.generation is None):
+            return None  # Whether it is erased is told by how its conversation goes.
         if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
             return None  # It comes back with the ids siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
@@ -500,6 +513,19 @@ def _plan_incremental_vault(
         join_old_names(old_names),
         frozenset(renamed),
     )
+
+
+def _staying_there(account: _AccountUpdate, entries: Mapping[str, SourceEntry]) -> tuple[set[str], set[str]]:
+    """The conversations whose names, and those whose texts, stay in ``siftd.db`` by what ``entries`` say is erased."""
+    found, device = VaultScan(account.logs, account.fps), normalize_device(account.server)
+    names = old_names_erased(entries, device=device, untold=found.untold(), went_on=found.went_on())
+    return names, old_texts_erased(entries)
+
+
+def _says_nothing_still(key: str, before: Mapping[str, SourceEntry], now: ErasureExpansion) -> bool:
+    """Whether a source gave nothing to the index and still does not, and is erased if it was."""
+    was, entry = before[key], now.decoded.get(key)
+    return entry is not None and not was.refs and not entry.refs and was.erased == entry.erased
 
 
 def _existing_row_is_stale(row: sqlite3.Row, ref: str, plan: _IncPlan) -> bool:

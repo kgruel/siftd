@@ -352,6 +352,35 @@ def expand_erasures(
     )
 
 
+def old_texts_erased(decoded: Mapping[str, SourceEntry]) -> set[str]:
+    """The conversations that ``siftd.db`` does not stand in for, also once their log is gone: all it had was put beside
+    the log, by whichever machine, and erased since."""
+    more = f"{OLD_MORE}/"
+    erased = (split_source_key(key)[1] for key, info in decoded.items() if info.erased)
+    return {ref for source in erased if source.startswith(more) and (ref := imported_ref(source)) is not None}
+
+
+def old_names_erased(
+    decoded: Mapping[str, SourceEntry], *, device: str, untold: AbstractSet[str], went_on: AbstractSet[str]
+) -> set[str]:
+    """The conversations whose names in ``siftd.db`` stay there: all that ``device`` imported of them was erased since.
+
+    Of the sources in ``untold`` not even their own files say whether they are. Such a one does not speak against it,
+    and it was to be erased with its conversation, so it counts as erased if a log of that did and ``went_on``.
+    """
+    erased, there = set(), set()
+    begun_anew = {ref for key in went_on & decoded.keys() for ref in decoded[key].refs}
+    for key, info in decoded.items():
+        by, source = split_source_key(key)
+        if by != device or (ref := imported_ref(source)) is None:
+            continue
+        if info.erased or (key in untold and ref in begun_anew):
+            erased.add(ref)
+        elif key not in untold:
+            there.add(ref)
+    return erased - there
+
+
 def diff_source_fingerprints(
     prev: Mapping[str, SourceEntry],
     curr_fps: Mapping[str, str],

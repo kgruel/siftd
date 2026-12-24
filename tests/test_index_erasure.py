@@ -29,7 +29,7 @@ from verify.helpers import build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
-from siftd.ids import OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
+from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
 from siftd.index.query import captured_logs, get_conversation_detail, get_index_state, list_conversations
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
@@ -529,3 +529,40 @@ def test_what_was_erased_is_not_shown_from_elsewhere_while_its_log_cannot_be_rea
     now = laptop.generation(Address("laptop", source))
     laptop.erase(replace(now.address, line=now.through_line), reason="the line that nobody can read")
     assert listed() and not get_index_state(index).unread
+
+
+@pytest.mark.parametrize("kind", [OLD_NAMES, OLD_MORE])
+def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goes(tmp_path: Path, kind: str) -> None:
+    """All it had of the conversation, if that was erased. If it was what the conversation was called there, by itself,
+    then nothing that was said is erased: the conversation is taken from there, and has that id. An import changes
+    nothing about it."""
+    legacy_db, cref = tmp_path / "siftd.db", session_ref("claude_code", "bob-shared")
+    build_rich_v16_db(legacy_db)
+    vault, index = Vault(tmp_path / "vault", "hub"), tmp_path / "index.db"
+    log = capture_source(vault, CLAUDE, _log_of(tmp_path, "bob-shared"), force=True).source
+    with contextlib.closing(sqlite3.connect(legacy_db)) as conn:
+        ids = conn.execute("SELECT id FROM conversations WHERE external_id = 'claude_code::bob-shared'").fetchone()
+
+    def told() -> set[str]:
+        for make, at in ((update_index, index), (rebuild_index, tmp_path / "full.db")):
+            make(index_path=at, vault_dir=vault.root, legacy_db=legacy_db, device="hub", build_atlas=False)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        with contextlib.closing(open_index_ro(index)) as conn:
+            return {
+                a
+                for (a,) in conn.execute("SELECT alias FROM session_aliases WHERE session_id = ?", (session_id(cref),))
+            }
+
+    with open_old_database(legacy_db) as old:
+        beside, rows = old.rows_of(ids, names_only=kind == OLD_NAMES), old.rows_of(ids)
+    vault.put(imported_source(cref, kind), beside)
+    assert told() == set(ids)
+    vault.erase(Address("hub", imported_source(cref, kind)), reason="what siftd.db had")
+    assert told() == set()
+    (vault.root / "devices" / "hub" / "sources" / f"{disk_name(log)}.jsonl").unlink()
+    if kind == OLD_MORE:
+        assert told() == set() and get_conversation_detail(index, session_id(cref)) is None
+        return
+    assert told() == set(ids)
+    vault.put(imported_source(cref), rows)
+    assert told() == set(ids)

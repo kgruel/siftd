@@ -1080,12 +1080,12 @@ def _erased_beside_rows(vault: Reader, erased: Iterable[Generation]) -> tuple[li
             spans += [Span(gen.address) for gen in gens if not gen.erased]
         elif at.source in in_part:
             unsure.update(gen.address for gen in gens if not gen.erased)
-        elif gens and not _begins_erased(gens[0]):
+        elif gens and not begins_erased(gens[0]):
             unsure.add(gens[-1].address)
     return spans, unsure
 
 
-def _begins_erased(gen: Generation) -> bool:
+def begins_erased(gen: Generation) -> bool:
     """Whether what is erased of a log is its beginning, as when it was erased whole and went on."""
     end = 0
     for first, size in sorted(gen.erased):

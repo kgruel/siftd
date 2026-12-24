@@ -1003,6 +1003,7 @@ class OldShare:
     erased: frozenset[str]  # something was erased from a source that is about them, or all of it
     empty: frozenset[str]  # nobody said anything in them or tagged them, so they are not in the index
     imported: frozenset[str]  # the vault sources that this machine imported, also those erased since
+    unread: frozenset[str]  # what it imported of them cannot be read
     tags: tuple[AnnotationEvent, ...]  # what it says of the tags of all but the last
 
 
@@ -1058,6 +1059,11 @@ def shares_of_old_database(
             erased=frozenset(_with_something_erased(vault, entries)),
             empty=frozenset(ref for ref, (_why, _old, kept) in state["unsaid"].items() if not kept) - in_vault,
             imported=frozenset(imported.values()),
+            unread=frozenset(
+                ref
+                for (by, source), entry in entries.items()
+                if by == device and (ref := imported_ref(source)) and not entry.erased and not entry.refs
+            ),
             tags=tuple(e for e in legacy_tags_to_events(state["legacy_tags"]) if e.target in there | in_vault),
         )
     return shares

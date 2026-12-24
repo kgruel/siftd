@@ -37,7 +37,7 @@ from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.config import device_name
-from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
+from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
@@ -53,6 +53,8 @@ from siftd.index.changes import (
     filter_aliases,
     inc_state_key,
     join_old_names,
+    old_names_erased,
+    old_texts_erased,
     rank_for_folded,
     should_replace_existing,
     split_source_key,
@@ -293,6 +295,7 @@ class AccountBuild:
     legacy_aliases: dict[str, str] = field(default_factory=dict)
     old_names: list[OldNames] = field(default_factory=list)  # what its vault has of siftd.db's
     old_names_erased: set[str] = field(default_factory=set)  # those this machine imported, by canonical ref
+    old_texts_erased: set[str] = field(default_factory=set)  # what anybody imported beside a log, by canonical ref
 
     def events(self, *, server: str) -> list[AnnotationEvent]:
         return tag_events(self.name, self.dirs.annotations, self.legacy_tags, server=server)
@@ -395,7 +398,7 @@ def _read_vault(
     today: str,
 ) -> None:
     """Stream an account's captured sessions into staging, all but those of logs that cannot be read."""
-    keys = [*scan.logs]
+    keys, untold, went_on = [*scan.logs], scan.untold(), scan.went_on()
     # What is known of a log goes once it is read: of all of them together it is more than what is kept.
     reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name)
     for key, read in zip(keys, reads, strict=True):
@@ -421,23 +424,23 @@ def _read_vault(
             stage.drop(account, cref)
     stage.commit()
     account.erased_refs.update(expansion.erased_refs)
-    imported: dict[bool, set[str]] = {True: set(), False: set()}  # from this machine's siftd.db: what is erased, or not
-    for key, info in expansion.decoded.items():
-        by, source = split_source_key(key)
-        if by == normalize_device(server) and (ref := imported_ref(source)) is not None:
-            imported[info.erased].add(ref)
-    account.old_names_erased.update(imported[True] - imported[False])
+    device = normalize_device(server)
+    account.old_texts_erased = old_texts_erased(expansion.decoded)
+    account.old_names_erased = old_names_erased(expansion.decoded, device=device, untold=untold, went_on=went_on)
 
 
 def _read_legacy_session(
     stage: _StagingIndex, account: AccountBuild, ls: LegacySession, pricing: PricingTable, *, legacy_db: Path
 ) -> None:
-    """Take what the old database holds of one conversation for ``account``: what it was called there unless that was
-    imported and erased, the tags people gave it always, and itself unless the account's vault holds a copy, a log of
-    it or these very rows, or says it was erased."""
+    """Take what the old database holds of one conversation for ``account``: itself unless the account's vault holds a
+    copy, a log of it or these very rows, or says it was erased; what it was called there, with itself or unless that
+    was imported and erased; and the tags people gave it always."""
     cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
     sess_id = session_id(cref, account=account.name)
-    if cref not in account.old_names_erased:
+    existing = account.ranks.get(cref)
+    is_erased = cref in account.erased_refs or cref in account.old_texts_erased
+    is_taken = not is_erased and (existing is None or existing.source_kind == "legacy")
+    if is_taken or cref not in account.old_names_erased:
         if ls.legacy_id and ls.legacy_id != sess_id:
             account.legacy_aliases[ls.legacy_id] = sess_id
         if ls.derived_tags:
@@ -449,13 +452,9 @@ def _read_legacy_session(
                 account.legacy_tags.append(
                     AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy")
                 )
-    existing = account.ranks.get(cref)
-    if cref in account.erased_refs or (existing is not None and existing.source_kind != "legacy"):
-        return
-    stage.upsert(
-        account,
-        fold_old_conversation(ls, pricing, ref=cref, kind="legacy", at=(None, str(legacy_db)), account=account.name),
-    )
+    if is_taken:
+        at = (None, str(legacy_db))
+        stage.upsert(account, fold_old_conversation(ls, pricing, ref=cref, kind="legacy", at=at, account=account.name))
 
 
 def _leave_out_unsaid(stage: _StagingIndex, account: AccountBuild, *, server: str) -> None:

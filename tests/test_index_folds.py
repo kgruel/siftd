@@ -43,6 +43,7 @@ from hypothesis import strategies as st
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
+    OLD_KINDS,
     OLD_MORE,
     OLD_NAMES,
     OLD_ROWS,
@@ -116,6 +117,7 @@ from siftd.index.changes import (
     is_whole_erased,
     join_old_names,
     no_inc_state,
+    old_names_erased,
     parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
@@ -2991,6 +2993,32 @@ def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(names: list[Ol
             ref, tuple(sorted({i for s in of_it for i in s.ids})), tuple(sorted({t for s in of_it for t in s.tags}))
         )
     assert join_old_names([*data.draw(st.permutations(names)), *joined.values()]) == joined
+
+
+@given(
+    kinds=st.dictionaries(st.sampled_from(OLD_KINDS), st.sampled_from(["there", "erased", "untold"])),
+    elsewhere=st.sampled_from([None, "there", "erased"]),
+    log=st.sampled_from([None, "whole", "went on"]),
+)
+def test_old_names_stay_in_the_old_database_once_what_was_imported_is_erased(
+    kinds: dict[str, str], elsewhere: str | None, log: str | None
+) -> None:
+    """All of it, by what its files say. Of one that says nothing nobody takes it to be there, nor to be erased unless
+    its conversation was. What another machine imported is that machine's."""
+    ref = "session:claude_code/s"
+    states = {source_key("hub", imported_source(ref, kind)): is_ for kind, is_ in kinds.items()}
+    entries = {
+        key: SourceEntry("fp", (ref,) if state == "there" else (), state == "erased") for key, state in states.items()
+    }
+    if elsewhere:
+        entries[source_key("bench", imported_source(ref))] = SourceEntry("fp", (ref,), elsewhere == "erased")
+    if log:
+        entries[source_key("bench", "claude_code/s")] = SourceEntry("fp", (ref,), False)
+    untold = {key for key, is_ in states.items() if is_ == "untold"}
+    went_on = {source_key("bench", "claude_code/s")} if log == "went on" else set()
+    out = old_names_erased(entries, device="hub", untold=untold, went_on=went_on)
+    had = set(kinds.values())
+    assert out == ({ref} if "there" not in had and ("erased" in had or ("untold" in had and went_on)) else set())
 
 
 def test_changes_rules_examples() -> None:

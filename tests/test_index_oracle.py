@@ -34,7 +34,7 @@ from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCa
 from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
-from rawcask import Address, Reader, Vault
+from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
 from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, damage_account, damage_store
 
@@ -43,6 +43,7 @@ from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.capture.vault import spread_erasures
 from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, imported_source, session_id, session_ref
 from siftd.index import StoresGoneError
+from siftd.index.changes import erased_refs_for
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
@@ -232,15 +233,16 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
 
 
 def _all_that_is_kept(vault_dir: Path) -> bytes:
-    """What every source of a vault holds now, one after the other, and nothing of what was erased."""
+    """What every source of a vault holds now that can be read, one after the other, and nothing of what was erased."""
     if not (vault_dir / "vault.json").is_file():
         return b""
     kept, vault = [], Reader(vault_dir)
     for at in vault.sources():
-        if vault.generation(at).shape != "blob":
-            kept += [line.data or b"" for line in vault.lines(at)]
-        elif not vault.generation(at).erased:
-            kept.append(vault.read(at))
+        with contextlib.suppress(VaultError):
+            if vault.generation(at).shape != "blob":
+                kept += [line.data or b"" for line in vault.lines(at)]
+            elif not vault.generation(at).erased:
+                kept.append(vault.read(at))
     return b"".join(kept)
 
 
@@ -1591,6 +1593,91 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @in_a_store(
+        pick=st.integers(0, 30),
+        what=st.sampled_from(["text", "note"]),
+        of=st.sampled_from(["all", "what was imported", "what was erased from"]),
+    )
+    def log_cannot_be_read_for_a_while(self, pick: int, what: str, of: str) -> None:
+        """The text of one is missing for a while, or the vault's note of it is damaged. Meanwhile nothing is shown of a
+        conversation that something was erased from there: siftd.db, or what was imported of it, may still say that. An
+        import goes on, and does not say that siftd.db is not needed for what it cannot see. After that all is as it
+        was."""
+        vault, erased_from = Reader(self.here.vault_dir), set()
+        for log in self.here.vault_dir.glob("devices/*/erasures.jsonl"):
+            records = [json.loads(line) for line in log.read_text().splitlines()]
+            erased_from |= {Address.parse(record["erase"]) for record in records if "erase" in record}
+        cut = {(at.device, "/".join(at.source.split("/")[:2])) for at in erased_from if "facts.json" not in at.source}
+        there = [
+            at for at in vault.sources() if at.source.count("/") == 1 and at.source not in NEW_LOG_DAMAGES.values()
+        ]
+        there = [
+            at for at in there if sum(n for _, n in vault.generation(at).erased) < vault.generation(at).through_byte
+        ]
+        if of == "what was imported":
+            there = [at for at in there if imported_ref(at.source)]
+        elif of == "what was erased from":
+            there = [at for at in there if (at.device, at.source) in cut]
+        if not there:
+            return
+        for store in self.stores.values():
+            if (store.vault_dir / "vault.json").is_file():
+                spread_erasures(Vault(store.vault_dir, SERVER))
+        self._ingest()
+        said = said_of_everything(self.index_path)
+        at = there[pick % len(there)]
+        if what == "text" or (at.device, at.source) in cut:
+            texts = self._texts_of(vault, at)
+        else:
+            texts = [self.here.vault_dir / "devices" / at.device / "sources" / f"{disk_name(at.source)}.jsonl"]
+        aside = [path.rename(path.with_name(f"{path.name}.aside")) for path in texts]
+        if texts[0].suffix == ".jsonl":
+            texts[0].write_bytes(b"no record\n")
+
+        def as_made_anew() -> None:
+            self._ingest()
+            self._rebuild_into(self.oracle_path)
+            assert_indexes_equal(self.index_path, self.oracle_path)
+            self.oracle_path.unlink()
+
+        if texts[0].suffix != ".jsonl":  # Nobody hears of that who has read the log before.
+            self._rebuild_into(self.index_path)
+        as_made_anew()
+        stood = self.index_path.stat().st_ino
+        as_made_anew()
+        assert self.index_path.stat().st_ino == stood, "made anew at each ingest for as long as a log cannot be read"
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            listed = {
+                ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions WHERE owner IS ?", (self.here.name,))
+            }
+        if (at.device, at.source) in cut:
+            assert listed.isdisjoint(erased_refs_for(at.source.partition("/")[0], at.source))
+        if self.legacy_db is not None:
+            meanwhile = said_of_everything(self.index_path)
+            done = self._import()
+            assert_still_says(self.index_path, meanwhile)
+            if at.device == SERVER and imported_ref(at.source) in self._in_the_old_database(self.here.name):
+                assert done.left
+            as_made_anew()
+        for path, whole in zip(texts, aside, strict=True):
+            whole.replace(path)
+        as_made_anew()
+        assert_still_says(self.index_path, said)
+        self.synced, self._inc_state_dropped, self._oracle_checked = True, False, False
+
+    def _texts_of(self, vault: Reader, at: Address) -> list[Path]:
+        """The files of the chunks that ``at`` is read from, or of those that stand in for them."""
+        gen = vault.generation(at)
+        named = {chunk.sha256 for chunk in gen.chunks}
+        for log in self.here.vault_dir.glob("devices/*/erasures.jsonl"):
+            for record in map(json.loads, log.read_text().splitlines()):
+                if record.get("replace", "").startswith(f"{gen.address}:"):
+                    named.add(record["replacement"])
+        if sum(size for _, size in gen.erased) >= gen.through_byte:
+            return []
+        files = [self.here.vault_dir / "chunks" / sha[:2] / f"{sha}.zst" for sha in sorted(named)]
+        return [path for path in files if path.is_file()]
+
+    @in_a_store(
         target_kind=st.sampled_from(["session", "shared_aider"]),
         pick=st.integers(0, 30),
         device=st.sampled_from(DEVICES),
@@ -2039,6 +2126,16 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if owner not in self.broken and json.loads(content)["text"].encode() not in kept[owner]
         }
 
+    def _in_the_old_database(self, owner: str | None) -> set[str]:
+        """The conversations that are ``owner``'s by siftd.db; without accounts all are this machine's own."""
+        with contextlib.closing(sqlite3.connect(self.legacy_db or "")) as conn:
+            rows = conn.execute(
+                "SELECT o.user_id, h.name, c.external_id FROM conversations c JOIN harnesses h ON h.id = c.harness_id "
+                "LEFT JOIN conversation_owners o ON o.conversation_id = c.id"
+            ).fetchall()
+        mine = [row for row in rows if row[0] == owner or not self.accounts_dir.is_dir()]
+        return {session_ref(harness, canonical_sid(harness, external_id)) for _, harness, external_id in mine}
+
     def _vault_of(self, owner: str | None) -> Path:
         if owner is None or not self.accounts_dir.is_dir():
             return self.stores[None].vault_dir
@@ -2072,6 +2169,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._ingest()
         said = said_of_everything(self.index_path)
         alone_before = self._only_in_the_old_database()
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            taken = conn.execute("SELECT owner, canonical_ref FROM sessions WHERE source_kind = 'legacy'").fetchall()
+        shown = {(owner, ref.partition("/")[2]) for owner, ref in taken}  # as nothing the vault has stands for it
         if cut_after is not None:
             with _cut_off(cut_after):
                 self._import()
@@ -2094,7 +2194,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if not done.left:
             alone = self._only_in_the_old_database()
             assert len(alone) <= done.erased
-            assert alone == {one for one in alone_before if self._was_erased_from(*one)}
+            assert alone == {one for one in alone_before - shown if self._was_erased_from(*one)}
         self._oracle_checked = False
         if put_away and not done.left:
             self.legacy_db.unlink()
