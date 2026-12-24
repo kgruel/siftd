@@ -2702,9 +2702,9 @@ def test_build_stamp_is_order_independent_and_sensitive(
         ("pricing_sha", f"{pricing_sha}0", "prices"),
         ("ir_version", f"{ir_ver}!", None),
         ("harness_versions", {**harnesses, "extra": 9}, None),
-        ("accounts_key", "/accounts" if accounts_key is None else None, None),
+        ("accounts_key", "/accounts" if accounts_key is None else None, "moved"),
         ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None, "old-database"),
-        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, None),
+        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, "moved"),
         ("vectors_cfg", None if vectors_cfg is not None else ["id-x"], "embeddings"),
     ):
         other = build_stamp(**{**kw, field: alt})

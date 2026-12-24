@@ -59,6 +59,7 @@ _HOW_LONG = "With thousands of conversations this takes many minutes."
 
 # Why an update in place gives up and the whole index is made (`update_index` says which).
 _OTHERWISE: Mapping[WholeReason, str] = {
+    "moved": "The vault or the folder of accounts is another than the index was made from: making the index anew.",
     "prices": "Prices have changed: working out the costs anew.",
     "embeddings": "Search by meaning is not set up as it was when the index was made: making the index anew.",
     "old-database": "siftd.db, the database of siftd 0.17, is not as it was: making the index anew.",

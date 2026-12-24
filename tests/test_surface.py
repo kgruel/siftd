@@ -756,8 +756,8 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
 
 
 def test_an_ingest_says_why_it_makes_the_whole_index_after_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A new price table, another way of searching by meaning, a siftd.db that changed: said once, before the index is
-    made, and not where nobody reads it."""
+    """A new price table, another way of searching by meaning, a siftd.db that changed, a vault that moved: said once,
+    before the index is made, and not where nobody reads it."""
     ctx = _ctx(tmp_path)
     assert ctx.config_path is not None and ctx.legacy_db is not None
     monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: ConceptStubEmbedder("stub:why"))
@@ -790,6 +790,9 @@ def test_an_ingest_says_why_it_makes_the_whole_index_after_all(tmp_path: Path, m
     ctx.config_path.write_text("")
     assert said("--json") == ""  # made anew all the same
     assert said() == ""
+
+    argv = (*_paths(replace(ctx, vault_dir=tmp_path / "elsewhere")), "ingest", "--skip-capture", "--no-atlas")
+    assert said().startswith("The vault or the folder of accounts is another than") and said() == ""
 
 
 @pytest.mark.parametrize("old_database", [True, False], ids=["after-0.17", "new-machine"])
