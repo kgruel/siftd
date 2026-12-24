@@ -411,7 +411,7 @@ export function coreOf(weights: Weights[], whens: string[]): Bed[] {
     const crossed = Math.floor(last / step) * step;
     const tick = crossed > 0 && crossed >= first && crossed <= last ? String(crossed) : '';
     const what = bedWords(sum);
-    const name = first === last ? `Turn ${first + 1}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first + 1} to ${last + 1}`;
+    const name = first === last ? `Turn ${first}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first} to ${last}`;
     beds.push(bedOf(sum, first, last, tick, what ? `${name}: ${what}` : name));
   }
   const floor = (BED_FLOOR * beds.reduce((s, b) => s + b.weight, 0)) / Math.max(1, beds.length);
@@ -655,7 +655,7 @@ export function toTranscript(c: any, h: Helpers) {
     const w = weights[index]!;
     return {
       key: `turn-${index}`,
-      n: group(index + 1).padStart(2, '0'),
+      n: group(index).padStart(2, '0'),
       when: whens[index]!,
       prompt: unlinkLocal(typed),
       pieces: parts.some((part) => part.pasted) ? parts.map((part, k) => ({ key: `turn-${index}-asked-${k}`, text: unlinkLocal(part.text), pasted: part.pasted, moment: (apart ? holds(part.text) : k === 0) ? typedLit : '' })) : [],
