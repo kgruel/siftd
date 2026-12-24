@@ -1204,21 +1204,25 @@ _THEIRS += ["", "[::1", "::1", "me@localhost", "evil.example/localhost", "localh
     ports=st.tuples(st.sampled_from(["", ":80", ":8484"]), st.sampled_from(["", ":80", ":8484"])),
     method=st.sampled_from(["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]),
     says_site=st.booleans(),
+    into=st.sampled_from(["document", "empty", "image", "iframe"]),
 )
 def test_a_page_of_another_site_neither_reads_nor_changes_anything(
-    at: str, page: str | None, ports: tuple[str, str], method: str, says_site: bool
+    at: str, page: str | None, ports: tuple[str, str], method: str, says_site: bool, into: str
 ) -> None:
     """``page`` is where a browser has a page open, and None a program; ``at`` is the name the request goes to, which
     whoever owns the name may have pointed at this server. The headers are as browsers send them, newer and older. A
-    page is kept from reading another origin's answers by the browser itself, so there the request may come in."""
+    page is kept from reading another origin's answers by the browser itself, so a link to siftd opens; what the page
+    would load ``into`` itself is refused where the browser says so."""
     here, there = (f"{name}{port}" for name, port in zip((at, page), ports, strict=True))
     own = page is not None and here.lower() == there.lower()
     headers = {"host": here}
     if page is not None:
         headers |= {"origin": f"http://{there}"} if method not in ("GET", "HEAD") else {}
-        headers |= {"sec-fetch-site": "same-origin" if own else "cross-site"} if says_site else {}
+        site = "same-origin" if own else "cross-site"
+        headers |= {"sec-fetch-site": site, "sec-fetch-dest": into} if says_site else {}
+    link = into == "document" or not says_site
     comes_in = refusal(method, headers, {"SIFTD.lan"}) is None
-    assert comes_in is (at in _OURS and (page is None or own or method in ("GET", "HEAD")))
+    assert comes_in is (at in _OURS and (page is None or own or (method in ("GET", "HEAD") and link)))
     assert at in _THEIRS or refusal(method, headers, None) == refusal(method, headers, {"siftd.lan"})
 
 
