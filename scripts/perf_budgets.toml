@@ -6,6 +6,8 @@
 # file_opens (files the action opens under the scratch corpus, counted by an audit hook; SQLite's own opens and
 # os.stat raise no audit event and are not counted; directory listings are reported apart as dir_scans),
 # peak_alloc (tracemalloc peak), index_bytes, vault_growth. Wall time and RSS are reported, never budgeted.
+# Statements, opens and allocations are those of the run itself: what the process that reads the logs does for it
+# (siftd.index.reading) is not in them, only in the wall time.
 #
 # max_per_session = <amount> also meets a budget when each added session costs at most that much (bytes for
 # peak_alloc): bookkeeping of a few hundred bytes a session is linear and fine; the sessions themselves are not.
