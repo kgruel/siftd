@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import itertools
 import json
@@ -32,6 +33,7 @@ from verify.helpers import RoamSession
 from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
 from siftd.capture import (
     capture_source,
+    classify_vault_source,
     encode_segment,
     erase_source,
     erase_sources,
@@ -65,7 +67,7 @@ from siftd.capture.wire import (
     refusal_to_json,
 )
 from siftd.ids import OLD_KINDS, imported_source
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, list_accounts
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
 
@@ -499,6 +501,84 @@ def _read_all(backup: Path) -> None:
         _said(Reader(marker.parent))
 
 
+def _not_read_whole(vault: Reader) -> set[str]:
+    """The logs of which some generation cannot be read to its end, though nothing says that the rest was erased."""
+    logs = set()
+    for at in vault.sources():
+        for number in range(1, (vault.generation(at).address.generation or 0) + 1):
+            gen = vault.generation(Address(at.device, at.source, number))
+            try:
+                list(
+                    vault.lines(gen.address)
+                    if gen.shape == "lines"
+                    else ()
+                    if gen.erased
+                    else vault.blocks(gen.address)
+                )
+            except VaultError as exc:
+                assert exc.code in ("chunk-missing", "chunk-altered")
+                found = classify_vault_source(at.source)
+                assert found is not None
+                logs.add(str(Address(at.device, found.parent_source)))
+    return logs
+
+
+class _Killed(BaseException):
+    """What is left of a process that was killed: it does nothing more, not even what it would do at its end."""
+
+
+_ON_CHANGE: Callable[[str, str], None] | None = None  # told of every file and folder that is about to be changed
+_CHANGES = frozenset({"open", "os.mkdir", "os.rename", "os.remove", "os.rmdir", "os.link"})
+
+
+def _note_changed(event: str, args: tuple[Any, ...]) -> None:
+    if _ON_CHANGE is None or event not in _CHANGES:
+        return
+    path = args[1 if event in ("os.rename", "os.link") else 0]
+    if event == "open" and (isinstance(path, int) or not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)):
+        return
+    _ON_CHANGE(event, os.fsdecode(path))
+
+
+sys.addaudithook(_note_changed)
+
+
+@contextlib.contextmanager
+def _from_change(nth: int, folder: Path, then: Callable[[str, str], None], *, once: bool = False) -> Iterator[None]:
+    """Before the ``nth`` change to anything in ``folder`` do ``then``, and before each after that, or only ``once``.
+    What it raises comes out of the change."""
+    changes = itertools.count(1)
+
+    def on_change(event: str, path: str) -> None:
+        global _ON_CHANGE
+        inside = not os.path.isabs(path) or Path(path).is_relative_to(folder)  # The clearing of a folder says no more
+        if inside and ((n := next(changes)) == nth or n > nth and not once):
+            _ON_CHANGE = None
+            try:
+                then(event, path)
+            finally:
+                _ON_CHANGE = on_change
+
+    global _ON_CHANGE
+    _ON_CHANGE = on_change
+    try:
+        yield
+    finally:
+        _ON_CHANGE = None
+
+
+def _breaks_off(how: str) -> Callable[[str, str], None]:
+    def change(event: str, _path: str) -> None:
+        if how == "killed":
+            raise _Killed
+        if how == "read-only":
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+        if event not in ("os.remove", "os.rmdir"):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    return change
+
+
 @contextlib.contextmanager
 def _cut_off_after_one_file() -> Iterator[None]:
     """Stop whoever puts files in place at the second of them."""
@@ -853,6 +933,17 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         every = {text for row in self.roam_rows.values() for text, _ in row.lines}
         assert {text for text in every if text in shown} == said
 
+    @rule(tag=st.sampled_from(["keep", "review"]), state=st.sampled_from(["present", "absent"]))
+    def tag_a_session(self, tag: str, state: Literal["present", "absent"]) -> None:
+        append_annotation(self.own.annotations, "laptop", target="session:claude_code/s", tag=tag, state=state, by="me")
+
+    @rule(name=st.none() | st.just("Eve"))
+    def make_this_a_server(self, name: str | None) -> None:
+        """Before anybody has pushed there may be the folder of accounts, or somebody's in it, and nothing in them."""
+        (self.accounts if name is None else account_dirs(self.accounts, name)[0].parent).mkdir(
+            parents=True, exist_ok=True
+        )
+
     @rule(name=st.sampled_from(PEOPLE))
     @precondition(lambda self: self.cc_source or self.vs_source or self.roam_source)
     def push_to_an_account(self, name: str) -> None:
@@ -879,33 +970,84 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
             elif now is None:
                 said[at] = gen, was
         assert said == here
+        tags = [read_annotations(account.with_name("annotations")) for account in (kept, vault)]
+        assert tags[0] == tags[1]
         texts = [rawcask_zstd.decompress(zst.read_bytes()) for zst in kept.glob("chunks/*/*.zst")]
         for secret in self._erased_texts() if whose is None else self.erased_in[whose]:
             assert not any(secret in text for text in texts)
 
-    def _back_up_one_damaged(self, whose: str | None, how: str, run: Callable[..., BackupResult]) -> None:
-        """Nothing of a store with a damaged file gets into its copy, and all the others are brought up to date."""
+    def _back_up(self, *, verify: bool = False) -> BackupResult:
+        with patch("os.sync"):  # no power is cut here, and it waits for everybody else on the machine
+            return back_up(
+                self.root / "backup",
+                vault_dir=self.own.vault,
+                annotations_dir=self.own.annotations,
+                legacy_db=None,
+                accounts_dir=self.accounts,
+                verify=verify,
+            )
+
+    def _back_up_whole(self, *, verify: bool = False) -> BackupResult:
+        done = self._back_up(verify=verify)
+        assert (done.own_left_out, done.accounts_left_out, done.not_whole, done.ahead) == (None, {}, (), ())
+        assert set(done.accounts) == set(list_accounts(self.accounts)[0]) >= self.erased_in.keys()
+        return done
+
+    def _last_whole(self) -> str | None:
+        """When the backup says that it was last whole."""
+        marker = self.root / "backup" / MARKER
+        return json.loads(marker.read_bytes() or b"{}").get("at") if marker.exists() else None
+
+    def _back_up_one_damaged(self, whose: str | None, how: str) -> None:
+        """Nothing of a store with a damaged log gets into its copy, and all the others are brought up to date."""
         vault, kept = self._vaults(whose)
-        chunks = (p for p in vault.glob("chunks/*/*") if not (kept / p.relative_to(vault)).exists())
-        found = {
-            "new chunk": next(chunks, None),
+        damaged = {
             "manifest": min(vault.glob("devices/laptop/sources/**/*.jsonl")),
             "erasures": vault / "devices" / "laptop" / "erasures.jsonl",
-        }
-        if (damaged := found[how]) is None:
-            return
+        }[how]
         was = damaged.read_bytes() if damaged.exists() else None
-        damaged.write_bytes(rawcask_zstd.compress(b"other\n") if how == "new chunk" else (was or b"") + b"no record\n")
+        damaged.write_bytes((was or b"") + b"no record\n")
         held = {path: path.read_bytes() for path in kept.rglob("*.*") if path.is_file()}
-        done = run(left_out=whose, fails=True)
-        assert str(damaged) in str(done.own_left_out if whose is None else done.accounts_left_out[whose])
+        done, whole = self._back_up(), {None, *self.erased_in} - {whose}
+        left_out = {None: done.own_left_out} if done.own_left_out else {**done.accounts_left_out}
+        assert left_out.keys() == {whose} and str(damaged) in str(left_out[whose])
+        assert set(done.accounts) >= whole - {None}
         assert {path: path.read_bytes() for path in kept.rglob("*.*") if path.is_file()} == held
-        for other in {None, *self.erased_in} - {whose}:
+        for other in whole:
             self._is_kept_as_it_reads(other)
         if was is None:
             damaged.unlink()
         else:
             damaged.write_bytes(was)
+
+    def _back_up_without_a_piece(self, whose: str | None, of: str, how: str, pick: int) -> None:
+        """A chunk is gone or damaged, here or in the backup. Where the other side has it whole, the backup has it whole
+        in the end; one that is as long as before it finds when it is to ``verify``. Where nobody has it, the backup
+        says so of every log that needs it and of no other, and has all the rest."""
+        sides = dict(zip(("source", "backup"), self._vaults(whose), strict=True))
+        if not (chunks := sorted(sides[of].glob("chunks/*/*.zst"))):
+            return
+        piece = chunks[pick % len(chunks)]
+        elsewhere = sides["backup" if of == "source" else "source"] / piece.relative_to(sides[of])
+        was, had = piece.read_bytes(), elsewhere.exists()
+        now = {"missing": None, "empty": b"", "cut": was[: len(was) // 2], "altered": was[:-1] + bytes([was[-1] ^ 1])}
+        piece.unlink() if now[how] is None else piece.write_bytes(now[how] or b"")
+        said = self._last_whole()
+        done = self._back_up(verify=of == "backup" and how == "altered")
+        lost = _not_read_whole(Reader(sides["backup"]))
+        if of == "backup" and done.own_left_out:  # A chunk that only the backup had, put there for one erased in part
+            assert whose is None and not had and "chunk-altered" in done.own_left_out
+        elif of == "backup" and done.accounts_left_out:
+            assert not had and "chunk-altered" in done.accounts_left_out[whose or ""]
+        else:
+            assert {(log.account, log.address) for log in done.not_whole} == {(whose, log) for log in lost}
+            assert not (had and lost)
+        assert done.mended == (of == "backup" and had and how != "missing")
+        assert (self._last_whole() == said) is bool(done.own_left_out or done.accounts_left_out or lost)
+        if of == "source" or not had:
+            piece.write_bytes(was)
+        for other in {None, *self.erased_in} - ({whose} if lost else set()):
+            self._is_kept_as_it_reads(other)
 
     def _ingest_a_folder_like_a_backup(self, folder: Path) -> None:
         over = CallContext(
@@ -945,77 +1087,106 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         )
         assert (done.own_left_out, done.accounts_left_out, done.ahead) == (None, {}, ())
 
+    @rule(after=st.integers(1, 40), how=st.sampled_from(["killed", "disk full", "read-only"]))
+    @precondition(lambda self: self.cc_source or self.vs_source or self.roam_source)
+    def break_off_a_backup(self, after: int, how: str) -> None:
+        """A backup ends before any one of the changes that it makes. All that is in the folder can be read, and its
+        marker says that it is whole only if it is. A later backup goes on from there, whatever has happened since."""
+        target, said, done = self.root / "backup", self._last_whole(), None
+        with contextlib.suppress(_Killed, OSError), _from_change(after, target, _breaks_off(how)):
+            done = self._back_up()
+        _read_all(target)
+        if self._last_whole() != said:
+            for whose in (None, *self.erased_in):
+                self._is_kept_as_it_reads(whose)
+        else:
+            assert done is None or done.own_left_out or done.accounts_left_out
+
     @rule(
         taken_back=st.booleans(),
-        damaged=st.none()
-        | st.tuples(st.sampled_from((None, *PEOPLE)), st.sampled_from(["new chunk", "manifest", "erasures"])),
+        damaged=st.none() | st.tuples(st.sampled_from((None, *PEOPLE)), st.sampled_from(["manifest", "erasures"])),
+        without=st.none()
+        | st.tuples(
+            st.sampled_from((None, *PEOPLE)),
+            st.sampled_from(["source", "backup"]),
+            st.sampled_from(["missing", "empty", "cut", "altered"]),
+            st.integers(0, 99),
+        ),
         in_place=st.booleans(),
         cut_off=st.booleans(),
         pushing=st.none() | st.tuples(st.sampled_from(PEOPLE), st.integers(1, 6)),
+        another=st.integers(1, 40),
     )
     @precondition(lambda self: self.cc_source or self.vs_source or self.roam_source)
     def back_up_everything(
         self,
         taken_back: bool,
         damaged: tuple[str | None, str] | None,
+        without: tuple[str | None, str, str, int] | None,
         in_place: bool,
         cut_off: bool,
         pushing: tuple[str, int] | None,
+        another: int,
     ) -> None:
         """A backup, the first or a later one into the same folder, holds every store as it reads, and nothing that was
         erased there. One that was cut off, at any point, or during which somebody pushed, holds no log that names what
         is neither there nor said to be erased: least of all for a line ``taken_back`` as soon as it was captured. It
-        goes on from one that siftd has read ``in_place``, and then may have more erased in it than the source has."""
+        goes on from one that siftd has read ``in_place``, and then may have more erased in it than the source has.
+        ``Another`` into the same folder is refused while one runs."""
         if taken_back:
             self.append_complete_line()
             self.capture_claude()
             self._erase_claude_line(len(self.live_lines))
         target = self.root / "backup"
 
-        def run(*, left_out: str | None = None, fails: bool = False) -> BackupResult:
-            done = back_up(
-                target,
-                vault_dir=self.own.vault,
-                annotations_dir=self.own.annotations,
-                legacy_db=None,
-                accounts_dir=self.accounts,
-            )
-            assert (done.own_left_out is not None) is (fails and left_out is None)
-            assert done.accounts_left_out.keys() == {left_out} - {None}
-            assert set(done.accounts) == self.erased_in.keys() - {left_out}
-            assert not done.ahead
-            return done
-
         if damaged is not None and damaged[0] in (None, *self.erased_in):
-            self._back_up_one_damaged(*damaged, run)
+            self._back_up_one_damaged(*damaged)
         stood = None
         while cut_off:  # each run puts one more file in place, until the last has nothing left to do
             with _cut_off_after_one_file(), contextlib.suppress(KeyboardInterrupt):
-                run()
+                self._back_up_whole()
                 cut_off = False
             _read_all(target)
             stands = {(path, path.stat().st_size) for path in target.rglob("*.*")}
             assert not cut_off or stands != stood, "a run that was cut off got no further than the one before it"
             stood = stands
+        if without is not None and without[0] in (None, *self.erased_in):
+            self._back_up_without_a_piece(*without)
         if pushing is not None and pushing[0] in self.erased_in:
             name, reads = pushing
             theirs = Store(*account_dirs(self.accounts, name), "hub")
             with _pushed_meanwhile(self.own, theirs, reads):
-                run()
+                self._back_up_whole()
             self.erased_in[name] = self._erased_texts()
             _read_all(target)
-        run()
 
-        assert (target / "accounts").exists() is bool(self.erased_in)
+        def run_another(_event: str, path: str) -> None:
+            if Path(path) in (target, target / MARKER):  # The one that runs has not begun yet
+                self._back_up_whole()
+                return
+            began = patch("siftd.surface.backup.sync_lock", side_effect=AssertionError)  # Or it would wait for itself
+            with pytest.raises(BlockingIOError, match="another backup"), began:
+                self._back_up()
+
+        with _from_change(another, target, run_another, once=True):
+            self._back_up_whole()
+
+        folders = [sorted(p.name for p in at.iterdir()) if at.exists() else None for at in self._account_folders()]
+        assert folders[0] == folders[1]
         for whose in (None, *self.erased_in):
             self._is_kept_as_it_reads(whose)
+        names = {MARKER, "vault", "annotations", "accounts"}
+        assert {path.name for path in target.iterdir()} <= names
 
-        held = {path: path.stat().st_ino for path in target.rglob("*.*") if path.name != MARKER}
-        assert run().files_written == 1 or self.read_in_place
-        assert {path: path.stat().st_ino for path in target.rglob("*.*") if path.name != MARKER} == held
+        held = {path: path.stat().st_ino for path in target.rglob("*.*")}
+        assert self._back_up_whole(verify=another % 2 == 0).files_written == 0 or self.read_in_place
+        assert {path: path.stat().st_ino for path in target.rglob("*.*")} == held
         if in_place:
             self._read_the_backup_in_place()
-            run()
+            self._back_up_whole()
+
+    def _account_folders(self) -> tuple[Path, Path]:
+        return self.accounts, self.root / "backup" / "accounts"
 
     @invariant()
     def primary_listing_excludes_envelope_children(self) -> None:

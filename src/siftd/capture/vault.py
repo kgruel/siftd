@@ -937,8 +937,8 @@ def _generations(vault: Reader, at: Address) -> list[Generation]:
     last = vault.generation(at)
     if at.generation is not None:
         return [last]
-    numbers = range(1, (last.address.generation or 0) + 1)
-    return [vault.generation(Address(at.device, at.source, number)) for number in numbers]
+    numbers = range(1, last.address.generation or 0)
+    return [*(vault.generation(Address(at.device, at.source, number)) for number in numbers), last]
 
 
 def _unless_damaged[Found](
@@ -1043,6 +1043,23 @@ def _read_erasures(vault: Reader) -> _Erasures:
             if exc.code not in ("source-unknown", "generation-unknown"):  # not copied here yet
                 raise
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
+
+
+def parts_read(vault: Reader) -> Iterator[tuple[Address, tuple[str, ...]]]:
+    """Every part of every generation in ``vault`` that is not erased whole, by its source: the chunks that it may be
+    read from, by their sha256. That is the chunk its log names and, once something in it was erased, what any device
+    put in its place. It reads the logs, and does not look whether the chunks are there."""
+    stand_ins = _read_erasures(vault).stand_ins
+    for at in vault.sources():
+        for gen in _generations(vault, at):
+            for chunk in gen.chunks:
+                first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
+                gone = sum(max(0, min(end, start + size) - max(first, start)) for start, size in gen.erased)
+                if gone == 0:
+                    yield at, (chunk.sha256,)
+                elif gone < chunk.bytes:
+                    place = replace(gen.address, line=chunk.first_line or None)
+                    yield at, (chunk.sha256, *sorted(stand_ins.get(place, ())))
 
 
 def erased_from(vault: Reader) -> set[tuple[str, str]]:

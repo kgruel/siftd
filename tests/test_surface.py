@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import fcntl
 import io
 import json
 import os
@@ -2018,6 +2019,13 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     manifest.write_bytes(b"")
     rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
     assert rc == 0 and str(manifest) in err and len(restored()) == 2
+    manifest.unlink()
+    assert str(manifest) in _siftd("db", "backup", str(target), "--quiet", *data)[2] and len(restored()) == 2
+    vault = (tmp_path / "data" / "vault").rename(tmp_path / "not mounted")
+    rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
+    assert rc == 0 and err.startswith(f"warning: {tmp_path / 'data' / 'vault'} has lost") and err.count("\n") == 1
+    assert len(restored()) == 2
+    vault.rename(tmp_path / "data" / "vault")
 
     # What is damaged does not get in, also not where nobody else's could be backed up; and it is named, not quoted
     manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-backup" in p.name)
@@ -2112,7 +2120,8 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A server with accounts and nothing of its own is backed up, and its backup read in place. A damaged account
-    is named and fails the command, also a quiet one, and the others are backed up all the same."""
+    is named and fails the command, also a quiet one, and the others are backed up all the same. So does text that is
+    missing, and only the log it is of is not whole."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     accounts, target, log = tmp_path / "accounts", tmp_path / "backup", tmp_path / "s-both.jsonl"
 
@@ -2150,18 +2159,41 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
     (accounts / "Lost and found").rmdir()
     ada, had = accounts / "^ada" / "vault", target / "accounts" / "^ada" / "vault"
     new_chunk = next(p for p in ada.glob("chunks/*/*") if not (had / p.relative_to(ada)).exists())
-    for damaged in (new_chunk, ada / "devices" / "laptop" / "erasures.jsonl"):
-        was = damaged.read_bytes() if damaged.exists() else b""
-        damaged.write_bytes(b"secret words\n")
-        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
-        assert (rc, out) == (1, "") and err.startswith("error: Ada was not backed up") and err.count("\n") == 1
-        assert str(damaged) in err and "secret" not in err
-        assert kept() == {"Ada": 1, "bob": 2}
-        done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
-        assert done["accounts"] == ["bob"] and str(damaged) in done["accounts_left_out"]["Ada"]
-        damaged.write_bytes(was)
+    marked = (target / "siftd-backup.json").read_bytes()
+    erasures = ada / "devices" / "laptop" / "erasures.jsonl"
+    erasures.write_bytes(b"secret words\n")
+    rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+    assert (rc, out) == (1, "") and err.startswith("error: Ada was not backed up") and err.count("\n") == 1
+    assert str(erasures) in err and "secret" not in err
+    assert kept() == {"Ada": 1, "bob": 2}
+    done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
+    assert done["accounts"] == ["bob"] and str(erasures) in done["accounts_left_out"]["Ada"]
+    erasures.unlink()
+
+    was, named = new_chunk.read_bytes(), "cap:laptop/claude_code/s-both"
+    new_chunk.unlink()
+    rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+    assert (rc, out) == (1, "") and err.startswith("error: 1 log is not whole in the backup")
+    assert err.splitlines()[1:] == [f"  {named} of Ada"]
+    done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
+    assert done["not_whole"] == [{"account": "Ada", "address": named}] and done["accounts"] == ["Ada", "bob"]
+    assert (target / "siftd-backup.json").read_bytes() == marked
+    new_chunk.write_bytes(was)
     assert _siftd("db", "backup", str(target), "--quiet", *at(accounts)) == (0, "", "")
-    assert kept() == {"Ada": 2, "bob": 2}
+    assert kept() == {"Ada": 2, "bob": 2} and (target / "siftd-backup.json").read_bytes() != marked
+
+    # What is damaged in the backup itself: cut short, any backup finds it; as long as before, one that is to look
+    copied = had / new_chunk.relative_to(ada)
+    for damage, look in ((was[:5], ()), (b"secret".ljust(len(was)), ("--verify",))):
+        copied.write_bytes(damage)
+        rc, out, err = _siftd("db", "backup", str(target), *look, *at(accounts))
+        assert (rc, err) == (0, "warning: 1 file in the backup was damaged, and was copied again\n")
+        assert ("; read all" in out) is bool(look) and copied.read_bytes() == was
+
+    with (target / "siftd-backup.json").open("r+b") as held:  # as another backup into it does while it runs
+        fcntl.flock(held, fcntl.LOCK_EX)
+        rc, out, err = _siftd("db", "backup", str(target), *at(accounts))
+    assert (rc, out) == (1, "") and err.startswith(f"error: another backup into {target} is running")
 
     for folder in (accounts, accounts / "bob", tmp_path):
         rc, out, err = _siftd("db", "backup", str(folder), *at(accounts))
