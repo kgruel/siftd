@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `--no-atlas` no longer makes the whole index anew each time it is given or left out on an archive with search by meaning. The atlas is added where the index has none. A run with `--no-atlas` that finds something new or erased takes the old atlas out, and leaves the rest of the index in place.
 - `siftd config` no longer prints secrets: a token, API key or client secret is shown as `(set)`, in the listing of all, of a section and of one table, also with `--json`, and `--value` does not say it back. `siftd config auth.token`, by the whole key, still gives it. A setting that only says where a secret is (`env:NAME`, `file:PATH`, `token_command`) is shown as it is.
 - One install has all of siftd: what `siftd serve` needs, with sign-in, and what `siftd mcp` needs come with it. Only embedding on one's own machine without Ollama stays apart (`siftd[embed-local]`). `siftd[serve]` and `siftd[mcp]` go on installing siftd and add nothing; they are gone in 1.0.0.
 - The Homebrew formula installs what siftd needs as wheels, each at a version and hash that is written in it. It had left out what only some versions of Python need, and so could leave siftd unable to start.

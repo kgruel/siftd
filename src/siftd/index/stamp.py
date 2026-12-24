@@ -121,8 +121,7 @@ def made_otherwise(made_from: str, now: str) -> WholeReason | None:
         return None
     if "pricing_digest" in differs:
         return "prices"
-    before, after = ((stamp.get("vectors_cfg") or [])[:3] for stamp in (was, is_))  # the fourth is the atlas
-    if before != after:
+    if "vectors_cfg" in differs:
         return "embeddings"
     return "old-database" if "legacy_watermark" in differs else None
 
