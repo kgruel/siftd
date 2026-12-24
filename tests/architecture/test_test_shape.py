@@ -123,6 +123,7 @@ SHELL = frozenset(
         "siftd.index.embedder",
         "siftd.index.fingerprints",
         "siftd.index.query",
+        "siftd.index.reading",
         "siftd.index.rebuild",
         "siftd.index.schema",
         "siftd.index.single",

@@ -21,7 +21,7 @@ src/siftd/
 ├── data/           # pricing.toml (lifted verbatim)
 ├── capture/        # rawcask + harnesslog collector envelope, flock -s vault.json sync, erase
 ├── legacy/         # Read-only v16 siftd.db, or its rows in the vault -> harnesslog models (exact pre-v13 NULL-sequence order); embeddings.db -> vectors by content
-├── index/          # schema.py (locked), pure folds and rules, rebuild/swap, in-place update, read-only query API
+├── index/          # schema.py (locked), pure folds and rules, reading.py (logs, in a process of its own), rebuild/swap, in-place update, read-only query API
 ├── peek/           # Live session introspection via public harnesslog.Follower / Cursor ONLY
 ├── surface/        # faceplate.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio
 ├── cli/            # Thin CLI entrypoint (`siftd = "siftd.cli:main"`)
@@ -36,6 +36,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 - **Single-door SQLite opens:** only `siftd.index.schema` (and read-only `siftd.legacy.reader`) call `sqlite3.connect`. `cli`, `serve`, `surface`, `peek`, and `capture` never import `sqlite3`.
 - **Single-door auth:** only `siftd.serve.auth` reads `request.user`/`caller()`. A server is one pool: `owner_filter(request, Access.READ | ANNOTATE | ERASE | SYNC)` refuses who may not, and hands back an owner: the one the client asked to filter by, the caller (`SYNC`), or whose conversations the caller may erase (`ERASE`, None for an admin). Without sign-in, `serve/origin.py` turns away what another site's page sends, in front of every route. Every data route in `serve/` calls it and stays in `tests/architecture/test_serve_routes.py`.
 - **Accounts never meet:** the index of a server is the disjoint union of what each account's would be (`test_accounts_are_a_disjoint_union`). Every rule about sessions, tags, erasures, folders and lineage is asked within one account.
+- **A log that cannot be read costs only itself, and is said each time:** whoever makes the index reads logs through `siftd.index.reading.LogReader`, a process of its own with a limit of time and memory, never with `decode_vault_source`. What becomes of a log is a row of `source_ledger`. If something was erased from it, nothing else stands in for it: another copy could still say that. What says something of all logs (tags, erasures) hides the account, or stops the run; so does what ails the machine.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
 - **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the skill and plugin generator; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
