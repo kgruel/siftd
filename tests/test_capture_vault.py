@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import gc
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import subprocess
+import tracemalloc
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -56,9 +60,12 @@ from siftd.capture.exchange import (
     Parcel,
     Store,
     Tail,
+    TooLarge,
+    Unexplained,
     pull,
     push,
 )
+from siftd.capture.vault import LogTooLarge
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1216,10 +1223,81 @@ def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) 
     kept = lost.read_bytes()
     lost.unlink()
     for _ in range(2):
-        assert push(laptop, hub).left_out == (("laptop", "sources/claude_code/t.jsonl"),)
+        (left,) = push(laptop, hub).left_out
+        assert left[:2] == ("laptop", "sources/claude_code/t.jsonl") and isinstance(left.why, Unexplained)
         assert list(hub.held("laptop")) == ["sources/claude_code/s.jsonl"]
     lost.write_bytes(kept)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
+
+
+def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> None:
+    """A chunk of 32 MB that packs to 1 kB, named once by each of three logs: each may be read, and is read a piece at
+    a time. Together they say too much for one parcel, so the sender hands them over one by one. A log that names the
+    chunk over and over is left out, by a server and by a machine that pulls alike, and what else there is goes over."""
+    text = bytes(32 << 20)
+    sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
+    evil, laptop = _exchange_store(tmp_path, "evil", b"one\n"), _exchange_store(tmp_path, "laptop", b"two\n")
+    (evil.vault / "chunks" / sha[:2]).mkdir(parents=True, exist_ok=True)
+    (evil.vault / "chunks" / sha[:2] / f"{sha}.zst").write_bytes(packed)
+
+    def say(name: str, times: int) -> None:
+        chunks = [{"sha256": sha, "first_byte": n * len(text), "bytes": len(text)} for n in range(times)]
+        record = {"v": 1, "generation": 1, "shape": "blob", "chunks": chunks, "through_byte": times * len(text)}
+        log = evil.vault / "devices" / "evil" / "sources" / "opencode" / f"{name}.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        log.write_text(json.dumps(record) + "\n")
+
+    for name in ("a", "b", "c"):
+        say(name, 3)
+    say("bomb", 1000)
+    (first, *_), hub = evil.parcels("evil", {}), _exchange_store(tmp_path, "hub")
+    Vault(hub.vault, "hub")
+    hub.stage(evil.chunks(first.chunks))
+    with pytest.raises(TooLarge, match="over and over"):
+        hub.receive("evil", replace(first, tails=tuple(t for t in first.tails if "bomb" not in t.log)))
+    tracemalloc.start()
+    try:
+        moved = push(evil, hub), pull(laptop, evil)
+        most = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert most < len(text) / 4
+    for store, by in zip((hub, laptop), moved, strict=True):
+        (left,) = by.left_out
+        assert left[:2] == ("evil", "sources/opencode/bomb.jsonl") and isinstance(left.why, TooLarge)
+        assert "31.2 GB" in str(left.why)
+        assert set(evil.held("evil")) - set(store.held("evil")) == {left.log}
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_no_more_is_laid_out_or_held_of_a_log_than_siftd_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: int
+) -> None:
+    """Also of one that came in before there was a bound, or that this machine captured itself: what it is read from
+    is counted as it is read. Just as much as the bound is read."""
+    agent = tmp_path / "projects" / "-r" / "s" / "subagents" / "agent-a1.jsonl"
+    agent.parent.mkdir(parents=True)
+    agent.write_bytes(b'{"type":"user"}\n' * 3)
+    agent.with_suffix(".meta.json").write_bytes(b"{%s}" % (b" " * 98))
+    chat = tmp_path / "ws" / "chatSessions" / "c.json"
+    chat.parent.mkdir(parents=True)
+    chat.write_bytes(b"{%s}" % (b" " * 498))
+    vault = Vault(tmp_path / "vault", device="laptop")
+    lines, blob = (
+        capture_source(vault, harness, path, force=True).address
+        for harness, path in ((claude_code.HARNESS, agent), (vscode.HARNESS, chat))
+    )
+    for harness, at, bound, size in (
+        (claude_code.HARNESS, lines, "MAX_LINES", 3),
+        (claude_code.HARNESS, lines, "MAX_LOG", 48),
+        (claude_code.HARNESS, lines, "MAX_BESIDE", 100),
+        (vscode.HARNESS, blob, "MAX_LOG", 500),
+        (vscode.HARNESS, blob, "MAX_FACTS", len(vault.read(Address("laptop", f"{blob.source}/facts.json")))),
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(f"siftd.capture.vault.{bound}", size - over)
+            with pytest.raises(LogTooLarge, match=at.source) if over else contextlib.nullcontext():
+                reconstruct_bundle(vault, harness, at)
 
 
 def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> None:

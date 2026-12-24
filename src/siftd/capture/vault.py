@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import tzinfo
 from itertools import islice
 from pathlib import Path, PurePath
+from types import MappingProxyType
 from typing import Any, Literal
 from urllib.parse import quote, unquote
 
@@ -34,11 +35,52 @@ from rawcask import Line as VaultLine
 from siftd.paths import local_tz
 
 ENVELOPE_VERSION = 1
+#: The most that is read of one log, wherever it comes from: a copy of it is laid out on disk, or its lines are held in
+#: memory, while it is indexed. OpenCode keeps all of a person's sessions in one database, and the largest archive we
+#: know, 21,000 conversations of every harness, was 8 GB in that of siftd 0.17.
+MAX_LOG = 1 << 34
+#: And the most lines. Folding one takes some 4 kB of memory, so a log of so many is one that no machine here folds.
+MAX_LINES = 1 << 22
+#: The most of what stands beside a log and is held in memory with it. Real ones have a few MB.
+MAX_BESIDE = 1 << 29
+MAX_FACTS = 1 << 22  # and of a facts.json, which is a page and the names of the files in a folder
 ErasedPolicy = Literal["tombstone", "error"]
 _SPREAD_REASON = "erased in another copy"
 # What _resolve_source_name gives a second file of one name. The last group of a UUID looks like it and is none: two
 # sessions that differ only there are two logs.
 _MOVED_SUFFIX = re.compile(r"(?<![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})-[0-9a-f]{12}\Z")
+
+
+class LogTooLarge(ValueError):
+    """A log holds more than siftd reads. It says which and how much, and nothing of what is in it."""
+
+
+def in_bytes(size: int) -> str:
+    """``size`` as a person reads it."""
+    for unit, name in ((1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "kB")):
+        if size >= unit:
+            return f"{size / unit:,.1f} {name}"
+    return f"{size} bytes"
+
+
+def too_large(what: str, size: int, lines: int = 0) -> str | None:
+    """Why ``what`` is not read, when it says that it holds more than :data:`MAX_LOG` and :data:`MAX_LINES` allow."""
+    if size <= MAX_LOG and lines <= MAX_LINES:
+        return None
+    says = in_bytes(size) if size > MAX_LOG else f"{lines:,} lines"
+    return (
+        f"{what} says that it holds {says}, and siftd reads logs of up to {in_bytes(MAX_LOG)} and {MAX_LINES:,} lines"
+    )
+
+
+def _up_to(limit: int, blocks: Iterable[bytes], what: Address) -> Iterator[bytes]:
+    """``blocks``, which raise :class:`LogTooLarge` once they come to more than ``limit``."""
+    size = 0
+    for block in blocks:
+        size += len(block)
+        if size > limit:
+            raise LogTooLarge(f"{what} holds more than the {in_bytes(limit)} that siftd reads of it")
+        yield block
 
 
 @dataclass(frozen=True)
@@ -474,7 +516,8 @@ def _read_facts_envelope(
     vault: Vault, at: Address, *, erased_policy: ErasedPolicy
 ) -> tuple[dict[str, object], HostFacts, str | None, str | None, dict[str, dict[str, Any]] | None]:
     try:
-        doc = json.loads(vault.read(Address(at.device, f"{at.source}/facts.json")).decode("utf-8"))
+        facts = Address(at.device, f"{at.source}/facts.json")
+        doc = json.loads(b"".join(_up_to(MAX_FACTS, vault.blocks(facts), facts)).decode("utf-8"))
     except VaultError as exc:
         if (exc.code == "erased" and erased_policy == "error") or exc.code not in ("source-unknown", "erased"):
             raise
@@ -495,28 +538,6 @@ def _read_facts_envelope(
     )
 
 
-def _read_optional_blob(
-    vault: Vault,
-    addr: Address,
-    label: str,
-    erased_roles: list[str],
-    *,
-    erased_policy: ErasedPolicy,
-    allow_missing: bool,
-) -> bytes | None:
-    try:
-        return vault.read(addr)
-    except VaultError as exc:
-        if exc.code == "erased":
-            if erased_policy == "error":
-                raise
-            erased_roles.append(label)
-            return None
-        if allow_missing and exc.code == "source-unknown":
-            return None
-        raise
-
-
 def _read_side(
     vault: Vault,
     at: Address,
@@ -524,34 +545,48 @@ def _read_side(
     side_manifest: dict[str, dict[str, Any]] | None,
     *,
     erased_policy: ErasedPolicy,
+    lay_out: Mapping[str, Path] = MappingProxyType({}),
 ) -> tuple[dict[str, bytes | dict[str, bytes] | None], tuple[str, ...]]:
+    """What stands beside the log at ``at``, by role, and what of it is erased. A role in ``lay_out`` goes into the
+    file named there, as large as a log may be; of all the others no more is held than :data:`MAX_BESIDE`."""
     side: dict[str, bytes | dict[str, bytes] | None] = {role: None for role in declared_roles}
     erased_roles: list[str] = []
+    room = MAX_BESIDE
+
+    def read(addr: Address, label: str, *, allow_missing: bool) -> bytes | None:
+        nonlocal room
+        try:
+            path = lay_out.get(label)
+            blocks = _up_to(room if path is None else MAX_LOG, vault.blocks(addr), addr)
+            if path is not None:
+                with path.open("wb") as out:
+                    out.writelines(blocks)
+                return None
+            data = b"".join(blocks)
+        except VaultError as exc:
+            if exc.code == "erased":
+                if erased_policy == "error":
+                    raise
+                erased_roles.append(label)
+                return None
+            if allow_missing and exc.code == "source-unknown":
+                return None
+            raise
+        room -= len(data)
+        return data
+
     if side_manifest is not None:
         for role, spec in sorted(side_manifest.items()):
             kind, role_seg = spec.get("kind"), encode_segment(role)
             if kind == "absent":
                 side[role] = None
             elif kind == "file":
-                side[role] = _read_optional_blob(
-                    vault,
-                    Address(at.device, f"{at.source}/side/{role_seg}"),
-                    role,
-                    erased_roles,
-                    erased_policy=erased_policy,
-                    allow_missing=True,
-                )
+                side[role] = read(Address(at.device, f"{at.source}/side/{role_seg}"), role, allow_missing=True)
             elif kind == "dir":
                 entries: dict[str, bytes] = {}
-                for fname in spec.get("files", []):
-                    data = _read_optional_blob(
-                        vault,
-                        Address(at.device, f"{at.source}/side/{role_seg}/{encode_segment(fname)}"),
-                        f"{role}/{fname}",
-                        erased_roles,
-                        erased_policy=erased_policy,
-                        allow_missing=True,
-                    )
+                for fname in dict.fromkeys(spec.get("files", [])):
+                    file_at = Address(at.device, f"{at.source}/side/{role_seg}/{encode_segment(fname)}")
+                    data = read(file_at, f"{role}/{fname}", allow_missing=True)
                     if data is not None:
                         entries[fname] = data
                 side[role] = entries
@@ -562,17 +597,13 @@ def _read_side(
         parts = side_at.source[len(side_prefix) :].split("/")
         if len(parts) == 1:
             role = unquote(parts[0])
-            side[role] = _read_optional_blob(
-                vault, side_at, role, erased_roles, erased_policy=erased_policy, allow_missing=False
-            )
+            side[role] = read(side_at, role, allow_missing=False)
         elif len(parts) == 2:
             role, fname = unquote(parts[0]), unquote(parts[1])
             existing = side.get(role)
             bucket: dict[str, bytes] = existing if isinstance(existing, dict) else {}
             side[role] = bucket
-            data = _read_optional_blob(
-                vault, side_at, f"{role}/{fname}", erased_roles, erased_policy=erased_policy, allow_missing=False
-            )
+            data = read(side_at, f"{role}/{fname}", allow_missing=False)
             if data is not None:
                 bucket[fname] = data
     return side, tuple(erased_roles)
@@ -595,8 +626,7 @@ def _reconstruct_blob_bundle(
 ) -> DecodedEnvelope:
     if gen.shape != "blob":
         raise ValueError(f"{at} has shape {gen.shape!r}, expected 'blob'")
-    blocks = vault.blocks(gen.address)
-    side, erased_side_roles = _read_side(vault, at, set(), side_manifest, erased_policy=erased_policy)
+    blocks = _up_to(MAX_LOG, vault.blocks(gen.address), at)
     orig_path = (
         PurePath(source_path_str) if source_path_str is not None else PurePath(unquote(at.source.split("/")[-1]))
     )
@@ -609,13 +639,12 @@ def _reconstruct_blob_bundle(
         staged_path = root_dir / parent_name / file_name
         staged_path.parent.mkdir(parents=True, exist_ok=True)
         with open(staged_path, "wb") as out:
-            for chunk in blocks:
-                out.write(chunk)
-        wal_bytes, ws_bytes = side.get("wal"), side.get("workspace")
-        if harness.name == "opencode" and isinstance(wal_bytes, bytes):
-            staged_path.with_name(staged_path.name + "-wal").write_bytes(wal_bytes)
-        if harness.name == "vscode" and isinstance(ws_bytes, bytes):
-            (root_dir / "workspace.json").write_bytes(ws_bytes)
+            out.writelines(blocks)
+        beside = {
+            "opencode": {"wal": staged_path.with_name(staged_path.name + "-wal")},
+            "vscode": {"workspace": root_dir / "workspace.json"},
+        }.get(harness.name, {})
+        _, erased_side_roles = _read_side(vault, at, set(), side_manifest, erased_policy=erased_policy, lay_out=beside)
         bundle = Bundle(harness=harness, path=staged_path)
     except BaseException:
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -658,6 +687,8 @@ def reconstruct_bundle(
         )
     if gen.shape != "lines":
         raise ValueError(f"{at} has shape {gen.shape!r}, expected 'lines'")
+    if why := too_large(str(gen.address), gen.through_byte, gen.through_line):
+        raise LogTooLarge(why)
     raw_path = gen.path or source_path_str
     if raw_path is None:
         raise ValueError(f"{at} has no bound path in generation metadata")
