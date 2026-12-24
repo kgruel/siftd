@@ -1403,6 +1403,10 @@ def test_a_route_is_reached_by_one_spelling_of_its_path(tmp_path: Path, sign_in:
             others = [f"{path[: i + 1]}{more}{path[i + 1 :]}" for i in slashes for more in ("/", "%2F", "%2f")]
             others += [path + "//", *(f"{path[:i]}%2F{path[i + 1 :]}" for i in slashes[1:])]
             others += [f"{path[:i]}%{ord(path[i]):02x}{path[i + 1 :]}" for i in range(1, len(path)) if path[i] != "/"]
+            if path in ("/", "/x-1"):  # a page of the UI, which its router finds with a slash at the end too
+                assert "spelled" not in client.request(how, base + path.rstrip("/") + "/").text
+            else:
+                others.append(path + "/")
             for other in others:
                 told = client.request(how, base + other)
                 assert told.status_code == 404 and (how == "HEAD" or "spelled" in told.text), (how, other)
