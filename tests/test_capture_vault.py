@@ -81,6 +81,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
+from siftd.capture.host import Git
 from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat, note_received, received_logs
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
@@ -1016,6 +1017,41 @@ def test_git_says_which_repository_a_folder_is_in(tmp_path: Path, monkeypatch: p
     assert collect_host_facts(repo, tz=zone) == HostFacts(remote, "feat/envelope", zone, str(repo))
     _git(repo, "checkout", "--detach", "HEAD")
     assert collect_host_facts(repo) == HostFacts(remote, None, None, str(repo))
+
+
+def test_a_drive_that_gives_no_answer_keeps_nobody_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git that comes to no end, and cannot be killed either, stands for one that asks about a network drive that is
+    gone. The folders there are not asked about one by one, others are, and the drive is again when it had time to come
+    back."""
+    drive, here, asked = tmp_path / "net" / "drive", tmp_path / "here", tmp_path / "asked"
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    gone = f'[ -e "{tmp_path}/back" ] || case "$2/" in "{drive}/"*) exec sleep 60;; esac'
+    fake.write_text(f'#!/bin/sh\necho "$2" >> "{asked}"\n{gone}\nexec {shutil.which("git")} "$@"\n')
+    fake.chmod(0o755)
+    code = [drive / "code" / str(n) for n in range(3)]
+    for folder in (here, *code):
+        folder.mkdir(parents=True)
+        _git(folder, "init", "-q")
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    stuck: list[subprocess.Popen[str]] = []
+    git = Git()
+    with monkeypatch.context() as patched:
+        patched.setattr(subprocess.Popen, "kill", lambda git: stuck.append(git))
+        assert [git.of(folder).repository for folder in code] == [None] * 3
+        assert git.of(here).repository == str(here)
+        patched.setattr("siftd.capture.host.SILENT_S", 0.0)
+        assert git.of(code[0]).repository is None
+    on_the_drive = [folder for folder in asked.read_text().splitlines() if folder.startswith(str(drive))]
+    assert on_the_drive == [str(code[0]), str(drive)] and len(stuck) == 2
+
+    (tmp_path / "back").touch()
+    for one in stuck:
+        one.kill()
+        one.wait()
+    assert git.of(code[0]).repository is None
+    monkeypatch.setattr("siftd.capture.host.SILENT_S", 0.0)
+    assert [git.of(folder).repository for folder in code] == [str(folder) for folder in code]
 
 
 def _every_byte(vault_dir: Path) -> bytes:
