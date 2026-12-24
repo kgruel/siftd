@@ -108,13 +108,24 @@ class FoldedSession:
 class _ModelAcc:
     session_id: str
     model: str
-    provider: str | None
     responses: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    priced_input_tokens: int = 0
+    priced_output_tokens: int = 0
     cost_acc: list[float | None] = field(default_factory=lambda: [None] * 6)
+
+    def add(self, cb: CostBreakdown, *, true_in: int, out: int, cache_read: int, cache_write: int) -> None:
+        self.input_tokens += true_in
+        self.output_tokens += out
+        self.cache_read_tokens += cache_read
+        self.cache_write_tokens += cache_write
+        if cb.total is not None:
+            self.priced_input_tokens += true_in
+            self.priced_output_tokens += out
+        _add_cost(self.cost_acc, cb)
 
 
 @dataclass
@@ -155,6 +166,10 @@ def _mint_event_id(
     return event_id(canon_ref, kind, key, account=account)
 
 
+#: The columns of a cost, in the order in which :func:`_add_cost` sums its parts up.
+COST_COLUMNS = ("cost", "cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output", "cache_dividend")
+
+
 def _add_cost(acc: list[float | None], cb: CostBreakdown) -> None:
     if cb.total is not None:
         for i, v in enumerate(
@@ -162,6 +177,11 @@ def _add_cost(acc: list[float | None], cb: CostBreakdown) -> None:
         ):
             if v is not None:
                 acc[i] = (acc[i] or 0.0) + v
+
+
+def _dollars(acc: list[float | None]) -> dict[str, float | None]:
+    """What :func:`_add_cost` summed up, to the micro-dollar, under the names of the columns."""
+    return dict(zip(COST_COLUMNS, map(_rd, acc), strict=True))
 
 
 def _rd(val: float | None) -> float | None:
@@ -259,14 +279,8 @@ def _apply_session_usage(
         )
         _add_cost(final_cost, cb)
         resp_n = resp_models[mkey].responses if mkey in resp_models else 0
-        cur = sess_models.setdefault(mkey, _ModelAcc(sess_id, mkey, harness_source, responses=resp_n))
-        cur.input_tokens, cur.output_tokens, cur.cache_read_tokens, cur.cache_write_tokens = (
-            cur.input_tokens + max(su_in, su_cr + su_cc),
-            cur.output_tokens + su_out,
-            cur.cache_read_tokens + su_cr,
-            cur.cache_write_tokens + su_cc,
-        )
-        _add_cost(cur.cost_acc, cb)
+        cur = sess_models.setdefault(mkey, _ModelAcc(sess_id, mkey, responses=resp_n))
+        cur.add(cb, true_in=max(su_in, su_cr + su_cc), out=su_out, cache_read=su_cr, cache_write=su_cc)
     for mkey, acc in resp_models.items():
         if mkey not in sess_models and mkey != "unknown":
             sess_models[mkey] = acc
@@ -514,18 +528,9 @@ def fold_conversation(
                 turn_costs.append(cb.total)
             if not session_billed:
                 _add_cost(resp_cost_acc, cb)
-            mu = model_acc.setdefault(
-                billed_model or "unknown",
-                _ModelAcc(sess_id, billed_model or "unknown", resp.provider or harness_source),
-            )
-            mu.responses, mu.input_tokens, mu.output_tokens, mu.cache_read_tokens, mu.cache_write_tokens = (
-                mu.responses + 1,
-                mu.input_tokens + true_in,
-                mu.output_tokens + out_val,
-                mu.cache_read_tokens + cr_val,
-                mu.cache_write_tokens + cc_val,
-            )
-            _add_cost(mu.cost_acc, cb)
+            mu = model_acc.setdefault(billed_model or "unknown", _ModelAcc(sess_id, billed_model or "unknown"))
+            mu.responses += 1
+            mu.add(cb, true_in=true_in, out=out_val, cache_read=cr_val, cache_write=cc_val)
 
             add_event(
                 "response",
@@ -750,12 +755,7 @@ def fold_conversation(
     economy = {
         "session_id": sess_id,
         "cost_basis": "session" if session_billed else "responses",
-        "cost": _rd(final_cost_acc[0]),
-        "cost_uncached_input": _rd(final_cost_acc[1]),
-        "cost_cache_read": _rd(final_cost_acc[2]),
-        "cost_cache_write": _rd(final_cost_acc[3]),
-        "cost_output": _rd(final_cost_acc[4]),
-        "cache_dividend": _rd(final_cost_acc[5]),
+        **_dollars(final_cost_acc),
     }
     return FoldedSession(
         sess_id,
@@ -766,13 +766,14 @@ def fold_conversation(
             {
                 "session_id": m.session_id,
                 "model": m.model,
-                "provider": m.provider,
                 "responses": m.responses,
                 "input_tokens": m.input_tokens,
                 "output_tokens": m.output_tokens,
                 "cache_read_tokens": m.cache_read_tokens,
                 "cache_write_tokens": m.cache_write_tokens,
-                "cost": _rd(m.cost_acc[0]),
+                "priced_input_tokens": m.priced_input_tokens,
+                "priced_output_tokens": m.priced_output_tokens,
+                **_dollars(m.cost_acc),
             }
             for _, m in sorted(model_acc.items())
         ),

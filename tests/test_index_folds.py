@@ -1675,7 +1675,6 @@ def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
         sus = by_session.get(model)
         mine = [(resp, ev) for resp, ev in responses if (_billed(resp)[0] or "unknown") == model]
         if sus is not None:  # the snapshot's input includes its cache
-            assert row["provider"] == source
             assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
                 sum(max(s.input_tokens or 0, (s.cache_read_tokens or 0) + (s.cache_creation_tokens or 0)) for s in sus),
                 sum(s.output_tokens or 0 for s in sus),
@@ -1683,7 +1682,6 @@ def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
                 sum(s.cache_creation_tokens or 0 for s in sus),
             )
         else:
-            assert row["provider"] == (mine[0][0].provider or source)
             assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
                 sum(ev["input_tokens"] or 0 for _, ev in mine),
                 sum(max(0, ev["output_tokens"] or 0) for _, ev in mine),
@@ -1749,20 +1747,19 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
             expected.setdefault(model, []).append(cb)
     rows = {r["model"]: r for r in folded.model_usage}
     assert set(rows) == set(expected)
-    for model, cbs in expected.items():
-        assert rows[model]["cost"] == _money([cb.total for cb in cbs if cb.total is not None])
 
-    # The economy is the sum of the rows, component by component; unpriced is None, never 0
-    priced = [cb for cbs in expected.values() for cb in cbs if cb.total is not None]
-    for column, part in (
-        ("cost", "total"),
-        ("cost_uncached_input", "uncached_input"),
-        ("cost_cache_read", "cache_read"),
-        ("cost_cache_write", "cache_creation"),
-        ("cost_output", "output"),
-        ("cache_dividend", "cache_dividend"),
-    ):
-        assert eco[column] == _money([getattr(cb, part) for cb in priced])
+    # A row's dollars and the economy's are those of what is priced, component by component; unpriced is None, never 0
+    everything = [cb for cbs in expected.values() for cb in cbs]
+    for told, cbs in ((eco, everything), *((rows[model], cbs) for model, cbs in expected.items())):
+        for column, part in (
+            ("cost", "total"),
+            ("cost_uncached_input", "uncached_input"),
+            ("cost_cache_read", "cache_read"),
+            ("cost_cache_write", "cache_creation"),
+            ("cost_output", "output"),
+            ("cache_dividend", "cache_dividend"),
+        ):
+            assert told[column] == _money([getattr(cb, part) for cb in cbs if cb.total is not None])
     parts = ("cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output")
     if eco["cost"] is not None:
         assert eco["cost"] == pytest.approx(sum(eco[p] for p in parts), abs=1e-5)
