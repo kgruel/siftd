@@ -855,7 +855,7 @@ def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
     assert exc_info.value.code == "erased"
 
     # The index has seen what stands beside each log, and does not go through the whole vault for each again
-    (log,) = scan_vault_fingerprints(vault.root).logs.values()
+    (log,) = scan_vault_fingerprints(vault.root, device="laptop").logs.values()
     monkeypatch.setattr(Reader, "sources", lambda *_, **__: pytest.fail("the whole vault for one log"))
     env_known = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, beside=log.beside)
     assert env_known.bundle.side == env_fallback.bundle.side
@@ -1508,6 +1508,56 @@ def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> N
         assert set(evil.held("evil")) - set(store.held("evil")) == {left.log}
 
 
+def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever may push can send chunks and no log that names them. The oldest go when there are too many, so those of
+    others still go over; and a log that needs more than may wait is left out by itself."""
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "hub")
+    vault, log = Vault(laptop.vault, "laptop"), tmp_path / "noise.jsonl"
+    for name, lines in (("before", 10), ("much", 40), ("then", 10)):
+        log.write_bytes(b"".join(os.urandom(500).hex().encode() + b"\n" for _ in range(lines)))
+        vault.capture(f"claude_code/{name}", log, target=1000, force=True)
+        log.unlink()
+
+    def waiting() -> dict[str, int]:
+        return {path.stem: path.stat().st_size for path in tmp_path.glob("hub/vault-incoming/*")}
+
+    def stage(sha256: str, packed: bytes, at: int) -> str:
+        hub.stage([(sha256, packed)])
+        os.utime(tmp_path / "hub" / "vault-incoming" / f"{sha256}.zst", (at, at))
+        return sha256
+
+    sent: list[str] = []
+    for n, noise in enumerate(os.urandom(3000) for _ in range(12)):
+        sent.append(stage(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise), n))
+        assert set(waiting()) == set(sent[-6:]) and sum(waiting().values()) <= 20_000
+
+    arriving = hub.arriving(sent[0])
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
+    with pytest.raises(TooLarge, match="at once"):
+        for _ in range(64):
+            arriving.write(bytes(1 << 20))
+    arriving.discard()
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+
+    moved = push(laptop, hub)
+    assert [left.log for left in moved.left_out] == ["sources/claude_code/much.jsonl"]
+    assert isinstance(moved.left_out[0].why, TooLarge) and sum(waiting().values()) <= 20_000
+    assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
+    assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
+
+    # One that was taken in takes no room, and tidy() has to find it when its log did not come after all.
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+    taken_in = next(hub.vault.glob("chunks/*/*.zst"))
+    stage(taken_in.stem, taken_in.read_bytes(), 0)
+    for noise in (os.urandom(3000) for _ in range(12)):
+        hub.stage([(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise))])
+    assert taken_in.stem in waiting()
+
+
 @pytest.mark.parametrize("over", [0, 1])
 def test_no_more_is_laid_out_or_held_of_a_log_than_siftd_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: int
@@ -2005,7 +2055,8 @@ def test_a_log_that_cannot_be_captured_keeps_no_other_from_it(tmp_path: Path, ai
 def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> None:
     """``scan_vault_sources`` agrees field-for-field with ``vault.sources`` + ``vault.generation`` across lines, blobs,
     side sources, missing facts, erasures, and multiple devices. What it cannot tell how to read, a source of the wrong
-    shape or of a harness nobody here knows, comes with that said."""
+    shape or of a harness nobody here knows, comes with that said. What a log costs to read is the capture machine's to
+    check."""
     src_root = tmp_path / "origins"
     corpus = _build_all_9_harness_corpus(src_root)
     vault_laptop = Vault(tmp_path / "vault", device="laptop")
@@ -2073,7 +2124,7 @@ def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> No
 
     for dev in (None, "laptop", "bench", "missing-dev"):
         got = [*scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)]
-        assert [replace(s, damage=None) for s in got] == _expected(dev)
+        assert [replace(s, damage=None, said={}) for s in got] == _expected(dev)
 
     # Verify missing facts.json yields facts_generation=None, and what is said of the wrong shape and unknown harness.
     all_got = [*scan_vault_sources(analyzer)]

@@ -60,6 +60,7 @@ from siftd.surface.sync_desk import ExchangeError, SyncDesk
 log = logging.getLogger("siftd.serve")
 
 _MAX_BODY = 1 << 16  # of a request that says a tag or an erasure; those of push and pull say how much they need
+_OURS = (b"/api/", b"/auth/", b"/static/", b"/schema/")  # what is not a page of the UI
 _NEEDS_NO_ESCAPE = re.compile(rb"%(?:2F|2D|2E|3[0-9]|4[1-9A-F]|5[0-9A]|5F|6[1-9A-F]|7[0-9A])", re.IGNORECASE)
 
 _ROUTES = (
@@ -145,15 +146,16 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
 
 
 class _OnePathOnly(ASGIMiddleware):
-    """In front of every route: each is reached by one spelling of its path. The router drops empty parts and undoes
-    every escape, so that ``//api/v1/tag`` and ``/api/v1/%74ag`` would be ``/api/v1/tag`` here, and something else to a
-    proxy that lets people through by the path."""
+    """In front of every route: each is reached by one spelling of its path. The router drops empty parts, also the one
+    after a last slash, and undoes every escape, so that ``//api/v1/tag``, ``/api/v1/tag/`` and ``/api/v1/%74ag`` would
+    be ``/api/v1/tag`` here, and something else to a proxy that lets people through by the path. A page of the UI may
+    have its slash: nothing but the page is behind it."""
 
     scopes = (ScopeType.HTTP,)
 
     async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
         path = scope["raw_path"].partition(b"?")[0]
-        if b"//" in path or _NEEDS_NO_ESCAPE.search(path):
+        if b"//" in path or _NEEDS_NO_ESCAPE.search(path) or (path.endswith(b"/") and path.startswith(_OURS)):
             raise HTTPException("no address of siftd is spelled like this", status_code=404)
         await next_app(scope, receive, send)
 

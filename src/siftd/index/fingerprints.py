@@ -7,7 +7,8 @@ import contextlib
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -15,11 +16,12 @@ import harnesslog
 from ftsvec import Embedder, VectorStore
 from harnesslog import Harness, SessionKey
 from harnesslog.decoders import HARNESSES
-from rawcask import Address, Generation, Reader, VaultError
+from rawcask import Address, Generation, Reader, VaultError, normalize_device
 
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
-from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, name_of
+from siftd.capture.exchange import BESIDES, UNPACKS_TO
+from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, kept_of, name_of
 from siftd.ids import imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
@@ -31,7 +33,9 @@ from siftd.index.changes import (
     is_byte_whole_erased,
     is_whole_erased,
     join_old_names,
+    say_too_much,
     source_key,
+    split_source_key,
 )
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.ledger import UNREAD, ledger_entries
@@ -261,7 +265,7 @@ def _raise_unless_absent(exc: OSError) -> None:
         raise exc
 
 
-def scan_account(account: str, vault_dir: Path | None, annotations_dir: Path | None) -> VaultScan:
+def scan_account(account: str, vault_dir: Path | None, annotations_dir: Path | None, *, device: str) -> VaultScan:
     """:func:`scan_vault_fingerprints` of an account's vault. A folder that may not be opened looks to the readers
     like one that is not there, so each is opened first."""
     for top in (vault_dir, annotations_dir):
@@ -272,16 +276,19 @@ def scan_account(account: str, vault_dir: Path | None, annotations_dir: Path | N
                 if at == str(vault_dir) and "chunks" in folders:
                     folders.remove("chunks")  # Each is opened by its name, which fails where it may not be.
     with reading(account, vault_dir):
-        return scan_vault_fingerprints(vault_dir)
+        return scan_vault_fingerprints(vault_dir, device=device)
 
 
-def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
-    """Look over every primary source of a vault once. One whose files are damaged is among them, and says so."""
+def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan:
+    """Look over every primary source of a vault once. One whose files are damaged is among them, and says so; and so
+    are those that are too many (:func:`siftd.index.changes.say_too_much`). ``device`` is this machine's name."""
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
         return VaultScan({}, {})
+    vault, device = Reader(vault_dir), normalize_device(device)
     logs: dict[str, Log] = {}
     fingerprints: dict[str, str] = {}
-    for item in cap_vault.scan_vault_sources(Reader(vault_dir), harnesses=FORMATS, also_unknown=True):
+    said: dict[str, Mapping[str, int]] = {}
+    for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
         key = source_key(item.address.device, item.address.source)
         if item.damage is not None or item.generation is None:
             # Every scan meets it again, so it is told from the log once mended, erased, or damaged in another way.
@@ -295,11 +302,30 @@ def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
         )
+        if unknown is None and erased_source(logs[key]) is None:
+            said[key] = item.said
     # An older generation may be what was erased from, which the current one does not show.
     fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
+    for key in say_too_much(
+        said,
+        lambda key: _session_by_path(logs[key]) or key,
+        ours={key for key in said if split_source_key(key)[0] == device},
+        kept=partial(kept_of, vault),
+        times=UNPACKS_TO,
+        besides=BESIDES,
+    ):
+        logs[key], fingerprints[key] = replace(logs[key], unread=Unread("repeats")), f"!repeats:{fingerprints[key]}"
     if any(log.generation and log.generation.chunks and erased_source(log) is None for log in logs.values()):
         require_vault(vault_dir)
     return VaultScan(logs, fingerprints)
+
+
+def _session_by_path(log: Log) -> SessionKey | None:
+    """The session that a log is by its path, whatever is in it. The path of a file with many of them says nothing."""
+    path = log.generation.path if log.generation is not None else None
+    if path is None or not isinstance(log.harness, Harness) or not log.harness.lines or log.harness.journal:
+        return None
+    return log.harness.key(PurePath(path))
 
 
 def require_vault(vault_dir: Path) -> None:

@@ -167,7 +167,9 @@ class _AccountUpdate:
     def scan(self) -> None:
         """Take the fingerprints of what its vault holds now."""
         self.logs, self.fps = (
-            scan_vault_fingerprints(self.dirs.vault) if self.name is None else scan_account(self.name, *self.dirs)
+            scan_vault_fingerprints(self.dirs.vault, device=self.server)
+            if self.name is None
+            else scan_account(self.name, *self.dirs, device=self.server)
         )
 
     def make_plan(self, reader: LogReader, pricing: PricingTable, *, today: str) -> bool:

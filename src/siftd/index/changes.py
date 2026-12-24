@@ -8,7 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
@@ -151,6 +151,52 @@ def should_replace_existing(
 ) -> bool:
     """Return True iff ``candidate`` should replace ``existing`` (or insert when absent/stale)."""
     return existing is None or existing_stale or candidate_beats(candidate, existing)
+
+
+def say_too_much(
+    said: Mapping[str, Mapping[str, int]],
+    session_of: Callable[[str], Hashable],
+    *,
+    ours: AbstractSet[str],
+    kept: Callable[[str], int | None],
+    times: int,
+    besides: int,
+) -> set[str]:
+    """The logs of an account to leave out, because all of them together say far more than is kept of them: a chunk
+    costs what is in it each time that a log names it, and who sent it nothing.
+
+    ``said`` is what each log says, by its key and by the chunk that it is in, and ``kept`` the size of a chunk, None
+    for one that is not there: a log that names it is not read at all. A log pays for so many ``times`` what is kept of
+    the chunks that no log before it named, and all of them together may say so much ``besides``. So a log that nobody
+    else says anything of is judged by itself, and a fork is too: its first line is its own, and so is the chunk that
+    this is in. ``ours`` come first, so no log from somewhere else can push one of them out; then those who say the
+    least beyond what they pay for.
+
+    ``session_of`` says which session a log is of, if its path does: of the copies of one the index holds the best, so
+    they count as one, and none of them is there when they are too many.
+    """
+    if sum(size for chunks in said.values() for size in chunks.values()) <= besides:
+        return set()
+    sessions: dict[Hashable, list[str]] = {}
+    for key in sorted(said, key=lambda key: (key not in ours, key)):
+        sessions.setdefault(session_of(key), []).append(key)
+    named: set[str] = set()
+    beyond: list[tuple[bool, int, list[str]]] = []
+    for keys in sessions.values():
+        most: Counter[str] = Counter()
+        for key in keys:
+            most |= Counter(said[key])
+        pays = {sha: size for sha in most if (size := kept(sha)) is not None}
+        says = sum(most[sha] for sha in pays) - times * sum(pays[sha] for sha in pays.keys() - named)
+        beyond.append((ours.isdisjoint(keys), max(0, says), keys))
+        named |= pays.keys()
+    room, too_many = besides, set[str]()
+    for _others, says, keys in sorted(beyond, key=lambda session: session[:2]):
+        if says > room:
+            too_many.update(keys)
+        else:
+            room -= says
+    return too_many
 
 
 def source_key(device: str, source: str) -> str:
