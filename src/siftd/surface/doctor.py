@@ -11,7 +11,6 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 from __future__ import annotations
 
 import shlex
-import sys
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -22,13 +21,15 @@ from rawcask import Address, Reader
 from rawcask.address import disk_name
 
 from siftd.capture.vault import NotCaptured, find_erased_copies
-from siftd.index import IndexBusyError, StoresGoneError, require_stores
+from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
-from siftd.paths import account_dirs, list_accounts
+from siftd.paths import account_dirs, list_accounts, pricing_override_file
+from siftd.pricing import prices_as_of
 from siftd.surface.render import counted
+from siftd.surface.skill import skill_file, skill_folders, skill_state
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
 _EXAMPLES = 5  # logs that a line of an ingest names
@@ -37,8 +38,8 @@ _OWN = "this machine"  # its own store, where a finding needs a name for it
 _INDEX_NOTES = {
     "missing": "there is no index at {path} yet: `siftd ingest` makes it",
     "unreadable": "the index at {path} cannot be read: `siftd ingest` mends it, or makes it anew",
-    "newer": "the index at {path} was made with {newer}, and this one leaves it as it is: upgrade this siftd. `siftd "
-    "rebuild` would make it anew in the older form",
+    "newer": "the index at {path} was made with {newer}, and this one leaves it as it is: `siftd upgrade` upgrades "
+    "this one, and `siftd rebuild` would make the index anew in the older form",
     "other-siftd": "the index at {path} was made by another version of siftd, and this one answers nothing from it: "
     "`siftd ingest` makes it anew",
     "other-harnesslog": "the index was made with another harnesslog than the one installed now, {version}, which reads "
@@ -61,6 +62,7 @@ _HOW_LONG = "With thousands of conversations this takes many minutes."
 
 # Why an update in place gives up and the whole index is made (`update_index` says which).
 _OTHERWISE: Mapping[WholeReason, str] = {
+    "moved": "The vault or the folder of accounts is another than the index was made from: making the index anew.",
     "prices": "Prices have changed: working out the costs anew.",
     "embeddings": "Search by meaning is not set up as it was when the index was made: making the index anew.",
     "old-database": "siftd.db, the database of siftd 0.17, is not as it was: making the index anew.",
@@ -156,12 +158,11 @@ def after_the_first_index(count: int, legacy_db: Path, *, captured: bool) -> Rem
     return Remainder(kind="old-database", note=note)
 
 
-def how_to_upgrade() -> str:
-    """The command that brings a newer harnesslog in where this siftd is installed."""
-    where = Path(sys.prefix).as_posix()
-    if "/uv/tools/" in where:
-        return "uv tool upgrade siftd"
-    return f"{'pipx runpip siftd' if '/pipx/venvs/' in where else 'pip'} install --upgrade harnesslog"
+def _older_skills() -> Iterator[Remainder]:
+    """The skill that another siftd wrote, where siftd was upgraded without `siftd upgrade`."""
+    for path in (skill_file(folder) for folder in skill_folders() if skill_state(folder) == "older"):
+        note = f"{path} tells agents how to use another version of siftd: `siftd install skill` brings it up to date"
+        yield Remainder(kind="skill-older", note=note)
 
 
 def examine(
@@ -174,13 +175,19 @@ def examine(
     device: str,
 ) -> dict[str, Any]:
     """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``logs_left_out``, ``not_recognized`` and
-    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
+    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of, and
+    ``unpriced`` names the models that have tokens and no price: neither is a fault."""
     index = get_index_state(index_path)
     findings = []
-    if index.standing in _INDEX_NOTES:
-        newer = index.newer.made_with if index.newer else ""
-        note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__, newer=newer)
-        findings.append(Remainder(kind=f"index-{index.standing}", note=note))
+    try:
+        refuse_early(index_path)
+    except NotAnIndexError as exc:
+        findings.append(Remainder(kind="not-an-index", note=str(exc)))
+    else:
+        if index.standing in _INDEX_NOTES:
+            newer = index.newer.made_with if index.newer else ""
+            note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__, newer=newer)
+            findings.append(Remainder(kind=f"index-{index.standing}", note=note))
     try:
         require_stores(
             index_path,
@@ -195,16 +202,22 @@ def examine(
         if index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
+    findings += _older_skills()
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]
     return {
         "ok": not index.unread and not unknown and not findings,
         "index": {"path": str(index_path), "standing": index.standing},
-        "harnesslog": {"version": harnesslog.__version__, "upgrade": how_to_upgrade(), "issues": HARNESSLOG_ISSUES},
+        "harnesslog": {"version": harnesslog.__version__, "upgrade": "siftd upgrade", "issues": HARNESSLOG_ISSUES},
         "logs_left_out": [_unread_log(log, vault_dir, accounts_dir) for log in index.unread],
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
+        "unpriced": {
+            "models": list(index.unpriced),
+            "prices_as_of": prices_as_of(),
+            "own_prices": str(pricing_override_file()),
+        },
     }
 
 

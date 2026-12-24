@@ -45,6 +45,7 @@ from harnesslog import (
 from harnesslog.decoders import HARNESSES
 from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
 from rawcask import Line as VaultLine
+from rawcask.address import disk_name
 
 from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
 from siftd.ids import (
@@ -60,6 +61,7 @@ from siftd.ids import (
 )
 from siftd.paths import local_tz
 
+IDLE_AFTER = 900.0  # seconds without a word before the end of a log is captured too
 ENVELOPE_VERSION = 1
 #: The most that is read of one log, wherever it comes from: a copy of it is laid out on disk, or its lines are held in
 #: memory, while it is indexed. OpenCode keeps all of a person's sessions in one database, and the largest archive we
@@ -366,10 +368,15 @@ def _matches_path(bound: str, where: str, path: Path) -> bool:
     return False
 
 
+def _name_by_place(base: str, where: str) -> str:
+    """The name a log goes by where another has its own name ``base`` already."""
+    return f"{base}-{hashlib.sha256(where.encode('utf-8')).hexdigest()[:12]}"
+
+
 def _resolve_source_name(vault: Vault, harness: Harness, path: Path, *, force_suffix: bool = False) -> str:
     where = os.path.abspath(path)
     base = primary_source_name(harness, path)
-    hashed = f"{base}-{hashlib.sha256(where.encode('utf-8')).hexdigest()[:12]}"
+    hashed = _name_by_place(base, where)
     base_bound = _bound_path(vault, base)
     if base_bound == "" and journaled(base) and _bound_path(vault, hashed) is None:
         # Nobody can say any more which file this journal is of. If it is this one's, all that was erased from it would
@@ -430,7 +437,7 @@ def capture_source(
     cache: SideCache | None = None,
     identity_path: str | None = None,
     target: int = TARGET,
-    idle_after: float = 900.0,
+    idle_after: float = IDLE_AFTER,
     force: bool = False,
 ) -> CaptureResult:
     """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``."""
@@ -469,7 +476,7 @@ def capture_all(
     harnesses: Iterable[Harness] | None = None,
     roots: dict[str, Iterable[Path]] | None = None,
     tz: tzinfo | None = None,
-    idle_after: float = 900.0,
+    idle_after: float = IDLE_AFTER,
     force: bool = False,
     failed: list[NotCaptured] | None = None,
 ) -> list[CaptureResult]:
@@ -519,6 +526,32 @@ def capture_all(
             else:
                 results.append(captured)
     return results
+
+
+def logs_since_capture(vault_dir: Path, device: str, *, now: float) -> tuple[int, int]:
+    """How many logs on this machine say more than the vault has of them and wait only to be captured, and how many are
+    being written still, whose end, or all if there is little yet, a capture leaves until they have been quiet.
+
+    It goes by the times of the files alone, as somebody waits for it: a log that was only touched counts too.
+    """
+    kept = vault_dir / "devices" / device / "sources"
+    waiting = running = 0
+    for harness in HARNESSES:
+        for path in discover(harness):
+            base = primary_source_name(harness, path)
+            manifests = [kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))]
+            try:
+                log = path.stat()
+                captured = max((m.stat().st_mtime for m in manifests if m.is_file()), default=0.0)
+            except OSError:  # it went away meanwhile
+                continue
+            if not log.st_size or log.st_mtime + IDLE_AFTER <= captured:
+                continue
+            if now - log.st_mtime < IDLE_AFTER:
+                running += 1
+            else:
+                waiting += 1
+    return waiting, running
 
 
 def _is_of_one_log(vault: Vault, exc: Exception) -> bool:
@@ -937,8 +970,8 @@ def _generations(vault: Reader, at: Address) -> list[Generation]:
     last = vault.generation(at)
     if at.generation is not None:
         return [last]
-    numbers = range(1, (last.address.generation or 0) + 1)
-    return [vault.generation(Address(at.device, at.source, number)) for number in numbers]
+    numbers = range(1, last.address.generation or 0)
+    return [*(vault.generation(Address(at.device, at.source, number)) for number in numbers), last]
 
 
 def _unless_damaged[Found](
@@ -1043,6 +1076,23 @@ def _read_erasures(vault: Reader) -> _Erasures:
             if exc.code not in ("source-unknown", "generation-unknown"):  # not copied here yet
                 raise
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
+
+
+def parts_read(vault: Reader) -> Iterator[tuple[Address, tuple[str, ...]]]:
+    """Every part of every generation in ``vault`` that is not erased whole, by its source: the chunks that it may be
+    read from, by their sha256. That is the chunk its log names and, once something in it was erased, what any device
+    put in its place. It reads the logs, and does not look whether the chunks are there."""
+    stand_ins = _read_erasures(vault).stand_ins
+    for at in vault.sources():
+        for gen in _generations(vault, at):
+            for chunk in gen.chunks:
+                first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
+                gone = sum(max(0, min(end, start + size) - max(first, start)) for start, size in gen.erased)
+                if gone == 0:
+                    yield at, (chunk.sha256,)
+                elif gone < chunk.bytes:
+                    place = replace(gen.address, line=chunk.first_line or None)
+                    yield at, (chunk.sha256, *sorted(stand_ins.get(place, ())))
 
 
 def erased_from(vault: Reader) -> set[tuple[str, str]]:

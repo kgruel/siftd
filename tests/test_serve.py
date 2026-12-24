@@ -803,7 +803,7 @@ def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
         for row in rows:
             name, text = saved(row["id"])
             assert text == export.fn(ids=(row["id"],), caller=Caller("test", ctx)).data["content"] + "\n"
-            assert "## Turn 1" in text and name.startswith(row["started_at"][:10]) and name.endswith(".md")
+            assert "## Turn 0" in text and name.startswith(row["started_at"][:10]) and name.endswith(".md")
 
         for title, workspace, name in (
             ("Mend the lock: a/b\n<v2>?", "/w/siftd", "2026-11-20 Mend the lock a b v2.md"),
@@ -1466,6 +1466,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
 ) -> None:
     """The commands: a server meant to hold one project gets that, and nothing says there is another."""
     config = tmp_path / "config.toml"
+    config.touch()
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
 
     def siftd(machine: str, *argv: str) -> tuple[int, str, str]:

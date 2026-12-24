@@ -16,6 +16,29 @@ from siftd.paths import atomic_write_secure, config_file
 
 _DEVICE_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
+#: What is shown in the place of a secret that is set.
+SET = "(set)"
+# The last part of a key that holds a secret: auth.token, embed.api_key, serve.auth.static_token, client_secret,
+# delegation_token. Not token_command or token_endpoint, which say where a token comes from.
+_SECRET_RE = re.compile(r"(^|_)(token|secret|password|api_key)$")
+
+
+def is_secret(key: str) -> bool:
+    """Whether the dotted ``key`` holds a secret."""
+    return _SECRET_RE.search(key.rsplit(".", 1)[-1]) is not None
+
+
+def without_secrets(value: Any, key: str = "") -> Any:
+    """``value``, what config.toml has under ``key``, with :data:`SET` for each secret in it. A setting that only says
+    where a secret is (``env:NAME``, ``file:PATH``) is none, and neither is an empty one."""
+    if isinstance(value, dict):
+        return {name: without_secrets(under, name) for name, under in value.items()}
+    if isinstance(value, list):
+        return [without_secrets(under, key) for under in value]
+    if not is_secret(key) or value == "" or str(value).startswith(("env:", "file:")):
+        return value
+    return SET
+
 
 def load_config(path: Path | None = None) -> dict[str, Any]:
     """Read config.toml as a plain dict (empty dict when absent)."""
@@ -65,7 +88,7 @@ def given_device_name(override: str | None = None, *, path: Path | None = None) 
     if named := os.environ.get("SIFTD_DEVICE"):
         return "SIFTD_DEVICE", named
     if named := get_config("device.name", path=path):
-        return "device.name in config.toml", named
+        return f"device.name in {path or config_file()}", named
     return None
 
 

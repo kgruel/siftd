@@ -36,7 +36,15 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
-from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, HeldBuild, RoamSession, damage_account, damage_store
+from verify.helpers import (
+    LOG_DAMAGES,
+    STORE_DAMAGES,
+    HeldBuild,
+    RoamSession,
+    damage_account,
+    damage_store,
+    seed_topic_vault,
+)
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
@@ -2588,7 +2596,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         try:
             build.go_on()
         except StoresGoneError:
-            assert not any(self.accounts_dir.iterdir())
+            assert not self.accounts_dir.is_dir() or not any(self.accounts_dir.iterdir())
         self._oracle_checked = False
 
     def _odd_in_the_vaults(self) -> set[tuple[str | None, str, str, str, int, int]]:
@@ -2780,3 +2788,33 @@ def test_nuke_index_with_vectors_and_atlas_bit_identical(tmp_path: Path) -> None
         sqlite3.connect(f"file:{idx}?mode=ro", uri=True).execute("PRAGMA journal_mode").fetchone()[0].lower()
         == "delete"
     )
+
+
+def test_an_atlas_is_left_out_and_added_without_a_log_read_again(tmp_path: Path) -> None:
+    """An index without its atlas lacks only the atlas, and stays in place: whether it is asked for or not."""
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", prefix="at")
+    idx, oracle = tmp_path / "index.db", tmp_path / "oracle.db"
+    given: dict[str, Any] = {"vault_dir": tmp_path / "vault", "annotations_dir": tmp_path / "annotations"}
+    given |= {"vectors_dir": tmp_path / "vectors", "embedder": _DeterministicEmbedder()}
+
+    def follows(*, build_atlas: bool) -> str:
+        stood = idx.stat().st_ino
+        status = update_index(index_path=idx, **given, build_atlas=build_atlas).atlas_status
+        assert idx.stat().st_ino == stood, "in place"
+        return status
+
+    rebuild_index(index_path=idx, **given, build_atlas=False)
+    rebuild_index(index_path=oracle, **given)
+    assert follows(build_atlas=True) == "ready"
+    assert_indexes_equal(idx, oracle)  # added where it was left out
+
+    follows(build_atlas=False)
+    assert_indexes_equal(idx, oracle)  # nothing changed: it is still that of these conversations
+
+    log = tmp_path / "logs" / "at-new.jsonl"
+    said = {"type": "user", "sessionId": "at-new", "uuid": "u", "timestamp": "2026-07-09T10:00:00Z"}
+    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "Descale the kettle"}}) + "\n")
+    capture_source(Vault(tmp_path / "vault", "dev-embed"), claude_code.HARNESS, log, force=True)
+    follows(build_atlas=False)
+    rebuild_index(index_path=oracle, **given, build_atlas=False)
+    assert_indexes_equal(idx, oracle)  # what is not of what there is now goes

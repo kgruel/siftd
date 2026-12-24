@@ -324,7 +324,7 @@ test "the turn on screen is the one you are at: a scroll says it when it rests, 
   expect tree has "turn-6"
   tap "ref"
   clock data
-  expect state given.line == "siftd show 01A --anchor at_turn --anchor-value 6"
+  expect state given.line == "siftd show 01A --at-turn 6"
   type "reader-scroll" key "k"
   clock data
   clock settle

@@ -23,8 +23,9 @@ from siftd.pricing import PriceEntry
 # 9: and the logs that could not be read, which are left out.
 # 10: what a conversation says after it was erased together with what was imported of it.
 # 11: no cost, and not $0, for what states no token counts.
-# 12: the files that a patch names, and those that OpenCode and Antigravity name their own way.
-FOLD_VERSION = 12
+# 12: siftd:derivative for each command and MCP tool that reads other conversations, and not for the skill.
+# 13: the files that a patch names, and those that OpenCode and Antigravity name their own way.
+FOLD_VERSION = 13
 
 
 def canonical_json(obj: Any) -> str:
@@ -111,21 +112,23 @@ def build_stamp(
 
 
 #: Why an update makes the whole index, of what nobody can tell without beginning it.
-WholeReason = Literal["prices", "embeddings", "old-database", "many-logs"]
+WholeReason = Literal["moved", "prices", "embeddings", "old-database", "many-logs"]
 
 
 def made_otherwise(made_from: str, now: str) -> WholeReason | None:
-    """What makes ``made_from``, the build stamp of an index, no longer the stamp of what there is ``now``: prices, how
-    search by meaning is set up, or siftd.db. None where they agree, or differ in what is told from the index itself
-    (another siftd, another harnesslog) or in none of these, as where only the atlas is asked for or not."""
+    """What makes ``made_from``, the build stamp of an index, no longer the stamp of what there is ``now``: where the
+    vault or the accounts are, prices, how search by meaning is set up, or siftd.db. None where they agree, or differ in
+    what is told from the index itself (another siftd, another harnesslog). Where the folders are comes first: with them
+    goes what is beside them."""
     was, is_ = json.loads(made_from), json.loads(now)
     differs = {key for key in was.keys() | is_.keys() if was.get(key) != is_.get(key)}
     if differs & {"schema_version", "fold_version", "harness_versions"}:
         return None
+    if differs & {"vault_key", "accounts_key"}:
+        return "moved"
     if "pricing_digest" in differs:
         return "prices"
-    before, after = ((stamp.get("vectors_cfg") or [])[:3] for stamp in (was, is_))  # the fourth is the atlas
-    if before != after:
+    if "vectors_cfg" in differs:
         return "embeddings"
     return "old-database" if "legacy_watermark" in differs else None
 

@@ -221,10 +221,10 @@ def create_app(
     ``names`` are those a server without sign-in is reached by, besides loopback and addresses: whoever puts the
     application on a socket gives them, and it answers to no other.
     """
-    resolved_vault = vault_dir if vault_dir is not None else default_vault_dir()
-    resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
-    resolved_accounts = accounts_dir if accounts_dir is not None else default_accounts_dir()
-    resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
+    resolved_vault = vault_dir if vault_dir is not None else default_vault_dir(config_path)
+    resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir(config_path)
+    resolved_accounts = accounts_dir if accounts_dir is not None else default_accounts_dir(config_path)
+    resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir(config_path)
     resolved_device = device if device is not None else device_name(path=config_path)
     search_embedder = SearchEmbedder(config_path)
 

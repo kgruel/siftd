@@ -49,7 +49,7 @@ from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_
 from siftd.legacy import reader as legacy_reader
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
 from siftd.legacy.rows import RowsError, join_names, open_old_database, read_rows
-from siftd.legacy.snapshot import copy_legacy
+from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
 
 FIXTURES = Path(__file__).parent / "fixtures"
 V16_SCHEMA = FIXTURES / "schemas" / "v16.sql"
@@ -2104,8 +2104,9 @@ def test_the_take_over_holds_a_batch_of_the_old_file_not_the_file(archive: _Arch
     assert peaks[1] - peaks[0] < 1_000_000, peaks
 
 
-def test_copy_legacy_holds_what_is_committed_and_copies_again_only_after_a_change(tmp_path: Path) -> None:
-    """The old release may still be writing: rows only in its write-ahead log are copied, and open ones are not."""
+def test_copy_legacy_holds_what_is_committed_and_copies_again_only_when_it_has_to(tmp_path: Path) -> None:
+    """The old release may still be writing: rows only in its write-ahead log are copied, and open ones are not. A copy
+    that was cut short is made again, and an empty or damaged database takes the place of none."""
     db, target = tmp_path / "siftd.db", tmp_path / "backup" / "siftd.db"
     _seed_basic_v16(db)
     with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writer:
@@ -2114,13 +2115,24 @@ def test_copy_legacy_holds_what_is_committed_and_copies_again_only_after_a_chang
         writer.execute("INSERT INTO late VALUES ('committed')")
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("INSERT INTO late VALUES ('open')")
-        assert copy_legacy(db, target)
+        assert copy_legacy(db, target) == "copied"
         with contextlib.closing(open_legacy_ro(target)) as copy:
             assert [tuple(row) for row in copy.execute("SELECT x FROM late")] == [("committed",)]
         assert [s.legacy_id for s in read_legacy_db(target)] == [s.legacy_id for s in read_legacy_db(db)]
-        assert not copy_legacy(db, target)
+        assert copy_legacy(db, target) == "current"
+        assert copy_legacy(db, target, anew=True) == "copied"
         writer.execute("COMMIT")
-        assert copy_legacy(db, target)
+        assert copy_legacy(db, target) == "copied"
         with contextlib.closing(open_legacy_ro(target)) as copy:
             assert copy.execute("SELECT count(*) FROM late").fetchone()[0] == 2
-    assert [p.name for p in target.parent.iterdir()] == ["siftd.db"]
+    whole, times = target.read_bytes(), target.stat()
+    for cut in (b"", whole[:50], whole[: len(whole) // 2]):
+        target.write_bytes(cut)
+        os.utime(target, ns=(times.st_atime_ns, times.st_mtime_ns))
+        assert copy_legacy(db, target) == "copied" and target.read_bytes() == whole
+    db.write_bytes(b"")
+    assert copy_legacy(db, target) == "empty"
+    db.write_bytes(b"no database " * 100)
+    with pytest.raises(LegacyCopyError, match=str(db)):
+        copy_legacy(db, target)
+    assert target.read_bytes() == whole and [p.name for p in target.parent.iterdir()] == ["siftd.db"]

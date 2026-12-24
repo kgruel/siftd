@@ -7,8 +7,10 @@ import errno
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -35,12 +37,14 @@ from rawcask import Address, Vault, VaultError
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.config import device_name as default_device_name
-from siftd.config import get_config, load_config, set_config
+from siftd.config import get_config, load_config, set_config, without_secrets
 from siftd.index import (
     EmbedderConfigError,
     IndexBusyError,
     IndexUnavailableError,
+    NotAnIndexError,
     SearchEmbedder,
+    refuse_early,
     resolve_embedder,
 )
 from siftd.index import query as idx_query
@@ -52,6 +56,8 @@ from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
 from siftd.index.stamp import WholeReason
+from siftd.paths import local_tz
+from siftd.peek import LAST_TURNS, RECENT, find_live_session, read_live_session
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -68,7 +74,11 @@ from siftd.surface.doctor import (
 )
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
+from siftd.surface.when import bound
 
+_SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
+_BEFORE = "Active before this day or time, written as for since"
+_TAKES_IN = "`siftd ingest` takes a session in once it has been quiet for 15 minutes"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -110,14 +120,16 @@ def default_call_context(
     device: str | None = None,
     config_path: Path | None = None,
 ) -> CallContext:
-    """Resolve a :class:`CallContext` from explicit overrides or XDG defaults."""
+    """Resolve a :class:`CallContext`: each value as it is given, else as the config file says, else where siftd keeps
+    it by default. ``config_path`` is that file, and no other is read then; without it, it is the one of whoever runs
+    siftd."""
     return CallContext(
-        index_path=index_path if index_path is not None else siftd_paths.index_db_path(),
-        vault_dir=vault_dir if vault_dir is not None else siftd_paths.vault_dir(),
-        annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
-        vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
-        legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(),
-        accounts_dir=accounts_dir if accounts_dir is not None else siftd_paths.accounts_dir(),
+        index_path=index_path if index_path is not None else siftd_paths.index_db_path(config_path),
+        vault_dir=vault_dir if vault_dir is not None else siftd_paths.vault_dir(config_path),
+        annotations_dir=(annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(config_path)),
+        vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(config_path),
+        legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(config_path),
+        accounts_dir=accounts_dir if accounts_dir is not None else siftd_paths.accounts_dir(config_path),
         actor=actor,
         device=default_device_name(device, path=config_path),
         config_path=config_path,
@@ -137,6 +149,30 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
             f"--skip-capture`, indexes it as it is; in a folder restored from a backup, delete {MARKER} first"
         )
     return Vault(ctx.vault_dir, _vault_device(ctx.device))
+
+
+def _not_taken_in(ctx: CallContext) -> dict[str, Any]:
+    """For an answer with nothing in it: what of this machine's logs siftd has not taken in, so that nobody takes
+    "not here yet" for "never". Nothing where no log is captured into the vault: in a backup, or on a server."""
+    if in_backup(ctx.vault_dir) or not (ctx.vault_dir / "vault.json").is_file():
+        return {}
+    waiting, running = capture_vault.logs_since_capture(ctx.vault_dir, _vault_device(ctx.device), now=time.time())
+    return {"not_taken_in": {"logs": waiting, "still_written": running}}
+
+
+def _tags_that_wait(ctx: CallContext, tag: str | None = None) -> tuple[Remainder, ...]:
+    """What a list of tags, or of what has ``tag``, leaves out: a conversation can be tagged before it is indexed."""
+    try:
+        count = idx_tagmut.tagged_and_not_indexed(
+            ctx.index_path, ctx.annotations_dir, ctx.device, tag=tag, since=datetime.now(UTC) - timedelta(days=1)
+        )
+    except UnreadableAccount:  # which `siftd doctor` tells of
+        return ()
+    if not count:
+        return ()
+    more = "1 more tagged conversation is" if count == 1 else f"{count:,} more tagged conversations are"
+    note = f"{more} not in the index yet: {_TAKES_IN}"
+    return (Remainder(kind="not-indexed", note=note, count=count),)
 
 
 def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
@@ -244,7 +280,7 @@ def _run_rebuild(
     except EmbedderConfigError as exc:
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     legacy_db = ctx.legacy_db if include_legacy else None
-    legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db) if legacy_db is not None else None
+    legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db, ctx.config_path) if legacy_db is not None else None
     on_whole = None
     if (tell := ctx.tell) is not None:
         old = legacy_db if legacy_db is not None and legacy_db.is_file() else None
@@ -364,6 +400,55 @@ def _tag_current(
     return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
 
 
+_TURNS = re.compile(r"(?=.*\d)([+-]?\d+)?:([+-]?\d+)?")
+_ALL = 10**9  # turns, further than any conversation goes
+
+
+def _window(*, at_turn: int | None, around: str | None, from_end: bool, turns: str | None) -> dict[str, Any]:
+    """Which turns `show` is asked for, as the index takes it; empty for all of them."""
+    anchors = {"at_turn": at_turn, "around": around, "from_end": from_end or None}
+    given = [name for name, value in anchors.items() if value is not None]
+    if len(given) > 1:
+        raise BadInput(f"{' and '.join(given)} each say which turns to show: give one of them")
+    if not given:
+        return _turns_alone(turns) if turns is not None else {}
+    if turns is None:
+        first, last = (-2, 0) if from_end else (-1, 1)
+    else:
+        first, last = _from_to(turns)
+    return {"anchor": given[0], "anchor_value": anchors[given[0]], "window_start": first, "window_end": last}
+
+
+def _from_to(turns: str) -> tuple[int, int]:
+    if (asked := _TURNS.fullmatch(turns.strip())) is None:
+        raise BadInput(f"turns are given as A:B, such as 4:9, or -2:+2 with at_turn, around or from_end; not {turns!r}")
+    return int(asked[1] or -_ALL), int(asked[2] or _ALL)
+
+
+def _turns_alone(turns: str) -> dict[str, Any]:
+    """The turns from one number to another; `-3:` is the last three, as in Python."""
+    first, last = _from_to(turns)
+    if -_ALL < first < 0 and last == _ALL:
+        return {"anchor": "from_end", "window_start": first + 1, "window_end": 0}
+    if last < 0 or -_ALL < first < 0:
+        raise BadInput(f"turns {turns!r} count from one of them: say which with at_turn, around or from_end")
+    return {"anchor": "from_start", "window_start": first, "window_end": last}
+
+
+def _show_running(session_id: str) -> Answer[dict[str, Any]]:
+    """How the log of a session ends that is not in the index, as `siftd peek` reads it."""
+    if (found := find_live_session(session_id, since_seconds=RECENT)) is None:
+        raise NotFound(f"conversation not found: {session_id}")
+    harness, session = found
+    session, turns = read_live_session(harness, session.path, last_n=LAST_TURNS, target_session_id=session.session_id)
+    more = f"`siftd peek {session.session_id[:12]} --exchanges {4 * LAST_TURNS}` prints more"
+    note = f"this is how its log ends now, as it is not in the index yet: {more}, and {_TAKES_IN}"
+    return Answer(
+        data={"session": {**asdict(session), "path": str(session.path)}, "turns": [asdict(turn) for turn in turns]},
+        remainder=(Remainder("not-indexed", note),),
+    )
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
@@ -382,7 +467,7 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(": ".join(str(said) for said in (exc.strerror, exc.filename) if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
-    if isinstance(exc, (ValueError, AdapterParseError)):
+    if isinstance(exc, (ValueError, AdapterParseError, NotAnIndexError)):
         return BadInput(str(exc))
     return None
 
@@ -502,6 +587,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
         ctx = _ctx(caller)
+        refuse_early(ctx.index_path)
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False, over_newer=True)
         data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy)
         if first_with:
@@ -517,8 +603,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Capture new harness logs into the vault and rebuild the disposable index."""
+        """Take in what is new: capture the harnesses' logs, and bring the index up to date."""
         ctx, cap_summary = _ctx(caller), None
+        refuse_early(ctx.index_path)
         failed: list[capture_vault.NotCaptured] = []
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)
@@ -562,15 +649,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
-        since: Annotated[str | None, Arg(help="Include sessions started on or after date")] = None,
-        before: Annotated[str | None, Arg(help="Include sessions started before date")] = None,
+        since: Annotated[str | None, Arg(help=_SINCE)] = None,
+        before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
         visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
         set_aside: Annotated[bool, Arg(help="List warm-ups, prompt guesses and unanswered prompts too")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """List conversations from the index with optional filters."""
+        """List conversations, the newest first: when, in which project, and what each is called."""
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
@@ -582,90 +669,129 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             harness=harness,
             owner=owner,
             tag=tag,
-            since=since,
-            before=before,
+            since=bound(since, local_tz()),
+            before=bound(before, local_tz()),
+            active=True,
             search=search,
         )
+
+        def titled(**of: Any) -> dict[str, Any]:
+            """The rows with their titles, and without the opening words that come with them, unless asked for."""
+            data = listed(n=n + 1 if n else 0, visible=frozenset({*visible, "opening", "ended"}), **of)
+            for row in data["conversations"] if "opening" not in visible else ():
+                row.pop("opening", None)
+            return data
+
+        def answer(data: dict[str, Any], *notes: Remainder) -> Answer[dict[str, Any]]:
+            rows = data["conversations"]
+            if not rows:
+                return Answer(data={**data, **_not_taken_in(ctx)}, remainder=notes)
+            if n and len(rows) > n:
+                more = f"these are the newest {n} and there are more: -n {5 * n} lists more, -n 0 all"
+                return Answer(data={**data, "conversations": rows[:n]}, remainder=(Remainder("more", more), *notes))
+            return Answer(data=data, remainder=notes)
+
         # A tag filter that one of theirs answers to asks for them.
         if set_aside or (tag and any(t.startswith(tag) if tag.endswith(":") else t == tag for t in ASIDE_TAGS)):
-            return Answer(data=listed(n=n, visible=frozenset(visible)))
+            return answer(titled(), *_tags_that_wait(ctx, tag))
         hidden = len(listed(n=0, aside=True, fields=frozenset({"id"}))["conversations"])
         note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
-        return Answer(
-            data=listed(n=n, visible=frozenset(visible), aside=False),
-            remainder=(Remainder(kind="set-aside", note=note, count=hidden),) if hidden else (),
-        )
+        aside = (Remainder(kind="set-aside", note=note, count=hidden),) if hidden else ()
+        return answer(titled(aside=False), *aside, *(_tags_that_wait(ctx, tag) if tag else ()))
 
     def show_op(
         session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
         thinking: Annotated[bool, Arg(help="Include model thinking blocks")] = False,
         tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
         metrics: Annotated[bool, Arg(help="Include per-turn metrics and shell tool tags")] = False,
-        anchor: Annotated[str | None, Arg(help="Window anchor (e.g. at_turn)")] = None,
-        anchor_value: Annotated[str | None, Arg(help="Anchor target value")] = None,
-        window_start: Annotated[int | None, Arg(help="Window offset before anchor")] = None,
-        window_end: Annotated[int | None, Arg(help="Window offset after anchor")] = None,
+        at_turn: Annotated[
+            int | None, Arg(help="Only this turn, as `search` and `show` number them from 0, and the ones beside it")
+        ] = None,
+        around: Annotated[
+            str | None,
+            Arg(help="Only the first turn that says this phrase, or else best holds its words, and the ones beside it"),
+        ] = None,
+        from_end: Annotated[bool, Arg(help="Only the last three turns")] = False,
+        turns: Annotated[
+            str | None,
+            Arg(help="How many turns before and after with one of the three above, as -2:+2; else which turns, as 4:9"),
+        ] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Show a single conversation by session ID, canonical ref, legacy ULID, or unique prefix."""
+        """Read a conversation, or a few turns of it, by its ID or the beginning of one."""
         ctx = _ctx(caller)
+        window = _window(at_turn=at_turn, around=around, from_end=from_end, turns=turns)
         data = idx_query.get_conversation_detail(
             ctx.index_path,
             session_id,
             include_thinking=thinking,
             include_tool_content=tools,
             visible=frozenset({"metrics"}) if metrics else frozenset(),
-            anchor=anchor,
-            anchor_value=anchor_value,
-            window_start=window_start,
-            window_end=window_end,
+            **window,
         )
         if data is None:
-            raise NotFound(f"conversation not found: {session_id}")
+            return _show_running(session_id)
+        if window and not data["conversation"]["turns"]:
+            raise BadInput(f"no turns in {turns}: the conversation has 0 to {data['conversation']['turn_count'] - 1}")
         return Answer(data=data)
 
     def search_op(
-        q: Annotated[str, Arg(positional=True, help="Search query text")] = "",
-        mode: Annotated[Literal["auto", "fts", "semantic", "hybrid"], Arg(help="Search mode")] = "auto",
+        q: Annotated[str, Arg(positional=True, help='A few telling words, or "a phrase" in quotes, or prefix*')] = "",
+        mode: Annotated[
+            Literal["auto", "fts", "semantic", "hybrid"],
+            Arg(help="fts goes by the words alone, the others by meaning too; auto does where siftd is set up for it"),
+        ] = "auto",
         view: Annotated[Literal["conversations", "chunks"], Arg(help="Result grouping view")] = "conversations",
-        n: Annotated[int, Arg(short="-n", help="Maximum results to return")] = 20,
-        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace")] = None,
+        n: Annotated[
+            int | None,
+            Arg(
+                short="-n",
+                help="Maximum results to return; else 10, and where some have all of the words, only those",
+            ),
+        ] = None,
+        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
-        since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
-        before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
+        since: Annotated[str | None, Arg(help=_SINCE)] = None,
+        before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Search conversations using FTS5, vector similarity, or hybrid ranking."""
+        """Find conversations by what was asked and said in them, and the turn it was said in."""
         if not q.strip():
             raise BadInput("search query cannot be empty")
-        if n < 0:
+        if n is not None and n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
         embedder, note = _search_embedder(ctx.config_path).for_mode(mode)
         remainders = (Remainder(kind="embed-unavailable", note=note),) if note is not None else ()
-        return Answer(
-            data=idx_query.search_index(
-                ctx.index_path,
-                q,
-                vectors_dir=ctx.vectors_dir,
-                mode=mode,
-                view=view,
-                n=n,
-                workspace=workspace,
-                model=model,
-                harness=harness,
-                owner=owner,
-                tag=tag,
-                since=since,
-                before=before,
-                log=True,
-                embedder=embedder,
-            ),
-            remainder=remainders,
+        found = idx_query.search_index(
+            ctx.index_path,
+            q,
+            vectors_dir=ctx.vectors_dir,
+            mode=mode,
+            view=view,
+            n=10 if n is None else n,
+            workspace=workspace,
+            model=model,
+            harness=harness,
+            owner=owner,
+            tag=tag,
+            since=bound(since, local_tz()),
+            before=bound(before, local_tz()),
+            log=True,
+            embedder=embedder,
+            to_read=True,
         )
+        hits = found["results"]
+        if not hits:
+            return Answer(data={**found, **_not_taken_in(ctx)}, remainder=remainders)
+        whole = [hit for hit in hits if hit.get("all_words", True)]
+        if n is None and len(whole) < len(hits) and any(not hit.get("searched_siftd") for hit in whole):
+            found |= {"results": whole, "result_count": len(whole)}
+            remainders += (Remainder("some-words", "others have only some of the words: -n 20 shows them too"),)
+        return Answer(data=found, remainder=remainders)
 
     def tag_op(
         action: Annotated[
@@ -678,12 +804,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         tag_name: Annotated[str | None, Arg(help="Tag name (for delete)")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Apply, remove, rename, or delete durable session annotations."""
+        """Put tags on a conversation or take them off, or rename or delete a tag; with nothing named, list the tags."""
         ctx = _ctx(caller)
         if ctx.run_from is not None:
             return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
+        if action == "apply" and not (entity_id or tags):
+            return Answer(data=idx_query.list_tags(ctx.index_path), remainder=_tags_that_wait(ctx))
         if action in ("apply", "remove") and (not entity_id or not tags):
-            raise BadInput(f"action {action!r} requires entity_id and at least one tag")
+            raise BadInput("say which conversation, and which tag: `siftd tag ID review`, or `--current` for this one")
         if action == "rename" and (not old_name or not new_name):
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
@@ -714,8 +842,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag when no IDs are given")] = None,
-        since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
-        before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
+        since: Annotated[str | None, Arg(help=_SINCE)] = None,
+        before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to export when filtering")] = 10,
         thinking: Annotated[bool, Arg(help="Include thinking blocks")] = False,
         tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
@@ -731,8 +859,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     n=n,
                     workspace=workspace,
                     tag=tag,
-                    since=since,
-                    before=before,
+                    since=bound(since, local_tz()),
+                    before=bound(before, local_tz()),
+                    active=True,
                 ).get("conversations")
                 or ()
             )
@@ -783,22 +912,25 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         value: Annotated[str | None, Arg(help="Value to write for key in config.toml")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Read or update siftd configuration keys in config.toml."""
+        """Read or update siftd configuration keys in config.toml.
+
+        A secret is shown as "(set)", not as what it is, unless it is asked for by its own key.
+        """
         ctx = _ctx(caller)
         if value is not None:
             if not key:
                 raise BadInput("cannot set a config value without a key")
             parsed = _parse_config_value(value)
-            return Answer(
-                data={"key": key, "value": parsed, "path": str(set_config(key, parsed, path=ctx.config_path))}
-            )
+            path = str(set_config(key, parsed, path=ctx.config_path))
+            return Answer(data={"key": key, "value": without_secrets(parsed, key), "path": path})
         if key is not None:
             sentinel = object()
             found = get_config(key, default=sentinel, path=ctx.config_path)
-            return Answer(
-                data={"key": key, "found": found is not sentinel, "value": None if found is sentinel else found}
-            )
-        data = {"config": load_config(ctx.config_path)}
+            value = None if found is sentinel else found
+            if isinstance(value, (dict, list)):  # one secret asked for by name is given
+                value = without_secrets(value, key)
+            return Answer(data={"key": key, "found": found is not sentinel, "value": value})
+        data = {"config": without_secrets(load_config(ctx.config_path))}
         if ctx.tell is not None and not data["config"]:
             data["path"] = str(ctx.config_path or siftd_paths.config_file())
         return Answer(data=data)

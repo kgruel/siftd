@@ -39,8 +39,8 @@ class NewerIndexError(IndexUnavailableError):
         versions = f" ({made}, and this is {own})" if made not in (None, own) else ""
         self.made_with = f"a newer {name}{versions}"
         super().__init__(
-            f"the index was made with {self.made_with}: upgrade this siftd, or start it again if it has been running "
-            "since before an upgrade"
+            f"the index was made with {self.made_with}: upgrade this one (`siftd upgrade`), or start it again if it "
+            "has been running since before an upgrade"
         )
 
 
@@ -148,7 +148,7 @@ def ro_connection(index_path: Path, *, any_version: bool = False) -> Iterator[sq
     between reads or running readers in separate processes eliminates the starvation.
     """
     if not index_path.is_file():
-        raise IndexUnavailableError("index database not found")
+        raise IndexUnavailableError("there is no index yet; run 'siftd ingest' to make it")
     conn: sqlite3.Connection | None = None
     ready = False
     try:

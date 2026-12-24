@@ -371,7 +371,9 @@ def _fast_noop_result(
                 )
                 if build_atlas:
                     row = ro.execute("SELECT status FROM atlas_cache WHERE key = 'default'").fetchone()
-                    atlas_status = str(row[0]) if row is not None else "no_index"
+                    if row is None:
+                        return None  # an index without its atlas lacks that
+                    atlas_status = str(row[0])
         finally:
             ro.close()
     except (sqlite3.DatabaseError, OSError, ValueError):
@@ -1038,6 +1040,8 @@ def _apply_phase2_incremental(
             extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
     )
+    if sessions_changed and not build_atlas:
+        conn.execute("DELETE FROM atlas_cache")  # not of what there is now, and may draw on what was erased
     conn.commit()
     return RebuildResult(
         index_path,
@@ -1254,7 +1258,6 @@ def update_index(
         accounts_dir=accounts_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,
-        build_atlas=build_atlas,
     )
 
     # Phase 0 (no lock): check schema, fold version, build stamp, and inc_state.
@@ -1274,7 +1277,7 @@ def update_index(
             else:
                 status0, loaded = _read_index_meta_ro(index_path)
     require_stores(
-        index_path,
+        stands_at or index_path,  # what a rebuild has staged may be from one that was put away since
         vault_dir=vault_dir,
         annotations_dir=annotations_dir,
         accounts_dir=accounts_as_named,
