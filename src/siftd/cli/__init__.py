@@ -470,6 +470,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return _run_mcp(ns, ctx, stderr=err)
 
     op = ops_by_cmd[ns.command]
+    if not (ns.quiet or ns.out_json):
+        ctx = replace(ctx, tell=lambda line: print(line, file=err, flush=True))
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
