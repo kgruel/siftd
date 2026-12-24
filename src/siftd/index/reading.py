@@ -15,6 +15,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import errno
+import math
 import os
 import pickle
 import resource
@@ -114,8 +115,8 @@ class LogReader:
         self._folder = folder
         self._process: _Process | None = None
         self._lost: Counter[str | None] = Counter()  # logs that the reader did not come back from, by account
-        self._left: dict[str, float] = {}  # seconds, by account
-        self._counted: set[tuple[str, str]] = set()  # chunks of an account that it was given time for
+        self._left: dict[str | None, float] = {None: math.inf}  # seconds; behind one's own logs waits nobody else
+        self._counted: set[tuple[str | None, str]] = set()  # chunks of an account that it was given time for
         self._asked = 0
         self.given = 0  # bytes: what all the sessions it read come to
 
@@ -177,8 +178,6 @@ class LogReader:
         gen = log.generation
         size, lines = (gen.through_byte, gen.through_line) if gen is not None else (0, 0)
         seconds = max(PATIENCE * 0.5 ** self._lost[account], 1.0) + size / _BYTES_A_SECOND + lines / _LINES_A_SECOND
-        if account is None:
-            return seconds
         stored = 0
         for sha in {chunk.sha256 for chunk in gen.chunks} if gen is not None else ():
             if (account, sha) not in self._counted:
@@ -196,8 +195,7 @@ class LogReader:
             answer = Unread("out-of-time" if gone.out_of_time else "died", "daily")
             took = min(asked.seconds, time.monotonic() - asked.began)
             self._lost[asked.account] += 1
-        if asked.account is not None:
-            self._left[asked.account] -= took
+        self._left[asked.account] -= took
         if isinstance(answer, DecodedVaultSource):
             self.given += (asked.folder / _SESSIONS).stat().st_size
         elif answer.again == "always":  # The files of this log are at fault, and not all there are?

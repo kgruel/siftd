@@ -457,6 +457,28 @@ def test_what_is_of_the_machine_is_no_logs_fault(tmp_path: Path, monkeypatch: py
     assert not list(tmp_path.glob(".index.db.*"))
 
 
+def test_a_full_disk_is_no_logs_fault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It fills up while a log is read, in the process that does."""
+    vault_dir, _ann, logs_dir, idx, seeded = _seed_kill_corpus(tmp_path, count=3)
+    _mutate_kill_vault(vault_dir, logs_dir, seeded)
+    stood = idx.read_bytes()
+    (tmp_path / "sitecustomize.py").write_text(
+        "import errno, pathlib\n"
+        "opened = pathlib.Path.open\n"
+        "def full(path, *args, **kwargs):\n"
+        "    if path.name == 'sessions':\n"
+        "        raise OSError(errno.ENOSPC, 'the disk is full', str(path))\n"
+        "    return opened(path, *args, **kwargs)\n"
+        "pathlib.Path.open = full\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setattr("siftd.index.reading.MEMORY_SHARE", 0.4)  # a new process, none that is there still
+    for make in (rebuild_index, update_index):
+        with pytest.raises(OSError, match="the disk is full"):
+            make(index_path=idx, vault_dir=vault_dir, build_atlas=False)
+        assert idx.read_bytes() == stood
+
+
 def test_what_a_killed_run_leaves_is_cleared_away_and_what_a_live_one_has_is_not(tmp_path: Path) -> None:
     idx = tmp_path / "index.db"
     with idx_schema.run_folder(idx) as alive:

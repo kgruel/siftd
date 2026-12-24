@@ -1099,8 +1099,13 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     homelab.put("claude_code/alone", b"TOP_SECRET_TOO")
     alone = Address("homelab", "claude_code/alone", 1)
     assert erase_source(homelab, alone) == Erased((), (alone,))
-    for asked in ({"address": Address("bench", "claude_code/damaged")}, {"address": alone, "gc": True}):
-        with pytest.raises(VaultError, match="format-unknown"):
+    no_line = Address("bench", "claude_code/s-copy", 1, 99)
+    for ails, asked in (
+        ("format-unknown", {"address": Address("bench", "claude_code/damaged")}),
+        ("format-unknown", {"address": alone, "gc": True}),
+        ("line-unknown", {"address": no_line}),
+    ):
+        with pytest.raises(VaultError, match=ails):
             erase_source(homelab, **asked)
     damaged.unlink()
     assert len(erase_source(homelab, alone).removed) == 2  # and the text that was left behind before

@@ -416,7 +416,7 @@ def test_ingest_erases_another_devices_copy_of_an_erased_line(tmp_path: Path) ->
     assert not idx_query.list_conversations(ctx.index_path, search="zanzibar")["conversations"]
 
 
-@pytest.mark.parametrize("how", ["erasures", "tag log", "erased manifest", "chunks"])
+@pytest.mark.parametrize("how", ["erasures", "erasure of nothing", "tag log", "erased manifest", "chunks"])
 def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path: Path, how: str) -> None:
     """Whichever step finds it: letting erasures reach every copy, or looking the accounts over."""
     ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
@@ -506,6 +506,11 @@ def test_a_log_that_cannot_be_read_is_left_out_and_said_each_time(
         (held,) = [log for log in idx_query.captured_logs(index, folder, "hub")[0] if not log.current]
         assert held.source == Address.parse(entry["address"]).source
 
+    if how == "chunk":  # Nothing but reading the log again shows that its text is back.
+        (aside,) = folder.rglob("*.zst.aside")
+        aside.rename(aside.with_suffix(""))
+        assert ingest() == (whole, [])
+        aside.with_suffix("").rename(aside)
     if how == "manifest":  # The vault cannot erase what it cannot tell; a person can take the file away.
         assert "erase" not in entry
         (named,) = [path for path in folder.rglob("*.jsonl") if str(path) in entry["why"]]

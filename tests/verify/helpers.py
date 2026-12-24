@@ -164,7 +164,16 @@ def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", dev
 SAID = "what-somebody-said"
 #: The ways a store can be one of which nobody can say what is whole in it, so that all of it is left out.
 STORE_DAMAGES = (
-    *("tag log", "tag of nothing", "vault.json", "erasures", "erased manifest", "chunks", "no folder"),
+    *(
+        "tag log",
+        "tag of nothing",
+        "vault.json",
+        "erasures",
+        "erasure of nothing",
+        "erased manifest",
+        "chunks",
+        "no folder",
+    ),
     *(() if os.geteuid() == 0 else ("locked",)),
 )
 #: The ways a log can be one that nobody can read, though all the others can be; and the name for what comes of it.
@@ -212,6 +221,8 @@ def damage_store(vault_dir: Path, annotations: Path, how: str) -> Callable[[], N
         return _rewrite(vault_dir / "vault.json", now=SAID.encode())
     if how == "erasures":
         return _rewrite(device / "erasures.jsonl", add=f"{SAID}\n".encode())
+    if how == "erasure of nothing":
+        return _rewrite(device / "erasures.jsonl", add=json.dumps({"erase": "cap:x/y/z@1:1"}).encode() + b"\n")
     if how == "erased manifest":  # What was erased there nobody can follow to its other copies.
         vault = Vault(vault_dir, device.name)
         source, goes = _another_log(vault, "erased")
