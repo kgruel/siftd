@@ -322,18 +322,14 @@ def _due_survey(ctx: CallContext) -> list[str]:
 
 
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
-    try:
-        import uvicorn
+    import uvicorn
 
-        from siftd.serve.app import create_app
-        from siftd.serve.auth import validate_auth_config
-        from siftd.serve.origin import configured_hosts
-        from siftd.serve.refresh import Refresher
-        from siftd.serve.ui_static import NO_PAGE, packaged_page
-        from siftd.surface.live import LiveDesk
-    except ImportError as exc:
-        _err(f"serve dependencies not installed ({exc}); install with 'uv sync --extra serve'", stderr=stderr)
-        return 1
+    from siftd.serve.app import create_app
+    from siftd.serve.auth import validate_auth_config
+    from siftd.serve.origin import configured_hosts
+    from siftd.serve.refresh import Refresher
+    from siftd.serve.ui_static import NO_PAGE, packaged_page
+    from siftd.surface.live import LiveDesk
 
     cfg = load_serve_config(ctx.config_path)
     host = ns.host or str(cfg.get("host") or "127.0.0.1")

@@ -1203,7 +1203,8 @@ repository with every commit that changes it: that is why none is committed.
 
 - **CI builds the page in every run**, so a release is no first try: the job `page` in
   `.github/workflows/ci.yml`. It takes the last build while the sources are the same, but a
-  release makes its own. `publish.yml` publishes the archives that run has made and tested.
+  release makes its own. `publish.yml` publishes the archives that run has made and tested, and
+  puts the formula of `./dev formula` into the tap, which the run has installed on a Mac.
 - **`./dev exact DIR`** is how a machine gets Exact that has nothing of it: that revision, with
   Bun, Rust and Binaryen at the versions it names (4 GB, some 4 minutes on 10 cores).
 - **To go to another revision of Exact**: change `exact.rev`, and the `exact-builder` image that

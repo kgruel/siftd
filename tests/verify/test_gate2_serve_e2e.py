@@ -192,7 +192,7 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
             )
 
     run("uv", "venv", "--python", sys.executable, tmp_path / "venv")
-    run("uv", "pip", "install", "--python", tmp_path / "venv", f"siftd[serve] @ {wheel.as_uri()}")
+    run("uv", "pip", "install", "--python", tmp_path / "venv", str(wheel))
     port = free_port()
     base, env = f"http://127.0.0.1:{port}", {**os.environ, "HOME": str(home)}  # an empty one, and never a person's own
     env |= {f"XDG_{kind}_HOME": str(home / kind) for kind in ("DATA", "CONFIG", "CACHE", "STATE")}

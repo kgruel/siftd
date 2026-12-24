@@ -20,6 +20,7 @@ and for the record, is :func:`viewer` and :func:`actor_identity`.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import time
@@ -449,9 +450,10 @@ def validate_auth_config(auth_config: dict | None) -> None:
     loud, single boot-time error. A common cause is a stale ``delegation_token``
     (now a client-side ``[auth]`` key), so that case gets a targeted hint.
 
-    Also refuses a table that does not say who reads (:func:`_readers`), a
-    scope list that is not a list of scope names (:func:`_scope_names`), a
-    ``scope_claims`` that is not a non-empty list of claim names
+    Also refuses an issuer where siftd was installed without what checks its
+    tokens (``siftd[serve]`` has it), a table that does not say who reads
+    (:func:`_readers`), a scope list that is not a list of scope names
+    (:func:`_scope_names`), a ``scope_claims`` that is not a non-empty list of claim names
     (:func:`_claim_names`), ``annotate_scopes`` without ``write_scopes`` (with
     no write scopes every caller may already push and tag, so the annotate
     list would grant nothing, silently), and a static token whose
@@ -469,6 +471,12 @@ def validate_auth_config(auth_config: dict | None) -> None:
             )
         raise ValueError(
             f"[serve.auth] is configured but names no auth mode (one of: {', '.join(_AUTH_MODES)}){hint}",
+        )
+    signs_in = "issuer" in auth_config and "static_token" not in auth_config
+    if signs_in and not all(map(importlib.util.find_spec, ("jwt", "cryptography"))):
+        raise ValueError(
+            "[serve.auth] issuer: checking who signed in takes PyJWT and cryptography, and this siftd was installed "
+            "without them. Install siftd[serve] in its place, with uv tool install 'siftd[serve]' say",
         )
     ScopePolicy.from_config(auth_config)
     if "static_token" in auth_config:

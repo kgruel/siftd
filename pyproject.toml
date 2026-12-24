@@ -31,6 +31,8 @@ dependencies = [
     "httpx",
     "mistune>=3.0",
     "numpy>=2.0",
+    "litestar",
+    "uvicorn",
 ]
 
 [project.scripts]
@@ -50,9 +52,10 @@ embed = [
     "tokenizers",
     "huggingface-hub",
 ]
+# `siftd serve` needs neither for one person's own machine: PyJWT is for a server that people sign in to, and
+# uvicorn's extras make a busy one quicker.
 serve = [
-    "litestar[standard]",
-    "uvicorn",
+    "uvicorn[standard]",
     "PyJWT[crypto]",
 ]
 dev = [

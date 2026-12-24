@@ -57,6 +57,8 @@ admin_scopes = ["siftd:admin"]      # any of these erases anybody's; left out, n
 
 With a `[serve.auth]`, `siftd serve` does not start until `read_scopes` says who reads: 0.17 showed a caller only their own conversations, and nobody's should be shown to others unannounced. `read_all_scopes`, the 0.17 key, is gone.
 
+A server with an `issuer` needs what checks its sign-ins, which comes with `siftd[serve]` (`uv tool install 'siftd[serve]'`). `siftd serve` without one needs only `siftd`.
+
 A conversation belongs to whoever one claim of the sign-in names: `sub`, unless `identity_claim` names another (`username` when a token is checked by introspection). Choose one that people can read, that never changes, and that nobody can change for themselves: whoever gets another's name gets their account. Choose it before the first push, because the name is part of the ids of everything that is pushed.
 
 It also needs a name that stays, `name = "homelab"` under `[device]`: what is tagged and erased on a server is kept under its name, and the host name of a container changes.

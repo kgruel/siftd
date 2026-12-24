@@ -72,6 +72,36 @@ jobs:
           path: dist
           if-no-files-found: error
 
+  # The formula that publish.yml puts into the tap, tried on a Mac before there is a release it could fail for.
+  homebrew:
+    needs: package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Install siftd with its formula
+        run: |
+          sdist="$(ls "$PWD"/dist/siftd-*.tar.gz)"
+          brew tap-new --no-git siftd/try
+          ./dev formula "$sdist" "file://$sdist" > "$(brew --repository siftd/try)/Formula/siftd.rb"
+          brew install --build-from-source siftd/try/siftd
+          brew test siftd/try/siftd
+
+      - name: Ask it for the page
+        run: |
+          siftd serve --port 8499 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8499/ | grep -q '<title>siftd</title>'
+
   # Local near-equivalent: ./dev check
   test:
     runs-on: ubuntu-latest
