@@ -93,7 +93,7 @@ test('and what siftd answers is asked as it was', async () => {
     globalThis.fetch = (async (input: Request | string) => {
       const u = new URL(typeof input === 'string' ? input : input.url);
       urls.push(decodeURIComponent(u.pathname + u.search));
-      return Response.json({ conversations: [], results: [], sessions: [] });
+      return Response.json({ conversations: [{ id: 'a' }], results: [], sessions: [] });
     }) as typeof fetch;
     seedCorpus(archive());
     await answerStack(address, '', '');

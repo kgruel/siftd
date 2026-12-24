@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { answerStack, configure, seedCorpus, sifted, toConversation } from '../lib/corpus';
-import { ftsQuery, nearTo, passagesOf, soughtIn, toQuote, PAGE } from '../lib/search';
+import { ftsQuery, matching, nearTo, passagesOf, soughtIn, toQuote, PAGE } from '../lib/search';
 import { allRows } from '../lib/list';
 import { sift } from '../lib/sift';
 
@@ -27,6 +27,28 @@ test('a finished word is asked for whole, an unfinished one as a prefix, a phras
   ] as const) expect([typed, ftsQuery(typed)]).toEqual([typed, query]);
 });
 
+/** What a word that is said somewhere finds. */
+const SAID = { conversations: [{ id: 'a' }] };
+
+test('a word that looks finished and is in nothing is the beginning of one, if a word goes on from it', async () => {
+  // As siftd answers: a prefix is a prefix of the stem, so `leases` asked for as one finds `least`.
+  const goesOn: Record<string, string> = { '"refre"*': 'it >>>refreshes<<< the page', '"leases"*': 'at >>>least<<< one', '"sqlite" "web.fe"*': '>>>SQLite<<<, then >>>web fetch<<<' };
+  answer = (q) => {
+    const query = q.get('search') ?? q.get('q')!, passage = goesOn[query];
+    if (q.has('search')) return { conversations: passage || query === '"lease"' ? [{ id: 'a' }] : [] };
+    return { results: passage ? [{ conversation_id: 'a', best_excerpt: passage, event_id: 'e', turn: 1 }] : [], words: [] };
+  };
+  const found = async (text: string) => [...await matching(text)].join('');
+  expect([await found('refre'), await found('leases'), await found('sqlite web.fe'), await found('lease')]).toEqual(['a', '', 'a', 'a']);
+  // Its passages are of what it was found as, and nothing is asked twice.
+  expect((await passagesOf('refre', ['a']))[0]).toMatchObject({ hit: 'refreshes' });
+  expect((await soughtIn('a', 'refre')).words).toEqual(['refreshes']);
+  const queries = asked.map((q) => `${q.get('view') ?? 'ids'} ${q.get('search') ?? q.get('q')}`);
+  expect(queries.filter((q) => q.includes('refre'))).toEqual(['ids "refre"', 'conversations "refre"*', 'ids "refre"*', 'passages "refre"*', 'hits "refre"*']);
+  // A quoted word is that word, and one that is said somewhere is asked for once.
+  expect([await found('"refre"'), queries.filter((q) => q.endsWith('"lease"')).length]).toEqual(['', 1]);
+});
+
 test('one or two letters at the end of a draft are not asked for; standing, they are', async () => {
   answer = () => ({ conversations: [{ id: 'a' }] });
   for (const draft of ['s', 'sq', 'sluice s', 'sluice sq']) await sifted('', draft, 0, 'UTC');
@@ -37,7 +59,8 @@ test('one or two letters at the end of a draft are not asked for; standing, they
 test('each row is asked about once, a page at a time; a row without a passage has none, and a failed page is asked for again', async () => {
   const ids = Array.from({ length: PAGE + 5 }, (_, i) => `r${i}`);
   const has = (id: string) => id !== 'r3';
-  answer = (q) => ({ results: q.get('ids')!.split(',').filter(has).map((id) => ({ conversation_id: id, best_excerpt: `a >>>Sluice<<< in ${id}`, event_id: `e-${id}`, turn: 2 })) });
+  answer = (q) => (q.has('search') ? SAID : { results: q.get('ids')!.split(',').filter(has).map((id) => ({ conversation_id: id, best_excerpt: `a >>>Sluice<<< in ${id}`, event_id: `e-${id}`, turn: 2 })) });
+  const pages = () => asked.filter((q) => q.has('ids')).map((q) => q.get('ids')!.split(',').length);
   const found = await passagesOf('sluice', ids);
   expect(found.map((p) => p.id)).toEqual(ids.filter(has));
   expect(found[0]).toEqual({ id: 'r0', before: 'a ', hit: 'Sluice', after: ' in r0', event: 'e-r0', turn: 2, words: ['sluice'] });
@@ -46,7 +69,7 @@ test('each row is asked about once, a page at a time; a row without a passage ha
   expect(long.after).toMatch(/ (gravel|and|sand)…$/);
   expect([long.after.length <= 141, toQuote('l', '>>>sluice<<< and sand').after]).toEqual([true, ' and sand']);
   await passagesOf('sluice', [...ids, 'late']);
-  expect(asked.map((q) => q.get('ids')!.split(',').length)).toEqual([PAGE, 5, 1]);
+  expect(pages()).toEqual([PAGE, 5, 1]);
 
   const good = answer;
   answer = () => null;
@@ -66,7 +89,7 @@ test('of a meaning\'s words only those that carry it are marked in its passages,
 
 test('the places a sift\'s words are in a conversation are told in reading order, once each, and it opens at the passage its row shows', async () => {
   const at = (event_id: string, turn_index: number, kind: string, ordinal: number) => ({ event_id, turn_index, kind, ordinal });
-  answer = (q) => q.get('view') === 'passages'
+  answer = (q) => q.has('search') ? SAID : q.get('view') === 'passages'
     ? { results: [{ conversation_id: 'a', best_excerpt: 'the >>>gate<<<', event_id: 'e4', turn: 4 }] }
     : q.get('q') === '"gate"'
       ? { results: [at('e1', 1, 'tool_call', 3), at('e4', 4, 'response', 9), at('e4', 4, 'thinking', 8)], words: ['gate'] }
