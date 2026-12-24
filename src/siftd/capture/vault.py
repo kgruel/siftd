@@ -42,7 +42,7 @@ from harnesslog import (
     zone,
 )
 from harnesslog.decoders import HARNESSES
-from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
+from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError, normalize_device
 from rawcask import Line as VaultLine
 
 from siftd.capture.host import Git, HostFacts
@@ -181,6 +181,55 @@ def classify_vault_source(source: str) -> ClassifiedSource | None:
         if side_rel:
             return ClassifiedSource("side", harness_seg, parent_source, side_rel)
     return None
+
+
+def primary_of(source: str) -> str:
+    """The source of the log that ``source`` is, or stands beside."""
+    layout = classify_vault_source(source)
+    return layout.parent_source if layout is not None else source
+
+
+#: Beside a device's erasures: the logs that this device was given by a server that is sent some projects only.
+RECEIVED = "received.jsonl"
+
+
+def _noted_in(vault_dir: Path | None) -> Iterator[tuple[Path, dict[tuple[str, str], str]]]:
+    for path in sorted(vault_dir.glob(f"devices/*/{RECEIVED}")) if vault_dir is not None else ():
+        last: dict[tuple[str, str], str | None] = {}
+        for noted in map(json.loads, path.read_bytes().split(b"\n")[:-1]):
+            last[noted["device"], noted["source"]] = noted["from"]
+        yield path, {at: server for at, server in last.items() if server is not None}
+
+
+def received_logs(vault_dir: Path | None) -> dict[tuple[str, str], str]:
+    """The logs, by device and source, that came here from a server that is sent some projects only, each with the name
+    of that server here; or with "" where another machine said so, which may call it otherwise. Whoever keeps such a
+    server can write into these what they like. So no server is sent more for what one says, and where another copy of a
+    conversation is here, the conversation is what that says."""
+    return {at: server for _, noted in _noted_in(vault_dir) for at, server in noted.items()}
+
+
+def note_received(vault_dir: Path, device: str, logs: Mapping[tuple[str, str], str | None]) -> None:
+    """Have ``device``, this machine, note from which server each of ``logs`` came; or with None that it is in no doubt
+    any more, as it was captured here, or a server that gets everything has it so. What is noted is not noted again."""
+    files = dict(_noted_in(vault_dir))
+    own = vault_dir / "devices" / normalize_device(device) / RECEIVED
+    for path in {own, *files}:
+        noted = files.get(path, {})
+        new = [
+            {"device": at[0], "source": at[1], "from": server}
+            for at, server in sorted(logs.items())
+            if noted.get(at) != server and (server is None or path == own)
+        ]
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a+b") as log:
+                fcntl.flock(log, fcntl.LOCK_EX)
+                log.seek(0)
+                log.truncate(log.read().rfind(b"\n") + 1)  # a line that was cut off is none
+                log.write(b"".join(json.dumps(line, separators=(",", ":")).encode() + b"\n" for line in new))
+                log.flush()
+                os.fsync(log.fileno())
 
 
 @dataclass(frozen=True)
@@ -364,9 +413,9 @@ def _capture_named(
 
     side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, path), target=target)
     extracted = read_facts(harness, path, cache) if harness.lines else {}
-    hf = host_facts
+    hf, was_received = host_facts, received_logs(vault.root).get((vault.device, source)) is not None
     if hf is None:
-        hf, asked = _host_facts_so_far(vault, source)
+        hf, asked = _host_facts_so_far(vault, source) if not was_received else (HostFacts(), False)
         if not asked or primary_pass.reason not in ("unchanged", "held"):
             lines = vault.lines(primary_pass.address) if harness.lines else ()
             hf = git.of_log(harness, path, lines, extracted).and_before(hf)
@@ -386,7 +435,16 @@ def _capture_named(
         "side_manifest": side_manifest,
     }
     facts_pass = vault.put(f"{source}/facts.json", _canonical_json(facts_doc), target=target)
+    if was_received and not harness.journal and (not harness.lines or _begins_with(path, vault, primary_pass.address)):
+        note_received(vault.root, vault.device, {(vault.device, source): None})
     return CaptureResult(source, primary_pass.address, primary_pass, side_passes, facts_pass)
+
+
+def _begins_with(path: Path, vault: Vault, log: Address) -> bool:
+    """Whether a file begins with all that the vault has of it. A capture looks at the end of that, and what is before
+    it may be from a server."""
+    with path.open("rb") as file:
+        return all(line.data is not None and file.read(len(line.data)) == line.data for line in vault.lines(log))
 
 
 def _host_facts_so_far(vault: Vault, source: str) -> tuple[HostFacts, bool]:

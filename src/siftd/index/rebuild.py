@@ -314,7 +314,7 @@ class AccountBuild:
         """Put its conversations in the projects they are in by what is said now, and give that back."""
         events = self.events(server=server)
         said = Said.of(events)
-        place_sessions(conn, self.name, said, device=server, vault_dir=self.dirs.vault)
+        place_sessions(conn, self.name, said, device=server)
         return events, said
 
     def let_go(self) -> None:
@@ -452,12 +452,12 @@ def _read_legacy_session(
 ) -> None:
     """Take what the old database holds of one conversation for ``account``: itself unless the account's vault holds a
     copy, a log of it or these very rows, or says it was erased; what it was called there, with itself or unless that
-    was imported and erased; and the tags people gave it always."""
+    was imported and erased; and the tags people gave it always. A copy that a server for some projects gave is none."""
     cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
     sess_id = session_id(cref, account=account.name)
     existing = account.ranks.get(cref)
     is_erased = cref in account.erased_refs or cref in account.old_texts_erased
-    is_taken = not is_erased and (existing is None or existing.source_kind == "legacy")
+    is_taken = not is_erased and (existing is None or existing.source_kind == "legacy" or existing.received)
     if is_taken or cref not in account.old_names_erased:
         if ls.legacy_id and ls.legacy_id != sess_id:
             account.legacy_aliases[ls.legacy_id] = sess_id
@@ -484,6 +484,8 @@ def _leave_out_unsaid(stage: _StagingIndex, account: AccountBuild, *, server: st
     what was erased from it does not come back out of an older copy in ``siftd.db``.
     """
     tagged = person_tagged(account.events(server=server))
+    received = {ref for ref, rank in account.ranks.items() if rank.received}
+    account.old_names = list(join_old_names(account.old_names, received).values())
     legacy_sids, named = frozenset(account.legacy_aliases.values()), {said.ref for said in account.old_names}
     for cref, why in sorted(account.nothing_in.items()):
         has_old_id = account.ranks[cref].session_id in legacy_sids or cref in named

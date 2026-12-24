@@ -7,7 +7,7 @@ import contextlib
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -124,6 +124,9 @@ def unread_because(exc: BaseException) -> Unread:
     return Unread(name_of(exc), "always" if isinstance(exc, (VaultError, OSError)) else "changed")
 
 
+_RECEIVED = ":received"  # ends the fingerprint of a log that is
+
+
 @dataclass(frozen=True, slots=True)
 class Log:
     """A primary source as the scan of its vault found it, with why nothing can be read of it, if that shows already."""
@@ -135,6 +138,7 @@ class Log:
     unread: Unread | None = None
     beside: tuple[Address, ...] = ()  # the sources of what stood beside it
     cut: bool = False  # whether something was erased from it, or from any of these
+    received: bool = False  # from a server that is sent some projects only (siftd.capture.vault.received_logs)
 
 
 class VaultScan(NamedTuple):
@@ -281,6 +285,7 @@ def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
         return VaultScan({}, {})
     logs: dict[str, Log] = {}
     fingerprints: dict[str, str] = {}
+    noted = {source_key(*at) for at in cap_vault.received_logs(vault_dir)}
     for item in cap_vault.scan_vault_sources(Reader(vault_dir), harnesses=FORMATS, also_unknown=True):
         key = source_key(item.address.device, item.address.source)
         if item.damage is not None or item.generation is None:
@@ -291,15 +296,21 @@ def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
             continue
         unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
         beside = tuple(Address(at.device, at.source) for at in (side.address for _, side in item.side_generations))
-        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut)
+        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut, key in noted)
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
         )
     # An older generation may be what was erased from, which the current one does not show.
     fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
+    fingerprints |= {key: f"{fingerprints[key]}{_RECEIVED}" for key, log in logs.items() if log.received}
     if any(log.generation and log.generation.chunks and erased_source(log) is None for log in logs.values()):
         require_vault(vault_dir)
     return VaultScan(logs, fingerprints)
+
+
+def was_received(fingerprint: str) -> bool:
+    """Whether the log with this fingerprint was from a server that is sent some projects only."""
+    return fingerprint.endswith(_RECEIVED)
 
 
 def require_vault(vault_dir: Path) -> None:
@@ -310,9 +321,10 @@ def require_vault(vault_dir: Path) -> None:
 
 
 def fold_conversations(
-    env: DecodedEnvelope, harness: Harness, addr: Address, pricing: PricingTable, asm: Any, *, account: str | None
+    env: DecodedEnvelope, harness: Harness, log: Log, pricing: PricingTable, asm: Any, *, account: str | None
 ) -> Iterator[FoldedSession]:
     """Lazily fold assembled conversations from one decoded vault envelope."""
+    addr = log.address
     ckey: str | None = None
     with contextlib.suppress(harnesslog.NotCacheable):
         ckey = harnesslog.cache_key(env.bundle)
@@ -327,6 +339,7 @@ def fold_conversations(
             source_kind="vault",
             source_device=addr.device,
             source_ref=addr.source,
+            received=log.received,
             cache_key=ckey,
             git_remote=env.host_facts.git_remote,
             fallback_branch=env.host_facts.branch,
@@ -339,7 +352,14 @@ def fold_conversations(
 
 
 def fold_old_conversation(
-    old: LegacySession, pricing: PricingTable, *, ref: str, kind: str, at: tuple[str | None, str], account: str | None
+    old: LegacySession,
+    pricing: PricingTable,
+    *,
+    ref: str,
+    kind: str,
+    at: tuple[str | None, str],
+    account: str | None,
+    received: bool = False,
 ) -> FoldedSession:
     """Fold a conversation of ``siftd.db``, whether it was read there or from its rows in a vault: the two come out
     alike but for where they are from, ``kind`` and ``at``."""
@@ -353,6 +373,7 @@ def fold_old_conversation(
         source_kind=kind,
         source_device=at[0],
         source_ref=at[1],
+        received=received,
         git_remote=old.git_remote,
         event_legacy_ids=old.event_legacy_ids,
         account=account,
@@ -388,18 +409,27 @@ def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account:
             (old.legacy_id,),
             old.derived_tags,
             ((of_what, addr.device, remote),) if (remote := old.git_remote) else (),
+            log.received,
         )
         for old in found
     ]
     sessions = (
-        fold_old_conversation(old, pricing, ref=ref, kind="imported", at=(addr.device, addr.source), account=account)
+        fold_old_conversation(
+            old,
+            pricing,
+            ref=ref,
+            kind="imported",
+            at=(addr.device, addr.source),
+            account=account,
+            received=log.received,
+        )
         for old in found
     )
     return DecodedVaultSource(
         "live",
         (),
         sessions if not beside_a_log(addr.source) else (),
-        old_names=tuple(join_old_names(said).values()),
+        old_names=tuple(replace(names, received=log.received) for names in join_old_names(said, {ref}).values()),
     )
 
 
@@ -440,6 +470,6 @@ def decode_vault_source(
     return DecodedVaultSource(
         "live",
         (),
-        fold_conversations(env, harness, addr, pricing, asm, account=account),
+        fold_conversations(env, harness, log, pricing, asm, account=account),
         tuple({**_ledger_columns(log, account), **asdict(entry)} for entry in entries),
     )

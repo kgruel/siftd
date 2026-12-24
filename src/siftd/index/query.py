@@ -18,9 +18,8 @@ from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent, fold_annotations
-from siftd.capture.exchange import received_logs
 from siftd.capture.journal import journaled
-from siftd.capture.vault import erased_from
+from siftd.capture.vault import erased_from, received_logs
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
@@ -860,7 +859,7 @@ def list_workspaces(index_path: Path, *, n: int = 10000) -> dict[str, Any]:
 
 
 def places_of_running(
-    index_path: Path, running: Collection[Facts], *, annotations_dir: Path, vault_dir: Path | None, device: str
+    index_path: Path, running: Collection[Facts], *, annotations_dir: Path, device: str
 ) -> dict[str, dict[str, Any]]:
     """The project of each of this machine's ``running`` conversations by its reference, as the index has it, or would
     have it if it were in there: by what people say, and by all that the archive knows of the folders. With it the git
@@ -868,7 +867,7 @@ def places_of_running(
     While there is no archive to ask, by what is said and the logs themselves."""
 
     def placed(conn: sqlite3.Connection | None) -> dict[str, Any]:
-        here = facts_of(conn, None, device=device, vault_dir=vault_dir) if conn is not None else {}
+        here = facts_of(conn, None, device=device) if conn is not None else {}
         ids = {session_id(one.ref): one for one in running}
         events = tag_events(None, annotations_dir, (), server=device)
         said, tagged = Said.of(events), fold_annotations(events)
@@ -1009,24 +1008,16 @@ def _ran_in(one: Facts, place: Placed) -> frozenset[str]:
     return frozenset({*places_over(one.folder, one.repository, one.remote), *rule})
 
 
-def _of_servers(
-    received: Mapping[tuple[str, str], frozenset[str]], sources: Mapping[str, Any], facts: Iterable[Facts]
-) -> tuple[dict[str, frozenset[str]], set[str]]:
-    """Of logs that came from servers that are sent some projects only (:func:`received_logs`): the servers that all
-    there is of a conversation came from, by its reference; and the machines of which such a log stands in the index in
-    the place of one that this machine had, for that may have said more of a folder."""
-    if not received:
-        return {}, set()
+def _given_by(received: Mapping[tuple[str, str], str], sources: Mapping[str, Any]) -> dict[str, frozenset[str]]:
+    """The servers that are sent some projects only and that all there is here of a conversation came from, by its
+    reference: each conversation of which that can be said of any (:func:`received_logs`)."""
     given_by: dict[str, frozenset[str]] = {}
-    had: dict[str, set[str]] = {}
-    for key, kept in sources.items():
+    for key, kept in sources.items() if received else ():
         at, source = split_source_key(key)
+        servers = frozenset(name for name in (received.get((at, source)),) if name)
         for ref in decode_source_entry(source, kept).refs:
-            servers = received.get((at, source), frozenset())
             given_by[ref] = given_by.get(ref, servers) & servers
-            had.setdefault(ref, set()).update(() if (at, source) in received else (at,))
-    lost = {device for (device, _), servers in received.items() if not servers}
-    return given_by, lost.union(*(had.get(one.ref, ()) for one in facts if one.elsewhere))
+    return given_by
 
 
 def captured_logs(
@@ -1043,9 +1034,9 @@ def captured_logs(
         record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
         if (state := parse_inc_state(str(record[0]) if record else None)) is None:
             raise IndexUnavailableError(_UNNOTED)
-        facts = facts_of(conn, None, device=device, vault_dir=vault_dir)
-        given_by, lost = _of_servers(received, state["sources"], facts.values())
-        places = place_all(facts, said, lambda sids: touched_by_each(conn, sids), lost=lost)
+        facts = facts_of(conn, None, device=device)
+        given_by = _given_by(received, state["sources"])
+        places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
         rows = conn.execute("SELECT id, source_device, source_ref FROM sessions WHERE owner IS NULL").fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
     placed = {

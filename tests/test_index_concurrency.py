@@ -144,7 +144,6 @@ def test_concurrent_readers_swaps_and_tag_mutations(tmp_path: Path) -> None:
                 res = apply_tag_mutation(
                     index_path=idx,
                     annotations_dir=ann_dir,
-                    vault_dir=None,
                     device=device,
                     actor=f"actor-{device}",
                     action="apply",
@@ -513,7 +512,6 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
         return apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann_dir,
-            vault_dir=None,
             device="d",
             actor="a",
             action="apply",
@@ -540,7 +538,6 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     kept = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="d",
         actor="a",
         action="apply",
@@ -570,7 +567,6 @@ def test_error_mapping_unavailable_and_busy(tmp_path: Path, monkeypatch: pytest.
         apply_tag_mutation(
             index_path=missing,
             annotations_dir=tmp_path / "ann",
-            vault_dir=None,
             device="d",
             actor="a",
             action="apply",
@@ -768,7 +764,6 @@ _CHILD_INPLACE_KILL = textwrap.dedent(
         apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann_dir,
-            vault_dir=None,
             device="laptop",
             actor="alice",
             action="apply",
@@ -851,7 +846,6 @@ def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: s
         res = apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann_dir,
-            vault_dir=None,
             device="laptop",
             actor="alice",
             action="apply",
@@ -966,7 +960,6 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
         apply_tag_mutation(
             index_path=corrupt_idx,
             annotations_dir=ann_dir,
-            vault_dir=None,
             device="laptop",
             actor="alice",
             action="apply",
@@ -991,7 +984,6 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
         apply_tag_mutation(
             index_path=missing_idx,
             annotations_dir=ann_dir,
-            vault_dir=None,
             device="laptop",
             actor="alice",
             action="apply",
@@ -1343,7 +1335,6 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
             ask()
         apply_tag_mutation(
             index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", tags=["seen"],
- vault_dir=None,
             entity_id=sid,
         )  # fmt: skip
         assert "seen" in {t["name"] for t in whole["tags"]()["tags"]}

@@ -314,7 +314,6 @@ def _tag_current(
     data = idx_tagmut.apply_tag_mutation(
         index_path=ctx.index_path,
         annotations_dir=ctx.annotations_dir,
-        vault_dir=ctx.vault_dir,
         accounts_dir=ctx.accounts_dir,
         device=ctx.device,
         actor=ctx.actor,
@@ -667,7 +666,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 idx_tagmut.apply_tag_mutation(
                     index_path=ctx.index_path,
                     annotations_dir=ctx.annotations_dir,
-                    vault_dir=ctx.vault_dir,
                     accounts_dir=ctx.accounts_dir,
                     device=ctx.device,
                     actor=ctx.actor,

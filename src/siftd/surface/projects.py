@@ -87,7 +87,6 @@ def say_project(
     data = tagmut.say_project(
         index_path=ctx.index_path,
         annotations_dir=ctx.annotations_dir,
-        vault_dir=ctx.vault_dir,
         accounts_dir=ctx.accounts_dir,
         device=ctx.device,
         actor=ctx.actor,
@@ -108,7 +107,6 @@ def tag_project(
     data = tagmut.tag_project(
         index_path=ctx.index_path,
         annotations_dir=ctx.annotations_dir,
-        vault_dir=ctx.vault_dir,
         accounts_dir=ctx.accounts_dir,
         device=ctx.device,
         actor=ctx.actor,

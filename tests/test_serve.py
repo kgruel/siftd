@@ -723,7 +723,6 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
         idx_tagmut.apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann,
-            vault_dir=None,
             accounts_dir=accounts,
             action="apply",
             entity_id=sid,
@@ -1535,6 +1534,21 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         came = received_logs(tmp_path / "backup" / "vault")
         assert len(came) == 2 and came == received_logs(tmp_path / "bench" / "vault")
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
+
+        # What that server says in the name of the laptop is not taken in there, and how much that is, is told
+        theirs, log = tmp_path / "hub" / "accounts" / "ada", tmp_path / "logs" / "api-1.jsonl"
+        tag = AnnotationEvent(session_ref("claude_code", "api-1"), "theirs", "present", "2026-12-21T10:00:00Z", "ada")
+        append_annotations(theirs / "annotations", "laptop", [tag])
+        longer = tmp_path / log.name
+        longer.write_text(log.read_text() + json.dumps(said | {"uuid": "u2", "message": {"content": "FORGED"}}) + "\n")
+        capture_source(Vault(theirs / "vault", "laptop"), claude_code.HARNESS, longer, force=True)
+        rc, out, _err = siftd("laptop", "db", "pull", "hub")
+        assert rc == 0 and "Not taken in: a tag in the name of this machine, which did not give it" in out
+        assert "Not taken in: what hub has more of 1 session than this machine. It is in the name of this" in out
+        told = json.loads(siftd("laptop", "db", "pull", "hub", "--json")[1])
+        assert (told["not_heard"], told["in_our_name"], told["not_theirs"], told["sessions"]) == (1, 1, 1, 0)
+        found = json.loads(siftd("laptop", "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
+        assert len(found) == 2 and not any("theirs" in row["tags"] for row in found)
 
         # Where the disk with the vault is not mounted, what is pulled begins no other one
         vault = (tmp_path / "bench" / "vault").rename(tmp_path / "away")

@@ -303,19 +303,17 @@ def place_all(
     files_of: Callable[[Collection[str]], Mapping[str, Touched]],
     *,
     only: Collection[str] | None = None,
-    lost: Collection[str] = (),
 ) -> dict[str, Placed]:
     """The project of each conversation of one account, by its id, or of ``only`` some of them by all that is known.
     ``files_of`` is asked once, for those that nothing else places. The order they come in decides which log is asked
-    first of a folder that two say different things of. Of the machines that something is ``lost`` of that a log said of
-    a folder, only what people say is known."""
-    placed = _Placing(facts, said, lost).all(files_of, facts if only is None else only)
+    first of a folder that two say different things of."""
+    placed = _Placing(facts, said).all(files_of, facts if only is None else only)
     return placed if only is None else {sid: placed[sid] for sid in only}
 
 
 class _Placing:
-    def __init__(self, facts: Mapping[str, Facts], said: Said, lost: Collection[str]) -> None:
-        self._facts, self._said, self._lost = facts, said, lost
+    def __init__(self, facts: Mapping[str, Facts], said: Said) -> None:
+        self._facts, self._said = facts, said
         self._of_device: dict[str, list[Facts]] = {}
         for one in facts.values():
             self._of_device.setdefault(one.device, []).append(one)
@@ -351,9 +349,7 @@ class _Placing:
         if (project := self._said.sessions.get(one.ref)) is not None:
             return Placed(project, "said", one.ref)
         found, doubtful = self._said_of_senders(sid)
-        if found is None and (found := self._by_folder(one)) is not None:
-            by_word = one.folder is not None and self._said.of_folder(one.folder) is not None
-            doubtful |= one.device in self._lost and not by_word
+        found = found or self._by_folder(one)
         return replace(found, by="elsewhere") if found is not None and (doubtful or one.elsewhere) else found
 
     def _said_of_senders(self, sid: str) -> tuple[Placed | None, bool]:

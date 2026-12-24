@@ -2605,7 +2605,7 @@ def test_live_session_is_answered_exactly_as_the_index_answers_it(tmp_path: Path
 
     asked: dict[str, Any] = {"include_thinking": True, "include_tool_content": True, "visible": frozenset({"metrics"})}
     held = {c["id"]: c for c in idx_query.list_conversations(index)["conversations"]}
-    archive = Archive(index, tmp_path / "tags", tmp_path / "vault", "laptop")
+    archive = Archive(index, tmp_path / "tags", "laptop")
     live = {s["id"]: s for s in desk.sessions(archive=archive)["sessions"]}
     for sid in held:  # Aider's file holds two sessions; only the later one can be running.
         told = desk.conversation(sid, **asked, archive=archive)

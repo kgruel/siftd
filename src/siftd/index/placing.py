@@ -10,13 +10,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Collection, Iterable, Mapping
-from pathlib import Path
 from typing import Any
 
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent
-from siftd.capture.exchange import received_logs
 from siftd.ids import parse_target, project_ref, session_id
 from siftd.index.projects import Facts, Placed, Said, Touched, place_all, where_it_ran
 
@@ -24,12 +22,11 @@ _OLD_KINDS = ("legacy", "imported")
 _Line = tuple[str, str | None, str | None, str, str]  # the target, the tag or the project, when, and by whom
 
 
-def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str, vault_dir: Path | None) -> dict[str, Facts]:
+def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> dict[str, Facts]:
     """Where each of ``account``'s conversations ran, by its id. What is read from ``siftd.db`` itself is of ``device``,
     this machine, as it is once that is imported."""
-    received = received_logs(vault_dir)
     rows = conn.execute(
-        "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.source_ref, "
+        "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.received, "
         "s.workspace_path, s.git_remote, s.old_remote, s.repository, s.branch, "
         "l.parent_external_id AS sent_by FROM sessions s "
         "LEFT JOIN session_links l ON l.session_id = s.id AND l.kind = 'subagent' WHERE s.owner IS ? ORDER BY s.id",
@@ -53,7 +50,7 @@ def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str, vaul
                 repository=row["repository"],
             ),
             old=row["source_kind"] in _OLD_KINDS,
-            elsewhere=(row["source_device"], row["source_ref"]) in received,
+            elsewhere=bool(row["received"]),
             sent_by=row["sent_by"],
         )
         for row in rows
@@ -72,15 +69,13 @@ def touched_by_each(conn: sqlite3.Connection, sids: Collection[str]) -> dict[str
     return touched
 
 
-def places_of(
-    conn: sqlite3.Connection, account: str | None, said: Said, *, device: str, vault_dir: Path | None
-) -> dict[str, Placed]:
+def places_of(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> dict[str, Placed]:
     """The project of each of ``account``'s conversations by the rule, whatever the index has of it."""
 
     def files_of(sids: Collection[str]) -> Mapping[str, Touched]:
         return touched_by_each(conn, sids)
 
-    return place_all(facts_of(conn, account, device=device, vault_dir=vault_dir), said, files_of)
+    return place_all(facts_of(conn, account, device=device), said, files_of)
 
 
 def _lines(events: Iterable[AnnotationEvent]) -> set[_Line]:
@@ -102,18 +97,14 @@ def _moved(conn: sqlite3.Connection, account: str | None, places: Mapping[str, P
     return [str(row[0]) for row in rows if places[str(row[0])] != Placed(row[1], row[2], row[3])]
 
 
-def places_stand(
-    conn: sqlite3.Connection, account: str | None, said: Said, *, device: str, vault_dir: Path | None
-) -> bool:
+def places_stand(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> bool:
     """Whether the index has all that is ``said`` of projects, and every conversation where it is by that."""
     if _held(conn, account) != _in_effect(said):
         return False
-    return not _moved(conn, account, places_of(conn, account, said, device=device, vault_dir=vault_dir))
+    return not _moved(conn, account, places_of(conn, account, said, device=device))
 
 
-def place_sessions(
-    conn: sqlite3.Connection, account: str | None, said: Said, *, device: str, vault_dir: Path | None
-) -> list[str]:
+def place_sessions(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> list[str]:
     """Put each of ``account``'s conversations where it is by the rule; which of them were elsewhere."""
     if _held(conn, account) != (lines := _in_effect(said)):
         conn.execute("DELETE FROM project_lines WHERE owner IS ?", (account,))
@@ -121,7 +112,7 @@ def place_sessions(
             "INSERT INTO project_lines (owner, target, tag, project, at, by) VALUES (?, ?, ?, ?, ?, ?)",
             [(account, *line) for line in sorted(lines, key=repr)],
         )
-    places = places_of(conn, account, said, device=device, vault_dir=vault_dir)
+    places = places_of(conn, account, said, device=device)
     moved = _moved(conn, account, places)
     conn.executemany(
         "UPDATE sessions SET project = ?, project_by = ?, project_at = ? WHERE id = ?",

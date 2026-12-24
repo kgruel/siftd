@@ -41,7 +41,6 @@ class Archive(NamedTuple):
 
     index_path: Path
     annotations_dir: Path
-    vault_dir: Path | None
     device: str
     git: Git = Git(keep_s=60)  # which says of the folder of a running conversation what will be captured with its log
 
@@ -50,7 +49,6 @@ class Archive(NamedTuple):
             self.index_path,
             running,
             annotations_dir=self.annotations_dir,
-            vault_dir=self.vault_dir,
             device=self.device,
         )
 

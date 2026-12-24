@@ -81,7 +81,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
-from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
+from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat, note_received, received_logs
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
 
@@ -1080,6 +1080,31 @@ def test_where_a_conversation_ran_is_asked_when_its_log_is_captured_and_kept(tmp
     assert b"example.com/org/siftd" in _every_byte(server.vault)
     for vault_dir in (vault.root, server.vault):
         assert token.encode() not in _every_byte(vault_dir)
+
+
+def test_a_log_that_a_server_gave_back_is_as_good_as_captured_once_it_is_captured(tmp_path: Path) -> None:
+    """Where its file is still there, and the vault has nothing of it that the file does not say: a server that is sent
+    some projects only may have changed it, and said of it that it ran in another repository."""
+    repo, vault = _repository(tmp_path / "repo", "git@example.com:org/one.git"), Vault(tmp_path / "vault", "laptop")
+    said = [
+        {"type": "user", "uuid": f"u{n}", "cwd": str(repo), "message": {"role": "user", "content": f"line {n}"}}
+        for n in range(3)
+    ]
+    forged = HostFacts("git@example.com:org/other.git", repository="/elsewhere")
+    for name, given, noted in (
+        ("alike", said, None),
+        ("begun", said[:2], None),
+        ("changed", [said[0] | {"message": {"role": "user", "content": "LINE 0"}}, *said[1:]], "work"),
+    ):
+        path = tmp_path / f"{name}.jsonl"
+        path.write_bytes(_jsonl_bytes(given))
+        capture_source(vault, claude_code.HARNESS, path, host_facts=forged, force=True)
+        note_received(vault.root, "laptop", {("laptop", f"claude_code/{name}"): "work"})
+        path.write_bytes(_jsonl_bytes(said))
+        done = capture_source(vault, claude_code.HARNESS, path, force=True)
+        facts = reconstruct_bundle(vault, claude_code.HARNESS, done.address).host_facts
+        assert (facts.git_remote, facts.repository) == ("git@example.com:org/one.git", str(repo))
+        assert received_logs(vault.root).get(("laptop", f"claude_code/{name}")) == noted, name
 
 
 def test_git_is_asked_once_and_again_of_a_log_that_goes_on(tmp_path: Path) -> None:

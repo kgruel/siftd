@@ -278,7 +278,6 @@ def create_app(
                     {
                         "index_path": index_path,
                         "annotations_dir": resolved_annotations,
-                        "vault_dir": resolved_vault,
                         "accounts_dir": resolved_accounts,
                         "device": resolved_device,
                     }
@@ -287,7 +286,7 @@ def create_app(
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),
-            "archive": Provide(_const(Archive(index_path, resolved_annotations, resolved_vault, resolved_device))),
+            "archive": Provide(_const(Archive(index_path, resolved_annotations, resolved_device))),
             "kept_columns": Provide(_const(KeptColumns())),
             "sync_desk": Provide(
                 _const(

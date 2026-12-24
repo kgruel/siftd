@@ -457,7 +457,7 @@ def workspace_detail_route(request: Request, index_path: Path, id: str) -> dict[
 
 @post("/api/v1/tag", status_code=200)
 async def tag_write_route(
-    request: Request, index_path: Path, annotations_dir: Path, vault_dir: Path, accounts_dir: Path, device: str
+    request: Request, index_path: Path, annotations_dir: Path, accounts_dir: Path, device: str
 ) -> dict[str, Any] | Response:
     """Apply, remove, rename, or delete session annotations (writes to annotations.jsonl + live index)."""
     owner_filter(request, Access.ANNOTATE)
@@ -496,7 +496,6 @@ async def tag_write_route(
             idx_tagmut.apply_tag_mutation,
             index_path=index_path,
             annotations_dir=annotations_dir,
-            vault_dir=vault_dir,
             accounts_dir=accounts_dir,
             device=device,
             actor=actor,

@@ -112,7 +112,15 @@ siftd db push homelab               # captures, tags and erasures that the serve
 siftd db pull homelab               # what the server holds of yours, from all your machines
 ```
 
-A server that gets named projects hears of nothing else, not by name either. Only the project decides what it is sent, and tags never do. A session goes whole or not at all, and only once the index has read it as it is now and its project is known. Where that is a guess it is held back, and `--dry-run` says which these are and why: say it with `siftd project`, and they go. Say that a session is in another project, and the server hears that it is not in that one any more, and no name; what the server has of it by then stays there. Such a server has no say in what it is sent: what somebody says there of projects is not taken in by a pull, and a log that comes from it speaks for no folder of yours. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
+A server that gets named projects hears of nothing else, not by name either. Only the project decides what it is sent, and tags never do. A session goes whole or not at all, and only once the index has read it as it is now and its project is known. Where that is a guess it is held back, and `--dry-run` says which these are and why: say it with `siftd project`, and they go. Say that a session is in another project, and the server hears that it is not in that one any more, and no name; what the server has of it by then stays there. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
+
+A server that gets named projects has no say in what it is sent, nor over what you have. What a pull does not take in from it, it counts:
+
+- which project anything is in;
+- a tag in the name of this machine that this machine did not give, and a session in its name that this machine does not have;
+- more of a session that is here from this machine itself or from another server.
+
+What a pull does take in from it, the sessions of your other machines and their tags, is listed like any other, but says nothing about where your folders belong. On a new disk siftd has nothing of its own yet, and takes back what it once sent to such a server, on the same terms. A pull from a server that gets everything, or a capture of the logs themselves, puts these sessions on a level with the others. Your tags come back as that server's word. So pull from the server that gets everything first, where you have one.
 
 ## Erasing
 

@@ -43,7 +43,7 @@ from verify.helpers import DAMAGES, LOG_DAMAGES, SAID, DeterministicHashEmbedder
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
-from siftd.capture.exchange import Chosen, ExchangeError, Store, pull, push
+from siftd.capture.exchange import Chosen, Store, pull, push
 from siftd.ids import account_folder, folder_ref, repository_ref, session_id, session_ref, workspace_id
 from siftd.index import RebuildResult, rebuild_index, resolve_session_id, update_index
 from siftd.index.query import (
@@ -1791,7 +1791,6 @@ def test_tagged_before_it_is_indexed(corpus: Corpus, said: list[tuple[int, str, 
                     apply_tag_mutation(
                         index_path=where / "index.db",
                         annotations_dir=where / "annotations",
-                        vault_dir=None,
                         device=SPARE_DEVICE,
                         actor="cli",
                         action=action,
@@ -1939,39 +1938,67 @@ _SAYS_ST = st.lists(
     forged=[(_ran(0), "bench")],
     forged_says=[],
 )
-@settings(max_examples=60, deadline=None)
+@settings(max_examples=25, deadline=None)
 def test_a_server_never_widens_what_it_is_sent(
     own: list[Ran], says: list[AnnotationEvent], knows: bool, forged: list[tuple[Ran, str]], forged_says: list[Any]
 ) -> None:
     """Whatever it makes up and gives this machine, in the name of any: conversations, also as more of a log that it
     has or as an agent's of one that it was not sent; where they ran; and lines of who said what is in which project.
     Then it is sent no log, told of no conversation and of no folder that it would not have been before, but for tags
-    of the conversations that are here from nowhere else."""
+    of the conversations that are here from nowhere else; and what this machine captured reads as it did.
+
+    Nor is another such server, once the disk is lost and a new one has taken back what that server had, and what the
+    one that gets everything had; nor when what it has then is passed on to that one, and back to the next disk."""
     with workdir() as root:
         store = Store(root / "vault", root / "annotations", "laptop")
         work = Store(root / "work" / "vault", root / "work" / "annotations", "work")
-        where = {"index_path": root / "index.db", "vault_dir": store.vault, "annotations_dir": store.annotations}
-        Vault(work.vault, "work")
+        hub = Store(root / "hub" / "vault", root / "hub" / "annotations", "hub")
+        for server in (work, hub):
+            Vault(server.vault, server.device)
         kept = {ran.capture(root / "logs", store.vault, "laptop") for ran in own}
+        refs = {ran.ref for ran in own}
         append_annotations(store.annotations, "laptop", says)
-        rebuild_index(**where, build_atlas=False)
 
-        def chosen() -> Chosen:
+        def told(at: Store, server: str) -> tuple[Chosen, list[Any]]:
+            """What a server for "api" would be sent, and what the index has of the conversations captured here."""
+            where = {"index_path": at.vault.with_name("index.db"), "vault_dir": at.vault}
+            where["annotations_dir"] = at.annotations
+            update_index(**where, build_atlas=False)
             logs, conversations = captured_logs(**where, device="laptop")
-            return choose(logs, conversations, ["api"], device="laptop", server="work").chosen
+            with contextlib.closing(sqlite3.connect(where["index_path"])) as conn:
+                rows = conn.execute(
+                    "SELECT canonical_ref, source_device, source_ref, received, prompts, opening FROM sessions "
+                    "WHERE canonical_ref IN (SELECT value FROM json_each(?)) ORDER BY 1",
+                    (json.dumps(sorted(refs)),),
+                ).fetchall()
+            return choose(logs, conversations, ["api"], device="laptop", server=server).chosen, rows
 
-        before = chosen()
+        def no_wider(now: Chosen, *, more: frozenset[str] = frozenset()) -> None:
+            assert now.logs & kept <= before.logs and now.places <= before.places
+            assert now.refs & refs <= before.refs | more
+
+        before, read = told(store, "work")
         event(f"sent {len(before.logs)} of {len(kept)}, and it knows all names: {knows}")
         # At worst it has every byte that this machine has, and so can go on where any log ends.
         push(store, work, Chosen(kept, ()) if knows else before)
+        push(store, hub)
         for ran, device in forged:
             ran.capture(root / "logs", work.vault, device, turns=2)
         for device in ("laptop", "bench", "work"):
             append_annotations(work.annotations, device, forged_says)
-        with contextlib.suppress(ExchangeError):  # when it says something else of a log than this machine does
-            pull(store, work, sent_some="work")
-        update_index(**where, build_atlas=False)
+        pull(store, work, sent_some="work")
+        after, still = told(store, "work")
+        no_wider(after)
+        assert still == read
 
-        after, refs = chosen(), {ran.ref for ran in own}
-        assert after.logs & kept <= before.logs and after.places <= before.places
-        assert after.refs & refs <= before.refs
+        for number in range(3):
+            disk = Store(root / f"disk-{number}" / "vault", root / f"disk-{number}" / "annotations", "laptop")
+            Vault(disk.vault, "laptop")
+            if number < 2:  # the last one has only what the hub was given of the ones before
+                pull(disk, work, sent_some="work")
+            if number > 0:
+                pull(disk, hub)
+                assert told(disk, "other")[1] == read
+                push(disk, hub)
+            no_wider(told(disk, "other")[0])
+            assert not any(work.vault.rglob("received.jsonl"))

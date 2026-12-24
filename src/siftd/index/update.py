@@ -79,6 +79,7 @@ from siftd.index.fingerprints import (
     compute_build_stamp,
     scan_account,
     scan_vault_fingerprints,
+    was_received,
 )
 from siftd.index.folds import FoldedSession
 from siftd.index.lineage import (
@@ -196,10 +197,10 @@ class _AccountUpdate:
 
     def place(self, conn: sqlite3.Connection, events: Sequence[AnnotationEvent]) -> None:
         """Put its conversations in the projects they are in by what is said now."""
-        place_sessions(conn, self.name, Said.of(events), device=self.server, vault_dir=self.dirs.vault)
+        place_sessions(conn, self.name, Said.of(events), device=self.server)
 
     def is_placed(self, conn: sqlite3.Connection, events: Sequence[AnnotationEvent]) -> bool:
-        return places_stand(conn, self.name, Said.of(events), device=self.server, vault_dir=self.dirs.vault)
+        return places_stand(conn, self.name, Said.of(events), device=self.server)
 
     def desired_tags(
         self, conn: sqlite3.Connection, events: Sequence[AnnotationEvent]
@@ -527,6 +528,8 @@ def _plan_incremental_vault(
         }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
+        if any(logs[key].received and not was_received(prev_info[key].fingerprint) for key in modified):
+            return None  # A copy in siftd.db goes before it now.
         if _staying_there(account, expansion.decoded) != _staying_there(account, prev_info):
             return None
         if any(imported_ref(log.address.source) in affected_refs for log in logs.values() if log.generation is None):
@@ -543,7 +546,7 @@ def _plan_incremental_vault(
         tuple(to_upsert),
         tuple(ledger),
         frozenset(affected_refs),
-        join_old_names(old_names),
+        join_old_names(old_names, {ref for ref, (rank, _) in winners.items() if rank.received}),
         frozenset(renamed),
         frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
     )
@@ -585,7 +588,7 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
             existing_rows = {
                 str(r["id"]): r
                 for r in ro.execute(
-                    "SELECT s.id, s.source_kind, s.source_device, s.source_ref, s.started_at, s.ended_at, "
+                    "SELECT s.id, s.source_kind, s.source_device, s.source_ref, s.received, s.started_at, s.ended_at, "
                     "(SELECT COUNT(*) FROM events e WHERE e.session_id = s.id) AS ev_cnt "
                     "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
                     (json.dumps(up_sids),),
@@ -603,6 +606,7 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
                         ended_at=row["ended_at"],
                         source_device=row["source_device"],
                         source_ref=row["source_ref"],
+                        received=row["received"],
                     )
                     if not should_replace_existing(
                         rank, existing_rank, existing_stale=_existing_row_is_stale(row, folded.canonical_ref, plan)
@@ -694,7 +698,7 @@ def _collect_phase2_ops(
 
     for rank, folded in plan.to_upsert:
         row = conn.execute(
-            "SELECT id, source_kind, source_device, source_ref, workspace_id, harness, external_id, sid, "
+            "SELECT id, source_kind, source_device, source_ref, received, workspace_id, harness, external_id, sid, "
             "started_at, ended_at FROM sessions WHERE id = ?",
             (folded.session_id,),
         ).fetchone()
@@ -712,6 +716,7 @@ def _collect_phase2_ops(
                 ended_at=row["ended_at"],
                 source_device=row["source_device"],
                 source_ref=row["source_ref"],
+                received=row["received"],
             )
             if not should_replace_existing(rank, existing_rank):
                 continue

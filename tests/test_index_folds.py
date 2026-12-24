@@ -2757,7 +2757,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 11
+    assert FOLD_VERSION == 12
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -2808,6 +2808,7 @@ _RANK_ST = st.builds(
     activity_at=st.sampled_from(["", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"]),
     source_device=st.sampled_from(["", "alpha", "beta"]),
     source_ref=st.sampled_from(["", "claude_code/a", "claude_code/b"]),
+    received=st.booleans(),
 )
 
 
@@ -2816,7 +2817,8 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
     ranks: tuple[SessionRank, SessionRank, SessionRank],
 ) -> None:
     """``candidate_beats`` is a strict preorder that breaks ties strictly. A log outranks rows of ``siftd.db`` that
-    were imported, and those the ones still in the file, whatever is in them."""
+    were imported, and those the ones still in the file, whatever is in them. A copy that a server for some projects
+    gave comes after every other one."""
     r1, r2, r3 = ranks
     assert not candidate_beats(r1, r1)
     if candidate_beats(r1, r2):
@@ -2825,8 +2827,10 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
         assert candidate_beats(r1, r3)
 
     for better, worse in (("vault", "imported"), ("imported", "legacy"), ("vault", "legacy")):
-        first, second = replace(r1, source_kind=better), replace(r2, source_kind=worse)
+        first, second = replace(r1, source_kind=better), replace(r2, source_kind=worse, received=r1.received)
         assert candidate_beats(first, second) and not candidate_beats(second, first)
+    ours, theirs = replace(r1, received=False), replace(r2, received=True)
+    assert candidate_beats(ours, theirs) and not candidate_beats(theirs, ours)
 
     assert candidate_beats(
         replace(r1, event_count=r1.event_count + 1, activity_at="", source_device="", source_ref=""), r1
@@ -2989,21 +2993,28 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
             st.sampled_from(["session:claude_code/a", "session:aider/b"]),
             st.lists(st.sampled_from(["01A", "01B", "01C"]), max_size=2).map(tuple),
             st.lists(st.sampled_from(["siftd:derivative", "x"]), max_size=2).map(tuple),
+            st.lists(st.sampled_from([(0, "hub", "git@host:a"), (1, "bench", "git@host:b")]), max_size=2).map(tuple),
+            st.booleans(),
         ),
         max_size=5,
     ),
+    received=st.sets(st.sampled_from(["session:claude_code/a", "session:aider/b"])),
     data=st.data(),
 )
-def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(names: list[OldNames], data: st.DataObject) -> None:
-    """``join_old_names`` is a union by conversation: whoever says them, in whatever order and however often."""
-    joined = join_old_names(names)
-    assert joined.keys() == {said.ref for said in names}
+def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(
+    names: list[OldNames], received: set[str], data: st.DataObject
+) -> None:
+    """``join_old_names`` is a union by conversation: whoever says them, in whatever order and however often. A server
+    for some projects says none of a conversation that is here from elsewhere."""
+    joined, heard = join_old_names(names, received), [s for s in names if not s.received or s.ref in received]
+    assert joined.keys() == {said.ref for said in heard}
     for ref, all_of_it in joined.items():
-        of_it = [said for said in names if said.ref == ref]
+        of_it = [said for said in heard if said.ref == ref]
         assert all_of_it == OldNames(
-            ref, tuple(sorted({i for s in of_it for i in s.ids})), tuple(sorted({t for s in of_it for t in s.tags}))
+            ref,
+            *(tuple(sorted({one for s in of_it for one in getattr(s, what)})) for what in ("ids", "tags", "remotes")),
         )
-    assert join_old_names([*data.draw(st.permutations(names)), *joined.values()]) == joined
+    assert join_old_names([*data.draw(st.permutations(names)), *joined.values()], received) == joined
 
 
 @given(
@@ -3586,12 +3597,10 @@ def _ran(folder: str | None, remote: str | None = None, branch: bool | None = No
     return Facts(ref=ref, harness="claude_code", external_id=ref, sid=str(name).replace("/", "."), **given_)
 
 
-def _placed(
-    ran: Iterable[Facts], said: Iterable[AnnotationEvent] = (), *, lost: Collection[str] = (), **files: Any
-) -> dict[str, Placed]:
+def _placed(ran: Iterable[Facts], said: Iterable[AnnotationEvent] = (), **files: Any) -> dict[str, Placed]:
     """Where each of ``ran`` is, by its reference, given the files that each touched."""
     by_ref = {one.ref: one for one in ran}
-    return place_all(by_ref, Said.of(said), lambda refs: {ref: files[ref] for ref in files}, lost=lost)
+    return place_all(by_ref, Said.of(said), lambda refs: {ref: files[ref] for ref in files})
 
 
 @given(
@@ -3751,20 +3760,19 @@ _ADDRESS_RULES = ["host", "host/org", "host/org/api", "host/org/up", "host/org/u
     folders=st.dictionaries(st.sampled_from(_FOLDER_RULES), st.sampled_from(["work", "home"]), max_size=3),
     addresses=st.dictionaries(st.sampled_from(_ADDRESS_RULES), st.sampled_from(["work", "home"]), max_size=3),
     order=st.permutations(["asked", "silent", "root", "/c/fork", "/c/plain", "/c/x-y/z", "/c/x/y/z"]),
-    lost=st.booleans(),
 )
 @settings(max_examples=100, deadline=None)
 def test_what_is_said_of_a_place_holds_for_all_that_ran_there(
-    folders: dict[str, str], addresses: dict[str, str], order: list[str], lost: bool
+    folders: dict[str, str], addresses: dict[str, str], order: list[str]
 ) -> None:
     """However a log says where its repository is, and as much for one that ran there and says nothing of it, or ran
     where the repository is. What decided it is named, and is one of the places that a server for that project is told
-    of. Where a log may be lost that said more of a folder, only what is said of that folder is known."""
+    of."""
     at_a = {"at": "2026-12-09T12:00:00Z", "by": "ada"}
     lines = [AnnotationEvent.placing(folder_ref(rule), project, **at_a) for rule, project in folders.items()]
     lines += [AnnotationEvent.placing(repository_ref(rule), project, **at_a) for rule, project in addresses.items()]
     for way in _WAYS:
-        _goes_by_the_nearest_rule(way, folders, addresses, lines, order, lost)
+        _goes_by_the_nearest_rule(way, folders, addresses, lines, order)
 
 
 def _goes_by_the_nearest_rule(
@@ -3773,7 +3781,6 @@ def _goes_by_the_nearest_rule(
     addresses: dict[str, str],
     lines: list[AnnotationEvent],
     order: list[str],
-    lost: bool,
 ) -> None:
     folder, said, name, at, address = way
     at = at or folder
@@ -3781,7 +3788,7 @@ def _goes_by_the_nearest_rule(
     ran = {"asked": _ran(folder, name="asked", **said), "silent": _ran(folder, name="silent")}
     ran |= {path: _ran(path, branch=True) for path in ("/c/fork", "/c/x-y/z", "/c/x/y/z")}
     ran |= {"/c/plain": _ran("/c/plain")} | ({"root": _ran(at, name="root")} if "repository" in said else {})
-    placed = _placed([ran[key] for key in order if key in ran], lines, lost=["laptop"] if lost else ())
+    placed = _placed([ran[key] for key in order if key in ran], lines)
     for key in ran.keys() & {"asked", "silent", "root"}:
         rule = _covering(folder if key != "root" else at, folders) or _covering(at, folders)
         if rule is not None:
@@ -3790,8 +3797,7 @@ def _goes_by_the_nearest_rule(
             expected = Placed(addresses[rule], "place", repository_ref(rule))
         else:
             expected = Placed(name, "repository", folder_ref(at))
-        by_word = _covering(folder if key != "root" else at, folders) is not None
-        assert placed[ran[key].ref] == (replace(expected, by="elsewhere") if lost and not by_word else expected), key
+        assert placed[ran[key].ref] == expected, key
         if expected.by == "place":
             assert expected.at in places_over(folder, at, address)
 
@@ -3952,39 +3958,26 @@ _FORGED_ST = st.builds(
         max_size=5,
         unique_by=lambda one: one[0].ref,
     ),
-    goes_on=st.booleans(),
     lines=_LINES_ST,
-)
-@example(  # Who sent c1 decided where c0 is, by what is said of c2, until the server put another log in its place.
-    own=[_ran("/c/api", name="c0", sent_by="c1"), _ran("/c/api", name="c1", sent_by="c2")],
-    forged=[(_ran("/c/api", name="c1"), "laptop", True)],
-    goes_on=True,
-    lines=[
-        AnnotationEvent.placing(at, project, at="2026-12-09T12:00:10Z", by="ada")
-        for at, project in ((session_ref("claude_code", "c2"), "home"), (folder_ref("/c/api"), "work"))
-    ],
 )
 @example(  # The bench says who sent c1, which nobody here knows; that would put c0 where c2 is said to be.
     own=[_ran("/c/web/a", name="c0", sent_by="c1")],
     forged=[(_ran(None, name="c1", sent_by="c2"), "bench", False)],
-    goes_on=False,
     lines=[AnnotationEvent.placing(session_ref("claude_code", "c2"), "home", at="2026-12-09T12:00:10Z", by="ada")],
 )
 @settings(max_examples=400, deadline=None)
 def test_no_log_from_elsewhere_makes_a_project_known(
-    own: list[Facts], forged: list[tuple[Facts, str, bool]], goes_on: bool, lines: list[AnnotationEvent]
+    own: list[Facts], forged: list[tuple[Facts, str, bool]], lines: list[AnnotationEvent]
 ) -> None:
     """Whatever a server that is sent some projects only gives this machine for its own logs, or for another machine's,
-    also by way of a server that is sent everything, or puts in the place of what a log of this machine said: what is
-    known here of a conversation is what would be without them, or less. Of theirs, only what a person says."""
+    also by way of a server that is sent everything: what is known here of a conversation is what would be without
+    them, or less. Of theirs, only what a person says."""
     alone = _placed(own, lines)
     refs = {one.ref for one in own}
     theirs = [
         replace(one, device=at, elsewhere=at == "laptop" or noted) for one, at, noted in forged if one.ref not in refs
     ]
-    instead = {one.ref: replace(one, elsewhere=True) for one, _, _ in forged if goes_on}
-    lost = {"laptop"} if instead.keys() & refs else ()
-    placed = _placed([*theirs, *(instead.get(one.ref, one) for one in own)], lines, lost=lost)
+    placed = _placed([*theirs, *own], lines)
     for ref, place in alone.items():
         assert placed[ref] == place or placed[ref].by not in KNOWN, "a log from elsewhere put it in a project"
     for one in theirs:

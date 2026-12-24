@@ -39,7 +39,7 @@ from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_bus
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.placing import place_sessions, tags_of_projects, told_of
 from siftd.index.projects import Placed, Said
-from siftd.index.rebuild import StoreDirs, tag_events
+from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
     EntityTagOp,
     SessionTagTarget,
@@ -78,22 +78,17 @@ class _Logs:
     """Where it is written, and by whom: ``own`` is this machine's own store, and each account's lies under
     ``accounts``."""
 
-    own: StoreDirs
+    own: Path
     accounts: Path | None
     device: str
     actor: str
 
-    def dirs(self, account: str | None) -> StoreDirs:
+    def _folder(self, account: str | None) -> Path:
         if account is None:
             return self.own
         if self.accounts is None:
             raise ValueError(f"the index is over accounts, and the folder that keeps {account!r}'s was not named")
-        return StoreDirs(*account_dirs(self.accounts, account))
-
-    def _folder(self, account: str | None) -> Path:
-        folder = self.dirs(account).annotations
-        assert folder is not None
-        return folder
+        return account_dirs(self.accounts, account)[1]
 
     def heard(self, accounts: Iterable[str | None]) -> _Heard:
         """What is said in each account by now."""
@@ -334,8 +329,7 @@ def _keep_lines(conn: sqlite3.Connection, logs: _Logs, heard: _Heard) -> dict[st
     """Have the index say what is now said of projects, and put each conversation where it is by that; which of each
     account were elsewhere."""
     return {
-        account: place_sessions(conn, account, Said.of(events), device=logs.device, vault_dir=logs.dirs(account).vault)
-        for account, events in heard.items()
+        account: place_sessions(conn, account, Said.of(events), device=logs.device) for account, events in heard.items()
     }
 
 
@@ -388,7 +382,6 @@ def apply_tag_mutation(
     device: str,
     actor: str,
     action: str,
-    vault_dir: Path | None,
     tags: Sequence[str] = (),
     entity_id: str | None = None,
     own_ref: str | None = None,
@@ -401,14 +394,14 @@ def apply_tag_mutation(
     """Durably append annotation event(s) to ``<device>.jsonl`` and update live index under lock.
 
     The log is in the folder of the account whose conversation it is, under ``accounts_dir``; for a conversation of
-    nobody's, in ``annotations_dir``, beside which this machine's own captures are in ``vault_dir``. A tag that is
+    nobody's, in ``annotations_dir``. A tag that is
     renamed or deleted is so for everybody's conversations, each in its own account's folder.
 
     A conversation is found in the index by ``entity_id``. ``own_ref`` is the whole reference of one of this machine's
     own instead, and it need not be in the index, nor the index be there: what is said of it is the same either way.
     """
     eff_action = resolve_tag_action(action, state)
-    logs = _Logs(StoreDirs(vault_dir, annotations_dir), accounts_dir, device, actor)
+    logs = _Logs(annotations_dir, accounts_dir, device, actor)
     if own_ref is None and not index_path.is_file():
         raise IndexUnavailableError("index database not found")
     with _index_to_change(index_path, may_lack=own_ref is not None) as conn:
@@ -454,7 +447,6 @@ def say_project(
     *,
     index_path: Path,
     annotations_dir: Path,
-    vault_dir: Path | None,
     device: str,
     actor: str,
     project: str | None,
@@ -480,7 +472,7 @@ def say_project(
         project_ref(project)
     if not (conversations or own_ref or places):
         raise ValueError("name the conversations, the folder or the repository that this is about")
-    logs = _Logs(StoreDirs(vault_dir, annotations_dir), accounts_dir, device, actor)
+    logs = _Logs(annotations_dir, accounts_dir, device, actor)
     with _index_to_change(index_path, may_lack=not conversations) as conn:
         rows = _found(conn, conversations, only_of) if conn is not None else []
         about = [(row["owner"], str(row["canonical_ref"])) for row in rows]
@@ -508,7 +500,6 @@ def tag_project(
     *,
     index_path: Path,
     annotations_dir: Path,
-    vault_dir: Path | None,
     device: str,
     actor: str,
     project: str,
@@ -525,7 +516,7 @@ def tag_project(
         raise ValueError("tags must be non-empty")
     if action not in ("apply", "remove"):
         raise ValueError(f"unsupported tag action: {action!r}")
-    logs = _Logs(StoreDirs(vault_dir, annotations_dir), accounts_dir, device, actor)
+    logs = _Logs(annotations_dir, accounts_dir, device, actor)
 
     def with_tags(conn: sqlite3.Connection | None) -> dict[str, int]:
         rows = (

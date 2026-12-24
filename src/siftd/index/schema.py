@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     source_kind        TEXT NOT NULL,             -- 'vault' | 'imported' (rows of siftd.db in it) | 'legacy'
     source_device      TEXT,                      -- capturing or importing device, NULL (legacy)
     source_ref         TEXT,                      -- vault source name or legacy file/db path
+    received           INTEGER NOT NULL DEFAULT 0 CHECK (received IN (0, 1)),  -- by a server that is sent some projects
     cache_key          TEXT,                      -- harnesslog cache_key (NULL for imported/legacy/uncacheable)
     workspace_id       TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
     workspace_path     TEXT,

@@ -40,8 +40,7 @@ from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_accou
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
-from siftd.capture.exchange import RECEIVED
-from siftd.capture.vault import spread_erasures
+from siftd.capture.vault import note_received, spread_erasures
 from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
@@ -2198,15 +2197,18 @@ class NukeIndexMachine(RuleBasedStateMachine):
             append_annotations(self.here.ann_dir, device, [line])
         self._finish_durable_change(sync_now, only_new=True)
 
-    @in_a_store(pick=st.integers(0, 30), whole=st.booleans(), sync_now=st.sampled_from([True, True, False]))
-    def log_came_from_a_server_for_some_projects(self, pick: int, whole: bool, sync_now: bool) -> None:
-        """A log is noted to have come from a server that is sent some projects only: it is no witness any more."""
+    @in_a_store(
+        pick=st.integers(0, 30),
+        server=st.sampled_from(["work", "", None]),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def log_came_from_a_server_for_some_projects(self, pick: int, server: str | None, sync_now: bool) -> None:
+        """A log is noted to have come from a server that is sent some projects only: it is no witness any more, and
+        comes after every other copy. Or a server that gets everything holds it too, and it is as good as captured."""
         there = [(c.device, c.source) for s in self.here.vault_sessions.values() for c in s.copies.values()]
         if there:
-            device, source = there[pick % len(there)]
-            with (self.here.vault_dir / "devices" / "laptop" / RECEIVED).open("a") as noted:
-                noted.write(json.dumps({"device": device, "source": source, "from": "work", "whole": whole}) + "\n")
-            self._finish_durable_change(sync_now, only_new=True)
+            note_received(self.here.vault_dir, "laptop", {there[pick % len(there)]: server})
+            self._finish_durable_change(sync_now, only_new=self.legacy_db is None or server is None)
 
     @precondition(lambda self: self.index_path.is_file())
     @rule(
@@ -2406,7 +2408,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
             answer = apply_tag_mutation(
                 index_path=self.index_path,
                 annotations_dir=self.stores[None].ann_dir,
-                vault_dir=self.stores[None].vault_dir,
                 accounts_dir=self.accounts_dir,
                 device=SERVER if self.accounts_dir.is_dir() else device,
                 actor=f"u-{device}",
@@ -2451,7 +2452,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
         who = {
             "index_path": self.index_path,
             "annotations_dir": self.stores[None].ann_dir,
-            "vault_dir": self.stores[None].vault_dir,
             "accounts_dir": self.accounts_dir,
             "device": SERVER,
             "actor": "u-hub",

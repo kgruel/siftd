@@ -839,7 +839,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r1 = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -853,7 +852,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r2 = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -866,7 +864,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r3 = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="remove",
@@ -882,7 +879,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r_state = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -896,7 +892,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -906,7 +901,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     ren = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="rename",
@@ -918,7 +912,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
         apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann_dir,
-            vault_dir=None,
             device="laptop",
             actor="alice",
             action="rename",
@@ -930,7 +923,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     dele = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
-        vault_dir=None,
         device="laptop",
         actor="alice",
         action="delete",
@@ -1261,7 +1253,8 @@ def test_a_place_on_the_atlas_is_named_after_the_project_there_as_it_is_now(tmp_
 
     before = places(rebuild_index)
     assert before and all(place["workspace"] is None and place["name"] for place in before)
-    say_project(**stores, device="laptop", actor="me", project="loose", places=[folder_ref("/tmp")])
+    said_in = {"index_path": stores["index_path"], "annotations_dir": stores["annotations_dir"], "device": "laptop"}
+    say_project(**said_in, actor="me", project="loose", places=[folder_ref("/tmp")])
     assert {place["workspace"]["name"] for place in places(update_index)} == {"loose"}
 
 
@@ -1903,7 +1896,6 @@ def test_two_people_s_copies_of_one_session_are_two_conversations(
 
     # A tag set here is kept with whose conversation it is, though she has no folder yet, and says who set it.
     tag = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora", "entity_id": olds["carol"]}
-    tag["vault_dir"] = None
     with pytest.raises(ValueError, match="accounts"):
         apply_tag_mutation(**tag, action="apply", tags=["seen"])
     apply_tag_mutation(**tag, action="apply", tags=["seen"], accounts_dir=accounts)
@@ -1946,7 +1938,6 @@ def test_a_tag_change_that_is_refused_is_written_nowhere(tmp_path: Path, monkeyp
     before = everything()
     for tag, there in (("nowhere", accounts), ("damaged", accounts), ("unsaid", None)):
         who: dict[str, Any] = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora"}
-        who["vault_dir"] = None
         owner = {"nowhere": "no\nfolder", "damaged": "bob", "unsaid": "ada"}[tag]
         one = session_id(session_ref("claude_code", f"{tag}-0"), account=owner)
         for change in (
@@ -2029,7 +2020,7 @@ def test_the_tags_of_a_project_come_and_go_with_its_conversations_at_once(tmp_pa
         capture_source(vault, claude_code.HARNESS, log, force=True)
     where: dict[str, Any] = {"index_path": tmp_path / "index.db", "vault_dir": vault.root}
     where["annotations_dir"] = tmp_path / "tags"
-    who = where | {"device": "laptop", "actor": "me"}
+    who = {key: where[key] for key in ("index_path", "annotations_dir")} | {"device": "laptop", "actor": "me"}
     rebuild_index(**where, build_atlas=False)
     ids = {name: session_id(session_ref("claude_code", name)) for name in ("plan", "warm", "note")}
 
@@ -2121,7 +2112,7 @@ def test_a_worktree_is_in_its_project_once_the_archive_knows_the_project(tmp_pat
     said = {"ref": session_ref("claude_code", "new"), "harness": "claude_code", "external_id": "new", "sid": "new"}
     new = Facts(**said, device="laptop", folder="/w/pile/src")
     old = Facts(**said | {"ref": session_ref("claude_code", "c"), "external_id": "c", "sid": "c"}, device="laptop")
-    where = {"annotations_dir": tmp_path / "tags", "vault_dir": vault.root, "device": "laptop"}
+    where = {"annotations_dir": tmp_path / "tags", "device": "laptop"}
     told = places_of_running(index, [new, old], **where)
     assert [(told[one.ref]["project"], told[one.ref]["project_by"]) for one in (new, old)] == [
         ("pile", "repository")

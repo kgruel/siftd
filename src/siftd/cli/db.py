@@ -208,7 +208,8 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
     if isinstance(done, Pushed):
         out["dry_run"] = done.dry_run
     else:
-        out["erased"], out["not_heard"] = [asdict(log) for log in done.erased], done.not_heard
+        out["erased"] = [asdict(log) for log in done.erased]
+        out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name, "not_theirs": done.not_theirs}
     if choice:
         out["projects"] = [asdict(project) for project in choice.projects]
         out["unknown_projects"] = choice.unknown
@@ -235,6 +236,19 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
             lines.append(
                 f"  Not taken in: {times} it says which project something is in. That decides what is sent to a server "
                 "for some projects, so only one that gets everything may say it"
+            )
+        if done.in_our_name:
+            tags = "a tag" if done.in_our_name == 1 else f"{done.in_our_name:,} tags"
+            lines.append(
+                f"  Not taken in: {tags} in the name of this machine, which did not give {_it(done.in_our_name)}"
+            )
+        if done.not_theirs:
+            what, are = (
+                ("1 session", "It is") if done.not_theirs == 1 else (f"{done.not_theirs:,} sessions", "They are")
+            )
+            lines.append(
+                f"  Not taken in: what {done.remote} has more of {what} than this machine. {are} in the name of this "
+                "machine, or here from another server"
             )
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]

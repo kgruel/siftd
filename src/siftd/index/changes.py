@@ -8,7 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
@@ -34,6 +34,7 @@ class SessionRank:
     activity_at: str
     source_device: str
     source_ref: str
+    received: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +75,7 @@ class OldNames:
     tags: tuple[str, ...] = ()
     #: Each with what says it: the kind of source, by how much its word is worth, and the device that imported it.
     remotes: tuple[tuple[int, str, str], ...] = ()
+    received: bool = False  # from a server that is sent some projects only
 
     def remote(self, device: str) -> str | None:
         """The one that ``siftd.db`` said last, as far as was imported: names are kept up where a conversation's rows go
@@ -81,10 +83,13 @@ class OldNames:
         return min(((kind, by != device, by, said) for kind, by, said in self.remotes), default=(None,))[-1]
 
 
-def join_old_names(names: Iterable[OldNames]) -> dict[str, OldNames]:
-    """All that several sources say of each conversation's old names, by its reference."""
+def join_old_names(names: Iterable[OldNames], received: Container[str] = ()) -> dict[str, OldNames]:
+    """All that several sources say of each conversation's old names, by its reference. What such a server gave holds
+    for a conversation that is itself ``received``: of another one it could say that it ran in another repository."""
     joined: dict[str, OldNames] = {}
     for said in names:
+        if said.received and said.ref not in received:
+            continue
         had = joined.get(said.ref, OldNames(said.ref))
         ids, tags, remotes = {*had.ids, *said.ids}, {*had.tags, *said.tags}, {*had.remotes, *said.remotes}
         joined[said.ref] = OldNames(said.ref, tuple(sorted(ids)), tuple(sorted(tags)), tuple(sorted(remotes)))
@@ -101,8 +106,9 @@ def count_unsaid(unsaid: Iterable[Unsaid]) -> dict[str, int]:
     return dict(sorted(Counter(u.why for u in unsaid if not u.kept).items()))
 
 
-def _rank_tuple(rank: SessionRank) -> tuple[int, int, str, str, str]:
+def _rank_tuple(rank: SessionRank) -> tuple[bool, int, int, str, str, str]:
     return (
+        not rank.received,
         _SOURCE_KINDS.index(rank.source_kind),
         rank.event_count,
         rank.activity_at,
@@ -120,6 +126,7 @@ def rank_for_folded(folded: FoldedSession) -> SessionRank:
         activity_at=str(folded.catalog.get("ended_at") or folded.catalog.get("started_at") or ""),
         source_device=str(folded.catalog.get("source_device") or ""),
         source_ref=str(folded.catalog.get("source_ref") or ""),
+        received=bool(folded.catalog.get("received")),
     )
 
 
@@ -132,6 +139,7 @@ def rank_from_catalog(
     ended_at: str | None,
     source_device: str | None,
     source_ref: str | None,
+    received: bool = False,
 ) -> SessionRank:
     """Build a :class:`SessionRank` from stored catalog columns and event count."""
     return SessionRank(
@@ -141,12 +149,14 @@ def rank_from_catalog(
         activity_at=str(ended_at or started_at or ""),
         source_device=str(source_device or ""),
         source_ref=str(source_ref or ""),
+        received=bool(received),
     )
 
 
 def candidate_beats(candidate: SessionRank, existing: SessionRank) -> bool:
     """Return True iff ``candidate`` strictly outranks ``existing``: a log always beats the rows of ``siftd.db``, and
-    those in a vault the ones in the file."""
+    those in a vault the ones in the file. But a copy ``received`` from a server that is sent some projects only beats
+    no other: however much it says, that is what the server says."""
     return _rank_tuple(candidate) > _rank_tuple(existing)
 
 

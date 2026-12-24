@@ -317,7 +317,6 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
     apply_tag_mutation(
         index_path=index,
         annotations_dir=own[1],
-        vault_dir=own[0],
         accounts_dir=accounts,
         device="hub",
         actor="ada",
@@ -363,7 +362,6 @@ def test_an_automatic_tag_taken_off_by_hand_stays_off(tmp_path: Path, opens: str
     apply_tag_mutation(
         index_path=index,
         annotations_dir=annotations,
-        vault_dir=vault.root,
         device="laptop",
         actor="ada",
         action="remove",

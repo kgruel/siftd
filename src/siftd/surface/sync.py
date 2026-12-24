@@ -77,7 +77,11 @@ class Pulled:
     size: int
     left_out: tuple[LeftOut, ...]
     erased: tuple[ErasedLog, ...] = ()  # conversations erased on the server since the last pull, now gone here too
-    not_heard: int = 0  # how often it says which project something is in: one that is sent some has no say in that
+    # What was not taken in from a server that is sent some projects. It has no say in the first, does not speak for
+    # this machine, and adds nothing to what is here from elsewhere (siftd.capture.exchange).
+    not_heard: int = 0  # how often it says which project something is in
+    in_our_name: int = 0  # tags in this machine's name that this machine did not give
+    not_theirs: int = 0  # sessions that it has more of
 
 
 def choose(
@@ -183,4 +187,5 @@ def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
     known = erasures_known(ctx.vault_dir, side.device)
     moved = pull(own_store(ctx), side, sent_some=None if remote.push == EVERYTHING else remote.name)
     erased = tuple(erased_logs(ctx.vault_dir, side.device, after=known))
-    return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased, moved.not_heard)
+    refused = moved.not_heard, moved.in_our_name, moved.not_theirs
+    return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased, *refused)

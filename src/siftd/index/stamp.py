@@ -22,7 +22,7 @@ from siftd.pricing import PriceEntry
 # 10: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
 #     siftd.db say of its repository.
 # 11: an event without an id of its own goes by its time, no longer by its place.
-FOLD_VERSION = 11
+FOLD_VERSION = 12
 
 
 def canonical_json(obj: Any) -> str:
