@@ -22,7 +22,7 @@ from rawcask.address import disk_name
 
 from siftd.capture.vault import NotCaptured, find_erased_copies
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
-from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
@@ -268,11 +268,11 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
         dirs = store_dirs(account, own=own, accounts_dir=accounts_dir)
         try:
             look_over(account or _OWN, dirs, server=server)
-            copies = list(_erased_copies(account, dirs.vault))
+            found = [*_missing_parts(account, dirs.vault, index), *_erased_copies(account, dirs.vault)]
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
             continue
-        yield from copies
+        yield from found
         if account is not None and index.accounts is not None and account not in index.accounts:
             note = f"nothing of {account} is in the index: `siftd ingest` takes it in, or says where a log is damaged"
             yield Remainder(kind="account-not-indexed", note=note)
@@ -287,6 +287,21 @@ def _unreadable(account: str | None, why: str, *, still_there: bool) -> Remainde
         note = f"the next `siftd ingest` takes everything of {account} out of the index, until this is mended: {why}"
         return Remainder(kind="account-unreadable", note=note)
     return left_out(account, why)
+
+
+def _missing_parts(account: str | None, vault_dir: Path | None, index: IndexState) -> Iterator[Remainder]:
+    """What the next index will be without, and what the answer does not name as left out of this one already."""
+    said = {(log.owner, log.at) for log in index.unread}
+    with reading(account or _OWN, vault_dir):
+        logs = [str(at) for at in lacking_a_part(vault_dir) if (account, at) not in said]
+    if logs and vault_dir is not None:
+        whose, what = f"{account}: " if account else "", f"a part of {counted(len(logs), 'log')}"
+        still = " Until the index is made anew, it has what is lost." if index.standing == "current" else ""
+        note = (
+            f"{whose}{what} is not in the vault any more: {_named(logs)}.{still} Copy what is missing in "
+            f"{vault_dir / 'chunks'} from a backup, where the files have the same names"
+        )
+        yield Remainder(kind="chunk-missing", note=note, count=len(logs))
 
 
 def _erased_copies(account: str | None, vault_dir: Path | None) -> Iterator[Remainder]:

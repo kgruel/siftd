@@ -760,7 +760,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         q: Annotated[str, Arg(positional=True, help='A few telling words, or "a phrase" in quotes, or prefix*')] = "",
         mode: Annotated[
             Literal["auto", "fts", "semantic", "hybrid"],
-            Arg(help="fts goes by the words alone, the others by meaning too; auto does where siftd is set up for it"),
+            Arg(
+                help="fts goes by the words, semantic by the meaning alone, hybrid by both; auto finds by the words "
+                "and orders by the meaning, where siftd is set up for it"
+            ),
         ] = "auto",
         view: Annotated[Literal["conversations", "chunks"], Arg(help="Result grouping view")] = "conversations",
         n: Annotated[

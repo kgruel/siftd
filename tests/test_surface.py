@@ -741,6 +741,45 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
     assert json.loads(ask("--json"))["not_recognized"] == []
 
 
+def test_doctor_names_the_logs_that_the_vault_has_lost_a_part_of(tmp_path: Path) -> None:
+    """Whichever file goes, those are the logs that the next index will be without; an ingest does not read them again,
+    so it does not find out. What was erased is missing nowhere."""
+    ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
+    assert ctx.accounts_dir is not None
+    stores = {None: ctx.vault_dir, "ada": account_dirs(ctx.accounts_dir, "ada")[0]}
+    for owner, folder in stores.items():
+        vault = seed_topic_vault(folder, tmp_path / f"logs-{owner}", device="laptop")
+        capture_vault.erase_source(vault, Address("laptop", "claude_code/cc-rs", 1, 1), reason="a line of it")
+        capture_vault.erase_source(vault, Address("laptop", "claude_code/cc-ui"), reason="all of it")
+    paths = [*_paths(ctx), f"--accounts={ctx.accounts_dir}"]
+    assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "")
+
+    def told() -> dict[str, Any]:
+        return json.loads(_siftd(*paths, "doctor", "--json")[1])
+
+    assert told()["ok"]
+    lost = 0
+    for owner, folder in stores.items():
+        for file in sorted(folder.glob("chunks/??/*.zst")):
+            away = file.rename(tmp_path / "away")
+            anew = idx_rebuild.rebuild_index(
+                index_path=tmp_path / "anew.db", vault_dir=ctx.vault_dir, accounts_dir=ctx.accounts_dir, device="hub"
+            )
+            without = [str(log.at) for log in anew.unread if (log.owner, log.kind) == (owner, "chunk-missing")]
+            assert len(without) == len(anew.unread)
+            findings = [found["note"] for found in told()["findings"] if found["kind"] == "chunk-missing"]
+            assert len(findings) == bool(without)
+            for note in findings:
+                assert note.startswith(f"{owner}: a part of 1 log " if owner else "a part of 1 log ")
+                assert all(f"{at}" in note for at in without) and str(folder / "chunks") in note
+            lost += len(without)
+            away.rename(file)
+    assert lost >= 6 and told()["ok"]
+    file.rename(tmp_path / "away")
+    assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet")[0] == 0
+    assert (told()["findings"], [log["kind"] for log in told()["logs_left_out"]]) == ([], ["chunk-missing"])
+
+
 def _paths(ctx: CallContext) -> list[str]:
     """What ``ctx`` has, as a command line gives it."""
     given = {"index": ctx.index_path, "vault": ctx.vault_dir, "annotations": ctx.annotations_dir}
@@ -3149,7 +3188,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     rc, out_m, err_m = _run("search", "containers orchestration", "--mode", "semantic", "--json", cfg=stub_cfg)
     assert rc == 0, err_m
     payload = json.loads(out_m)
-    assert payload["mode"] == "hybrid" and payload["results"][0]["workspace"] == "/work/ops"
+    assert payload["mode"] == "semantic" and payload["results"][0]["workspace"] == "/work/ops"
     assert payload["remainder"] == [] and seen_dl[-1] is False
 
     # 2. One build_faces resolves lazily once per config_path (even under concurrency); a second Faces is independent
@@ -3181,7 +3220,8 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         ]
         conc_results = [f.result() for f in futs]
     build_delay[0] = 0.0
-    assert all(r["mode"] == "hybrid" and r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
+    assert [r["mode"] for r in conc_results] == ["semantic" if mode == "semantic" else "hybrid" for mode in modes]
+    assert all(r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
     assert seen_dl == [False]
 
     cat2, search_op2 = _op("search", default_ctx=faces_ctx)
@@ -3190,7 +3230,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
             cat2, search_op2, {"q": "containers orchestration", "mode": "semantic"}, source="json", caller=caller
         )
     )
-    assert sem2["mode"] == "hybrid" and seen_dl == [False, False]
+    assert sem2["mode"] == "semantic" and seen_dl == [False, False]
 
     # 3. Unconfigured and degraded config states (missing extra & legacy backend degrade rebuild/ingest/auto cleanly)
     monkeypatch.setitem(sys.modules, "fastembed", None)
