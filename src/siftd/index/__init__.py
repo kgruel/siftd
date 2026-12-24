@@ -16,6 +16,7 @@ from siftd.index.query import IndexBusyError, IndexUnavailableError, resolve_ses
 from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
+    NotAnIndexError,
     ensure_index_schema,
     finalize_and_swap_index,
     index_write_lock,
@@ -25,6 +26,7 @@ from siftd.index.schema import (
     open_staging_index,
     read_schema_version,
     recover_hot_journal,
+    refuse_early,
 )
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tagmut import apply_tag_mutation
@@ -39,6 +41,7 @@ __all__ = [
     "FoldedSession",
     "IndexBusyError",
     "IndexUnavailableError",
+    "NotAnIndexError",
     "RebuildResult",
     "SearchEmbedder",
     "StoresGoneError",
@@ -54,6 +57,7 @@ __all__ = [
     "read_schema_version",
     "rebuild_index",
     "recover_hot_journal",
+    "refuse_early",
     "require_stores",
     "resolve_embedder",
     "resolve_search_embedder",

@@ -25,7 +25,8 @@ from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
-from siftd.index import IndexBusyError, StoresGoneError, require_stores
+from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.paths import config_file
 from siftd.peek import (
     AmbiguousSessionError,
     FollowTurn,
@@ -46,7 +47,8 @@ from siftd.surface.render import (
     resolve_ansi,
 )
 
-_STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db")  # as flags
+# The flags by which the command line names another archive than this machine's own. A config says where one lies too.
+_STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db", "config_path")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
@@ -62,7 +64,7 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         ("--accounts", "accounts_dir", "PATH", "Override the folder of accounts on a server"),
         ("--vectors", "vectors_dir", "PATH", "Override vectors directory"),
         ("--legacy-db", "legacy_db", "PATH", "Override legacy siftd.db path"),
-        ("--config", "config_path", "PATH", "Override config.toml path"),
+        ("--config", "config_path", "PATH", "Go by this config file, and by no other"),
         ("--device", "device", "NAME", "Override local device name"),
     ):
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=help_txt)
@@ -135,7 +137,7 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
         type=float,
         metavar="MINUTES",
         help="Take in this machine's logs so often, 0 for never (default: serve.ingest_every, else 5, but never with "
-        "sign-in, for a backup, or with a store named here, such as --vault)",
+        "sign-in, for a backup, or with --config or a store named here, such as --vault)",
     )
     p_serve.add_argument("--no-auth", action="store_true", help="Disable authentication middleware")
     p_serve.add_argument(
@@ -304,7 +306,8 @@ def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: b
     """After how many minutes the server takes in this machine's logs again, 0 for never: as ``--ingest-every`` says,
     or ``serve.ingest_every``. Unsaid it is 5 for this machine's ``own_archive``, and 0 for any other: a server that
     people sign in to holds what they push to it, a backup takes in nothing of its own, and whoever names a store on
-    the command line is looking at a copy, or trying something out. No real log is to get into that unasked.
+    the command line, or a config, which says where the stores are, is looking at a copy, or trying something out. No
+    real log is to get into that unasked.
     """
     every = given if given is not None else cfg.get("ingest_every", 5 if own_archive else 0)
     if isinstance(every, bool) or not isinstance(every, (int, float)) or not 0 <= every < math.inf:
@@ -394,6 +397,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
         return 2
     try:  # before anybody can push to a server whose disk is not there
+        refuse_early(ctx.index_path)
         with contextlib.suppress(IndexBusyError):
             require_stores(
                 ctx.index_path,
@@ -402,7 +406,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
                 accounts_dir=ctx.accounts_dir,
                 legacy_db=ctx.legacy_db,
             )
-    except StoresGoneError as exc:
+    except (NotAnIndexError, StoresGoneError) as exc:
         _err(f"siftd serve does not start: {exc}", stderr=stderr)
         return 1
 
@@ -487,13 +491,13 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
     if ns.command == "peek":
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
-    if ns.command == "auth":
-        return cli_auth.run(ns, _opt_path(ns, "config_path"), stdout=out, stderr=err)
     try:
         ctx = _context_from_args(ns)
-    except tomllib.TOMLDecodeError as exc:
-        _err(f"config.toml cannot be read: {exc}", stderr=err)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        _err(f"{_opt_path(ns, 'config_path') or config_file()} cannot be read: {exc}", stderr=err)
         return 2
+    if ns.command == "auth":
+        return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":

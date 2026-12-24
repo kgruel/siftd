@@ -12,6 +12,10 @@ Durable data (never destroyed by rebuilding the index):
 Disposable derived index (safe to delete and rebuild at any time):
 - ``index_db_path()``   — ``~/.local/share/siftd/index.db`` (SQLite catalog + ftsvec + platmap)
 
+Each of these lies where the config file says, or else in the data directory. The functions take which config file that
+is: the one a command was given (``--config``), or without one :func:`config_file`. What the one given does not say is
+not looked up in the other.
+
 ``local_tz()`` is here because logs in local time (Aider's) must read the same in capture and in peek.
 """
 
@@ -81,15 +85,13 @@ def credential_file(key: str) -> Path:
     return credentials_dir() / f"{hashlib.sha256(key.encode()).hexdigest()[:12]}.json"
 
 
-def _config_path_override(section: str, key: str) -> Path | None:
-    cfg = config_file()
+def _config_path_override(config: Path | None, section: str, key: str) -> Path | None:
+    """The path that the config file says. One that cannot be read raises: what it says instead of the default place
+    may be where somebody's archive is."""
+    cfg = config or config_file()
     if not cfg.exists():
         return None
-    try:
-        doc = tomllib.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    table = doc.get(section)
+    table = tomllib.loads(cfg.read_text(encoding="utf-8")).get(section)
     if isinstance(table, dict):
         val = table.get(key)
         if isinstance(val, str) and val.strip():
@@ -97,22 +99,22 @@ def _config_path_override(section: str, key: str) -> Path | None:
     return None
 
 
-def vault_dir() -> Path:
+def vault_dir(config: Path | None = None) -> Path:
     """Return the durable rawcask root (``~/.local/share/siftd/vault``)."""
-    return _config_path_override("vault", "path") or (data_dir() / "vault")
+    return _config_path_override(config, "vault", "path") or (data_dir() / "vault")
 
 
-def annotations_dir() -> Path:
+def annotations_dir(config: Path | None = None) -> Path:
     """Return the durable per-device annotations directory (``~/.local/share/siftd/annotations``)."""
-    return _config_path_override("annotations", "path") or (data_dir() / "annotations")
+    return _config_path_override(config, "annotations", "path") or (data_dir() / "annotations")
 
 
-def accounts_dir() -> Path:
+def accounts_dir(config: Path | None = None) -> Path:
     """Return the folder of accounts on a server that several people push to (``~/.local/share/siftd/accounts``).
 
     A personal machine has none.
     """
-    return _config_path_override("accounts", "path") or (data_dir() / "accounts")
+    return _config_path_override(config, "accounts", "path") or (data_dir() / "accounts")
 
 
 def account_dirs(accounts: Path, account: str) -> tuple[Path, Path]:
@@ -129,14 +131,14 @@ def list_accounts(accounts: Path) -> tuple[list[str], list[Path]]:
     return sorted(a for a in named.values() if a is not None), [f for f, a in named.items() if a is None]
 
 
-def vectors_dir() -> Path:
+def vectors_dir(config: Path | None = None) -> Path:
     """Return the durable ftsvec VectorStore directory (``~/.local/share/siftd/vectors``)."""
-    return _config_path_override("vectors", "path") or (data_dir() / "vectors")
+    return _config_path_override(config, "vectors", "path") or (data_dir() / "vectors")
 
 
-def index_db_path() -> Path:
+def index_db_path(config: Path | None = None) -> Path:
     """Return the disposable SQLite index path (``~/.local/share/siftd/index.db``)."""
-    return _config_path_override("index", "path") or (data_dir() / "index.db")
+    return _config_path_override(config, "index", "path") or (data_dir() / "index.db")
 
 
 def survey_lock_path(db: Path) -> Path:
@@ -149,21 +151,22 @@ def index_lock_path(db: Path) -> Path:
     return db.with_name(f"{db.name}.lock")
 
 
-def legacy_db_path() -> Path:
+def legacy_db_path(config: Path | None = None) -> Path:
     """Return the read-only legacy v16 database path (``~/.local/share/siftd/siftd.db``)."""
-    return _config_path_override("legacy", "path") or _config_path_override("db", "path") or (data_dir() / "siftd.db")
+    said = _config_path_override(config, "legacy", "path") or _config_path_override(config, "db", "path")
+    return said or (data_dir() / "siftd.db")
 
 
-def legacy_vectors_path(legacy_db: Path) -> Path:
+def legacy_vectors_path(legacy_db: Path, config: Path | None = None) -> Path:
     """Return the ``embeddings.db`` that belongs to the old archive ``legacy_db``: the file beside it.
 
     For siftd's own archive (:func:`legacy_db_path`) the old release's rule comes first: ``[embed] db_path`` when it is
     set, and the data directory when ``siftd.db`` was moved away from it by ``[db] path``.
     """
     beside = legacy_db.with_name("embeddings.db")
-    if legacy_db != legacy_db_path():
+    if legacy_db != legacy_db_path(config):
         return beside
-    if configured := _config_path_override("embed", "db_path"):
+    if configured := _config_path_override(config, "embed", "db_path"):
         return configured
     return beside if beside.is_file() else data_dir() / "embeddings.db"
 
@@ -193,12 +196,6 @@ def atomic_write_secure(
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-
-
-def ensure_dirs() -> None:
-    """Create standard XDG data/config/cache directories."""
-    for d in (data_dir(), config_dir(), cache_dir(), vault_dir(), annotations_dir(), vectors_dir()):
-        d.mkdir(parents=True, exist_ok=True)
 
 
 def local_tz() -> tzinfo:
