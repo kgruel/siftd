@@ -630,7 +630,7 @@ def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
         _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools_res = _recv(2)
         tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-        assert tool_names == {"search", "query", "show", "export", "stats"}
+        assert tool_names == {"doctor", "search", "query", "show", "export", "stats"}
 
         _send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "query", "arguments": {"n": 10}}})
         q_res = _recv(3)
