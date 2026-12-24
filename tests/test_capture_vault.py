@@ -1051,7 +1051,8 @@ def test_cross_device_erasure_sync_and_shape_mismatches(tmp_path: Path) -> None:
 
 def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -> None:
     """A union vault that receives an erasure and another device's copy erases the copy too, whichever is longer;
-    a log that only shares the session id is left alone; and once every copy agrees nothing is written."""
+    a log that only shares the session id is left alone; and once every copy agrees nothing is written. Damage to what
+    the vault has noted of another log keeps the text on the disk, as nobody can tell who needs it, and not in sight."""
 
     def turn(n: int, text: str, sid: str) -> dict:
         at = f"2026-12-08T13:00:{n:02d}Z"
@@ -1081,9 +1082,19 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
         return [line.address.line for line in homelab.lines(at) if line.data is None]
 
     assert erased_lines("bench", "s-copy") == []
-    spread_erasures(homelab)
+    damaged = union / "devices" / "bench" / "sources" / "claude_code" / "damaged.jsonl"
+    damaged.write_text("not a record\n")
+    assert spread_erasures(homelab) == Erased((), (Address("bench", "claude_code/s-copy", 1),))
     assert erased_lines("bench", "s-copy") == erased_lines("laptop", "s-copy") == [2]
     assert (erased_lines("laptop", "s-other"), erased_lines("bench", "s-other")) == ([2], [])
+    homelab.put("claude_code/alone", b"TOP_SECRET_TOO")
+    alone = Address("homelab", "claude_code/alone", 1)
+    assert erase_source(homelab, alone) == Erased((), (alone,))
+    for asked in ({"address": Address("bench", "claude_code/damaged")}, {"address": alone, "gc": True}):
+        with pytest.raises(VaultError, match="format-unknown"):
+            erase_source(homelab, **asked)
+    damaged.unlink()
+    assert len(erase_source(homelab, alone).removed) == 2  # and the text that was left behind before
     for zst in (union / "chunks").glob("*/*.zst"):
         assert b"TOP_SECRET" not in rawcask_zstd.decompress(zst.read_bytes())
 

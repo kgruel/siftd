@@ -151,7 +151,8 @@ _UNREAD = {
     "chunk-missing": "a part of it is not in the vault; a backup may have it, or the machine it is from",
     "chunk-altered": "a part of it is damaged in the vault; a backup may have it whole, or the machine it is from",
     "format-unknown": "what the vault has noted of it is damaged, or was written by a newer siftd: "
-    "{}, or a file in the folder of the same name",
+    "{}, or a file in the folder of the same name. Until that is mended or taken away, the text of what is erased "
+    "stays on the disk, though siftd shows it nowhere",
 }
 
 

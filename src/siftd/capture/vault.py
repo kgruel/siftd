@@ -1117,8 +1117,28 @@ def spread_erasures(vault: Vault) -> Erased:
 
 def erase_copies(vault: Vault, spans: Collection[Span], unsure: Iterable[Address]) -> Erased:
     """What :func:`spread_erasures` does with what :func:`find_erased_copies` found."""
-    done = vault.erase_many(spans, reason=_SPREAD_REASON) if spans else Erased((), ())
+    done = _erase_all(vault, spans, reason=_SPREAD_REASON) if spans else Erased((), ())
     return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
+
+
+def _erase_all(vault: Vault, spans: Collection[Span], *, reason: str, settle: bool = False, gc: bool = False) -> Erased:
+    """``vault.erase_many``, also where what the vault has noted of another log is damaged.
+
+    ``rawcask`` records what is erased, and then sweeps the chunks that no log needs any more. Of a damaged log nobody
+    can tell what it needs, so the text stays on the disk until the damage is mended or taken away and something is
+    erased again. It is erased all the same, and shown nowhere; ``held_by`` names it.
+    """
+    records = vault.root / "devices" / vault.device / "erasures.jsonl"
+    before = records.stat().st_size if records.exists() else 0
+    try:
+        done = vault.erase_many(spans, reason=reason)
+        swept = vault.settle(gc=gc) if settle else ()
+    except (VaultError, OSError) as exc:
+        on_record = records.exists() and records.stat().st_size > before  # A refusal writes nothing.
+        if gc or not on_record or not _is_of_one_source(vault, exc):
+            raise
+        return Erased((), tuple(dict.fromkeys(_generation_of(span.at) for span in spans)))
+    return Erased(tuple(sorted({*done.removed, *swept})), done.held_by)
 
 
 def _folders(source: str) -> list[str]:
@@ -1166,6 +1186,5 @@ def erase_sources(
         return [span for line in lines[gen.address] for span in _same_lines(vault, gen, line, copy)]
 
     copies = [*_compared(vault, gens.values(), said_there_too, unsure)]
-    res = vault.erase_many([*map(Span, erasing), *copies], reason=reason)
-    swept = vault.settle(gc=gc) if settle else ()
-    return Erased(tuple(sorted({*res.removed, *swept})), tuple(sorted({*res.held_by, *unsure}, key=lambda at: str(at))))
+    done = _erase_all(vault, [*map(Span, erasing), *copies], reason=reason, settle=settle, gc=gc)
+    return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
