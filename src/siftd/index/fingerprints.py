@@ -323,6 +323,18 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
     return VaultScan(logs, fingerprints)
 
 
+def lacking_a_part(vault_dir: Path | None) -> Iterator[Address]:
+    """The logs that the next index will be without, as a part of them is not in the vault any more. An ingest does not
+    meet that: what the vault has noted of the log is as it was, so it is not read again, and what the index has of it
+    stays. A backup looks at every part of every generation (:func:`siftd.capture.vault.parts_read`)."""
+    if vault_dir is None or not (vault_dir / "vault.json").is_file():
+        return
+    vault = Reader(vault_dir)
+    for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
+        if item.generation is not None and any(kept_of(vault, sha) is None for sha in item.said):
+            yield item.generation.address
+
+
 def _session_by_path(log: Log) -> SessionKey | None:
     """The session that a log is by its path, whatever is in it. The path of a file with many of them says nothing."""
     path = log.generation.path if log.generation is not None else None
