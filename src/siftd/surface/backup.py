@@ -25,7 +25,7 @@ from pathlib import Path
 from rawcask import Address, Reader, Vault, VaultError
 
 from siftd.annotations import format_utc_instant, read_annotations
-from siftd.capture.vault import RAN_OUT, classify_vault_source, parts_read, sync_lock
+from siftd.capture.vault import RAN_OUT, chunks_read, classify_vault_source, parts_read, sync_lock
 from siftd.ids import account_folder
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
@@ -309,10 +309,10 @@ def _look_for_what_is_missing(run: _Run, store: str, copy: Path, whole: set[str]
 
     logs: dict[str, None] = {}
     needed: set[str] = set()
-    for at, chunks in parts_read(Reader(copy)):
-        there = [sha for sha in chunks if sha in whole or _there(copy / "chunks" / sha[:2] / f"{sha}.zst")]
-        needed.update(there)
-        if not there or not all(map(is_whole, there)):
+    for at, sha in parts_read(Reader(copy)):
+        if sha is not None:
+            needed.add(sha)
+        if sha is None or not is_whole(sha):
             found = classify_vault_source(at.source)
             logs[str(Address(at.device, found.parent_source if found else at.source))] = None
     run.not_whole += (NotWhole(None if store == _OWN else store, log) for log in logs)
@@ -349,13 +349,14 @@ def _back_up_store(
                 said = (vault_dir / "vault.json").read_bytes()
                 if not has_copy or (copy / "vault.json").read_bytes() != said:
                     run.write_all([(copy / "vault.json", said)])  # first: from then on, what is there can be read
+            read = chunks_read(Reader(vault_dir)) if has_vault else {}
             whole = _copy_chunks(run, vault_dir, copy, verify=verify)
         lost = logs.lost(vault_dir, annotations_dir)
         run.write_all((into / at, data) for at, data in reversed(logs.grown.items()))
     if has_vault or has_copy:
         with reading(store, copy):
             try:
-                run.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True))
+                run.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True, sent=read))
             except VaultError as exc:  # It reads the chunks that something was erased from, and one is damaged
                 if verify or exc.code != "chunk-altered":
                     raise

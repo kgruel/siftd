@@ -6,6 +6,7 @@ import base64
 import contextlib
 import errno
 import fcntl
+import gzip
 import io
 import itertools
 import json
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import types
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +56,9 @@ from verify.helpers import (
 )
 
 from siftd.capture import vault as capture_vault
+from siftd.capture.exchange import ANNOTATIONS, ExchangeError, Held, Parcel, Tail, TooLarge
+from siftd.capture.vault import in_bytes
+from siftd.capture.wire import MAX_HELD, MAX_PACKED, MAX_PARCEL, MAX_WHOLE, MAX_WORDS, parcel_to_json
 from siftd.cli import main as cli_main
 from siftd.config import device_name
 from siftd.ids import session_id, session_ref
@@ -1906,7 +1911,7 @@ def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, config: str, said: str
 ) -> None:
     """Each says what to write, and no request goes out: least of all one server's token to another."""
-    monkeypatch.setattr(httpx.Client, "request", lambda *_args, **_kwargs: pytest.fail("a request went out"))
+    monkeypatch.setattr(httpx.Client, "send", lambda *_args, **_kwargs: pytest.fail("a request went out"))
     (tmp_path / "config.toml").write_text(config)
     rc, out, err = _siftd("db", command, "home", "--config", str(tmp_path / "config.toml"))
     assert (rc, out) == (1, "") and said in err
@@ -2134,6 +2139,114 @@ def test_a_server_that_is_starting_again_is_asked_again(monkeypatch: pytest.Monk
         _side(remote, server).devices()
     with pytest.raises(RemoteError, match="not a siftd server"):  # the page of a hotel's wifi
         _side(remote, lambda _request: httpx.Response(200, html="<html>")).devices()
+
+
+_ONE = Tail("sources/claude_code/a.jsonl", Held.of(b""), b"{}\n", ("0" * 64,))
+
+
+@pytest.mark.parametrize(
+    ("ask", "at_most"),
+    [
+        (lambda side: side.check(), MAX_WORDS),
+        (lambda side: side.devices(), MAX_WORDS),
+        (lambda side: side.held("laptop"), MAX_HELD),
+        (lambda side: list(side.parcels("laptop", {})), MAX_PARCEL),
+        (lambda side: list(side.parcels("laptop", {_ONE.log: _ONE.after})), MAX_WHOLE),
+        (lambda side: list(side.chunks(["0" * 64])), MAX_PACKED),
+        (lambda side: side.stage([("0" * 64, b"")]), MAX_WORDS),
+        (lambda side: side.receive("laptop", Parcel((_ONE,))), MAX_PARCEL),
+    ],
+    ids=["status", "devices", "held", "a parcel", "a log of tags", "a chunk", "staged", "received"],
+)
+@pytest.mark.parametrize("status", [200, 404])
+def test_no_server_is_read_further_than_siftd_answers(
+    monkeypatch: pytest.MonkeyPatch, ask: Callable[[HttpSide], object], at_most: int, status: int
+) -> None:
+    """Of an answer that goes on for ever, no more than an honest one may hold is read, and a refusal says so. Neither
+    is one unpacked without an end."""
+    held = {log: [1, "1" * 64] for log in ((ANNOTATIONS, _ONE.log) if at_most == MAX_WHOLE else (_ONE.log,))}
+    read, packing = [0], ""
+
+    def on_and_on() -> Iterator[bytes]:
+        for _ in range(2 * at_most >> 20 or 1):
+            read[0] += 1 << 20
+            yield bytes(1 << 20)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/devices/laptop") and at_most != MAX_HELD:
+            return httpx.Response(200, json=held)
+        read[0] = 0
+        if packing == "gzip":
+            return httpx.Response(status, headers={"content-encoding": packing}, content=gzip.compress(bytes(1 << 26)))
+        return httpx.Response(status, headers={"content-encoding": packing} if packing else {}, content=on_and_on())
+
+    side = _side(Remote("home", "https://home.example", "everything", {}, "[auth]"), server)
+    with pytest.raises((RemoteError, TooLarge), match=f"more than {in_bytes(at_most)}"):
+        ask(side)
+    assert at_most < read[0] <= at_most + (2 << 20)
+    packing = "br"
+    with pytest.raises(RemoteError, match="packed as 'br'"):
+        ask(side)
+    if at_most < 1 << 26:
+        packing = "gzip"
+        with pytest.raises(RemoteError, match="more than"):
+            ask(side)
+
+
+def test_what_is_held_of_a_hundred_thousand_conversations_is_read_and_brackets_are_not() -> None:
+    """Each ``[],`` takes thirty times as much in memory as on its way. What siftd says is text, nearly all of it."""
+    beside = ("", "/facts.json", "/side/meta")
+    logs = [f"sources/claude_code/{n:036}{part}.jsonl" for n in range(100_000) for part in beside]
+    held = json.dumps(dict.fromkeys(logs, [1_234_567, "0" * 64]), separators=(",", ":")).encode()
+    remote = Remote("home", "https://home.example", "everything", {}, "[auth]")
+    assert len(_side(remote, lambda _request: httpx.Response(200, content=held)).held("laptop")) == len(logs)
+    dense = (b"[" + many * ((1 << 21) // len(many)) + b"0]" for many in (b"[],", b'"ab",', b'{"":0},', b'"', b"["))
+    for body in (*dense, b"[" * 50_000):
+        tracemalloc.start()
+        try:
+            with pytest.raises(ExchangeError, match="not in the form"):
+                _side(remote, lambda _request, body=body: httpx.Response(200, content=body)).held("laptop")
+            assert tracemalloc.get_traced_memory()[1] < 3 * len(body) + (1 << 22)
+        finally:
+            tracemalloc.stop()
+
+
+def test_chunks_that_do_not_fit_in_memory_together_come_one_after_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("siftd.surface.remote.TARGET", 1 << 14)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        size = 1 << (20 if request.url.path.endswith("0") else 10)
+        return httpx.Response(200, content=(bytes(1 << 10) for _ in range(size >> 10)))
+
+    side = _side(Remote("home", "https://home.example", "everything", {}, "[auth]"), server)
+    names = [f"{n:064}" for n in range(300)]
+    tracemalloc.start()
+    try:
+        sizes = [len(packed) for _, packed in side.chunks(names)]
+        assert tracemalloc.get_traced_memory()[1] < 8 << 20
+    finally:
+        tracemalloc.stop()
+    assert sizes == [1 << (20 if name.endswith("0") else 10) for name in names]
+
+
+def test_a_server_neither_asks_for_nor_answers_what_it_was_not(tmp_path: Path) -> None:
+    """It gets the text that it was offered, each piece once, whatever names it knows; and says of a log only what it
+    was asked about it."""
+    said: dict[str, Any] = {}
+    side = _side(
+        Remote("home", "https://home.example", "everything", {}, "[auth]"),
+        lambda request: httpx.Response(200, json=said if request.method == "POST" else {_ONE.log: [1, "1" * 64]}),
+    )
+    for lacking in (["1" * 64], ["0" * 64] * 2, "0", 1, [{}]):
+        said["lacking"] = lacking
+        with pytest.raises(RemoteError, match="was not offered"):
+            side.receive("laptop", Parcel((_ONE,)))
+    said["lacking"] = ["0" * 64]
+    assert side.receive("laptop", Parcel((_ONE,))) == ("0" * 64,)
+    for log, asked in ((_ONE.log, True), (ANNOTATIONS, False)):
+        said |= parcel_to_json(Parcel((replace(_ONE, log=log),)))
+        with contextlib.nullcontext() if asked else pytest.raises(RemoteError, match="was not asked for"):
+            assert [tail.log for parcel in side.parcels("laptop", {}) for tail in parcel.tails] == [_ONE.log]
 
 
 def test_what_the_index_knows_of_a_log_goes_stale_and_never_speaks_for_a_copy(tmp_path: Path) -> None:
