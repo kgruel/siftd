@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--since` and `--before` of a command and of MCP mean the days of this machine, where a day began at midnight UTC, and let through each conversation in which anything was said or done in that time, where it had to have begun in it. `GET /api/v1/…` goes by UTC and the beginning as before.
 - `siftd tag ID NAME…` tags a conversation, as in 0.17, and `siftd tag --current NAME…` this one; `siftd tag` alone lists the tags there are. It and `siftd query -t NAME` say how many conversations that were tagged in the last day are not in the index yet, as the one an agent is in.
 - The help of a command leaves out the options that every command takes; `siftd --help` has them.
+- `siftd … | head` ends quietly once `head` has enough, where it printed a traceback.
 - `siftd:derivative` is on each conversation that read others through siftd, by any command (`show`, `export` and `peek` too) or MCP tool, and no longer on one that only loaded siftd's skill.
 - One install has all of siftd: what `siftd serve` needs, with sign-in, and what `siftd mcp` needs come with it. Only embedding on one's own machine without Ollama stays apart (`siftd[embed-local]`). `siftd[serve]` and `siftd[mcp]` go on installing siftd and add nothing; they are gone in 1.0.0.
 - The Homebrew formula installs what siftd needs as wheels, each at a version and hash that is written in it. It had left out what only some versions of Python need, and so could leave siftd unable to start.
