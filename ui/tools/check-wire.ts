@@ -117,8 +117,8 @@ async function main() {
       ok(isInt(c.size) && c.size === (sizeBy.get(c.id) ?? 0), `size ${c.size} counts its points (${sizeBy.get(c.id) ?? 0})`);
       ok(isStr(c.name) && c.name.length > 0, 'it has a name');
       ok(Array.isArray(c.terms) && c.terms.every(isStr), 'terms are strings');
-      keysOf(c.workspace, ['name', 'path', 'share'], 'workspace');
-      ok(isStr(c.workspace?.name) && isStr(c.workspace?.path) && isNum(c.workspace?.share) && c.workspace.share > 0 && c.workspace.share <= 1, 'workspace has name, path and a share in (0, 1]');
+      if (c.workspace !== null) keysOf(c.workspace, ['name', 'path', 'share'], 'workspace');
+      ok(c.workspace === null || isStr(c.workspace?.name) && isStr(c.workspace?.path) && isNum(c.workspace?.share) && c.workspace.share > 0 && c.workspace.share <= 1, 'workspace has name, path and a share in (0, 1]');
       keysOf(c.harness, ['name', 'share'], 'harness');
       ok(isStr(c.harness?.name) && isNum(c.harness?.share) && c.harness.share > 0 && c.harness.share <= 1, 'harness has a name and a share in (0, 1]');
       ok(Array.isArray(c.centre) && c.centre.length === 2 && c.centre.every(isNum), 'centre is [x, y]');

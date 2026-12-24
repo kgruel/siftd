@@ -13,7 +13,7 @@
 // derived on every sift and stored nowhere.
 import { whoSaid } from './people';
 import type { Result, Sources } from '../app.contract.d.ts';
-import { calledOf, sentAs, STEM } from './columns';
+import { calledOf, projectSaid, sentAs, STEM } from './columns';
 import { SET_ASIDE, type Conversation, type Sifted } from './corpus';
 import { compact, dollars, group, plural, shortWhen } from './format';
 import { isOwnTag, tagSaid } from './filter';
@@ -151,7 +151,7 @@ export function toRow(c: Conversation, epoch: number, zone: string, why = '', ov
   return {
     at: 0,
     id: c.id,
-    workspace: c.name,
+    workspace: projectSaid(c.name),
     who: whoSaid(c),
     owner: c.owner,
     task: '',

@@ -15,7 +15,8 @@ import { swarmOf } from '../lib/lineage';
 import { allRows, toRow } from '../lib/list';
 import { makeLive, type Wire } from '../lib/live';
 import { makeReader } from '../lib/reader';
-import { exactly, parseFilter, passes } from '../lib/filter';
+import { inProject, parseFilter, passes } from '../lib/filter';
+import { folderSaid } from '../lib/folders';
 import { relatedTitle } from '../lib/related';
 import { hintsFor, sift } from '../lib/sift';
 import { ATLAS_WIRE, conv } from './fixtures';
@@ -136,16 +137,25 @@ const FOLDERS: [folder: string, project: string, remote: string, found: string[]
   ['/home/ada/.subtask/workspaces/-home-ada-code-siftd--7', 'siftd', 'github.com/ada/siftd', ['code-siftd--7', 'ada/siftd']],
   // Nothing but its remote says what it is elsewhere.
   ['/home/ada/code/pile', 'pile', 'git@github.com:ada/bpile.git', ['bpile', 'ada/bpile']],
-  ['/', '/', '', []],
-  ['', 'unknown', '', []],
+  ['/', '/', '', ['/']],
+  // Of no repository, so in no project: it is found by its folder all the same. So is one that somebody put in another.
+  ['/home/ada/scratch', '', '', ['scratch', 'ada/scratch']],
+  ['/', '', '', ['/']],
+  ['/home/ada/code/bench/runs', 'siftd', '', ['runs', 'code/bench']],
+  ['', '', '', []],
 ];
 const keeps = (token: string, c: Conversation) => passes(parseFilter(token), c, 0, 'UTC', null);
 
 test.each(FOLDERS)('%s is found as %s, by its own name and by its remote', (folder, project, remote, found) => {
   const c = conv({ workspace: folder, name: project, remote });
-  for (const token of [`in:${project}`, ...found.map((f) => `in:${f}`)]) expect([token, keeps(token, c)]).toEqual([token, true]);
+  for (const token of [inProject(project), ...(project === '' ? [] : [`in:${project}`]), ...found.map((f) => `in:${f}`)]) expect([token, keeps(token, c)]).toEqual([token, true]);
   // Not by the shelf it stands on, nor by who keeps the repository.
   expect(['in:worktrees', 'in:claude', 'in:github', 'in:elsewhere'].filter((token) => keeps(token, c))).toEqual([]);
+});
+
+test('a conversation in no project says its folder: whole, or whole names from its end', () => {
+  const long = '/home/ada/code/bench/runs/2026-11-27/a-third-attempt/results';
+  expect(['/tmp', '/home/ada/scratch', long, `/w/${'x'.repeat(50)}`, '/', ''].map(folderSaid)).toEqual(['/tmp', '/home/ada/scratch', '…/2026-11-27/a-third-attempt/results', `…/${'x'.repeat(50)}`, '/', '']);
 });
 
 test('a folder is found by the remote it has now, not by the one of an older list', () => {
@@ -163,7 +173,7 @@ function wasFound(value: string, folder: string): boolean {
     else break;
     trees.unshift(m.at(-1)!);
   }
-  const name = path.split('/').pop() || path || 'unknown';
+  const name = path.split('/').pop() || path;
   if (value === '/') return name === '/';
   if (!value.includes('/')) return [name, ...trees].some((n) => n.toLowerCase().includes(value));
   return [folder, path].some((p) => `/${p.toLowerCase().replace(/\/+$/, '')}/`.includes(value.startsWith('/') ? value : `/${value}`));
@@ -176,7 +186,7 @@ test('whatever siftd calls a project, `in:` finds what it found by the path alon
   for (let k = 0; k < 4000; k++) {
     const folder = `/${Array.from({ length: 1 + roll(7) }, () => parts[roll(parts.length)]!).join('/')}${roll(9) === 0 ? '/' : ''}`, segments = folder.split('/').filter(Boolean);
     // What siftd may call it: a folder of its path, or a remote's name that is none of them.
-    const c = conv({ workspace: folder, name: roll(4) === 0 ? 'elsewhere' : segments[roll(segments.length)]! });
+    const c = conv({ workspace: folder, name: roll(4) === 0 ? ['elsewhere', ''][roll(2)]! : segments[roll(segments.length)]! });
     const from = roll(segments.length), run = segments.slice(from, from + 1 + roll(3)).join('/').toLowerCase();
     for (const value of [run, `/${run}`, `${run}/`, run.slice(0, 3), segments.at(-1)!.toLowerCase()]) {
       if (!wasFound(value, folder)) continue;
@@ -194,17 +204,20 @@ test("a project's conversations are counted alike by its stratum, its line on th
   const all = FOLDERS.flatMap(([folder, project, remote], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: project, remote })));
   seedCorpus(all);
   const count = new Map<string, number>();
-  for (const c of all) count.set(c.name, (count.get(c.name) ?? 0) + 1);
+  for (const c of all) count.set(c.name || 'no project', (count.get(c.name || 'no project') ?? 0) + 1);
   const said = [...count].sort(([a], [b]) => (a < b ? -1 : 1)), sorted = (rows: [string, number][]) => rows.sort(([a], [b]) => (a < b ? -1 : 1));
   const strata = sieve({ arrange: 'ws' }), assay = assayOf(all, { stack: '', weigh: 'count', epoch: AT, zone: 'UTC', width: 1440 });
   expect(sorted(strata.bins.map((b) => [b.label, b.total]))).toEqual(said);
   expect(sorted(assay.projects.map((p) => [p.name, Number(p.count)]))).toEqual(said);
   // With nothing after it the prefix offers projects, never a worktree by its own name.
-  expect(sorted(hintsFor('in:', all).map((h) => [h.value, h.count]))).toEqual(said);
-  for (const [name, n] of said) expect([name, sieve({ stack: exactly('ws', name) }).kept]).toEqual([name, n]);
-  // How many projects: the pan's tally. Nobody knows where the last one ran.
-  const projects = new Set(FOLDERS.filter(([folder]) => folder !== '').map(([, project]) => project)).size;
-  expect(strata.tallyWorkspaces).toBe(projects);
+  const projects = said.filter(([name]) => name !== 'no project');
+  expect(sorted(hintsFor('in:', all).map((h) => [h.value, h.count]))).toEqual(projects);
+  for (const [name, n] of projects) expect([name, sieve({ stack: inProject(name) }).kept]).toEqual([name, n]);
+  // Those in none stand together, and what keeps them is their stratum's and their line's own filter.
+  const none = said.find(([name]) => name === 'no project')!, tokens = [strata.bins.find((b) => b.label === 'no project')!.token, assay.projects.find((p) => p.name === 'no project')!.token];
+  expect(tokens).toEqual(['-has:project', '-has:project']);
+  expect(sieve({ stack: '-has:project' }).kept).toBe(none[1]);
+  expect([strata.tallyWorkspaces, assay.projectCount]).toEqual([projects.length, projects.length]);
 });
 
 test('a worktree is still found by its own name, and a tray says which one it holds', () => {

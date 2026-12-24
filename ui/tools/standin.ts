@@ -415,7 +415,7 @@ function api(url: URL, req: Request): Response {
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   }
-  if (p === '/api/v1/workspaces') return json({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
+  if (p === '/api/v1/workspaces') return json({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, projects: [projectOf(path)].filter((name) => name !== null), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
   return json({ error: 'not found' }, 404);
 }
 

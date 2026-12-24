@@ -1244,6 +1244,26 @@ def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts:
     return path
 
 
+def test_a_place_on_the_atlas_where_no_conversation_has_a_project_names_none(tmp_path: Path) -> None:
+    vault = Vault(tmp_path / "vault", "laptop")
+    for k, topic in enumerate(("sqlite fts5 search", "sqlite btree vacuum", "kubernetes pod", "kubernetes probe") * 2):
+        path = tmp_path / "logs" / f"loose-{k}.jsonl"
+        log = _write_vault_cc_log(
+            path, f"loose-{k}", workspace="/scratch", topic=topic, ts=f"2026-04-0{k + 1}T10:00:00Z"
+        )
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    rebuild_index(
+        index_path=tmp_path / "index.db",
+        vault_dir=tmp_path / "vault",
+        annotations_dir=tmp_path / "annotations",
+        vectors_dir=tmp_path / "vectors",
+        embedder=_StubEmbedder(),
+        build_atlas=True,
+    )
+    places = get_atlas(tmp_path / "index.db")["clusters"]
+    assert places and all(place["workspace"] is None and place["name"] for place in places)
+
+
 def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
     """Verify incremental ``update_index`` with stub embedder + ``platmap.place()`` and pre-embedding skip on
     losing mirrors and already-cached chunks."""

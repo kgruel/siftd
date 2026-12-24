@@ -188,7 +188,7 @@ label: could a person paste it into a message to a colleague without explaining 
 | sift | the filters that stand, in order. To sift is to use them |
 | the pan, kept | where what passes every filter is, and that it did |
 | set aside | noise siftd tagged, out of the pan until it is asked for |
-| project | what a conversation ran in, as siftd names it: a worktree and a folder inside a repository are the repository's |
+| project | what a conversation is about, as siftd names it: what somebody said of it or of its folder, else the repository it ran in, a worktree's too, else a guess. It is the conversation's own: two that ran in one folder may be in two, and one may be in none, `no project` |
 | harness | the program it ran in: Claude Code, Codex CLI (`via` in a filter) |
 | lab | who made the model (`by` in a filter) |
 | conversation | one log, whoever began it. It is **running** while its harness is at it |
@@ -224,7 +224,7 @@ column of turns the `core`, the three lists the `papers`, and an area a `claim`.
 |---|---|
 | `sqlite migration` | say every word, in any of its forms, in one prompt or reply (not in what a tool printed). A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. All that follows the `~` is the meaning, so it is written last; a filter after it is part of it too, and the plate says so. It is asked for once, when you press Return, and keeps the server's order |
-| `in:siftd` `ws:siftd` | are in that project, as siftd names it; a folder or a worktree in it answers to its own name too (`in:my-branch`), and to its git remote's (`in:kgruel/siftd`) |
+| `in:siftd` `ws:siftd` | are in that project, as siftd names it; a folder or a worktree in it answers to its own name too (`in:my-branch`), and to its git remote's (`in:kgruel/siftd`). So does the folder of one in no project |
 | `in:=siftd` `model:=claude-opus-5` `#=review` | have exactly that name, capitals and all, and no other. It goes for every name here (`in:`, `who:`, `via:`, `by:`, `model:`, `tag:`, `tool:`, `failed:`, `shell:`, `branch:`, `agent:`), and is what a press writes. A name with a space takes quotes: `model:="Gemini 4 Neon"` |
 | `who:ada` | are that person's, on a server that several people push to: part of the name their sign-in gives. Where nobody is recorded, as on a machine of your own, it keeps none |
 | `via:codex` `by:anthropic` `model:fable` | ran in that harness, used that lab's model, used that model |
@@ -236,7 +236,7 @@ column of turns the `core`, the three lists the `papers`, and an area a `claim`.
 | `wrote:corpus.ts` | edited or wrote it, not only read it |
 | `branch:main` | were on a branch whose name contains that |
 | `agent:explore` | are sub-agents of that type |
-| `has:error` `has:agents` | had a failed tool call, or sent out sub-agents |
+| `has:error` `has:agents` `has:project` | had a failed tool call, sent out sub-agents, or are in a project; `-has:project` keeps those in none |
 | `is:subagent` `is:root` | are a sub-agent, or are not one |
 | `is:live` | are running now, on the machine siftd serves from (`RUNNING NOW` shows the ones not in the archive yet) |
 | `is:aside` | are set aside: a harness's warm-up or its guess at the next prompt, or a prompt no model answered. `tag:siftd:warmup`, `tag:siftd:suggestion` and `tag:siftd:unanswered` are the three apart |
@@ -255,7 +255,8 @@ filter that asks for that name and no other: `exactly(kind, name)`, `lib/filter.
 place it is written. It does so always, not only where the short form would keep more today: that
 depends on what the archive holds, so the same line would write two filters in two weeks, would
 not show as on, and an address would come to keep what it did not. The plate says the name alone;
-its tip says "The project siftd, and no other". A suggested folder inside a project is a segment
+its tip says "The project siftd, and no other". Those in no project have no name to ask for:
+what stands for them writes `-has:project` (`inProject`), and its plate says `in no project`. A suggested folder inside a project is a segment
 of a path, `in:my-branch/`. What a person types is part of a name, as it always was.
 
 Writing the opposite of a filter that already stands turns that one into it. What looks like a
@@ -359,9 +360,9 @@ the **data module**; it has no page, no clock and no layout.
 | `app.tamber` | The palette, Day and Night ("Identity"). |
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
-| `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
+| `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); what its project is called where it may have none (`projectSaid`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
 | `lib/people.ts` | What a person is called: `owner` is what their sign-in gives, which may be an address or a long string that says nothing. One place, so a better name has one place to come in. |
-| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each for a folder and whose it is: two people may have one path, and two projects there. |
+| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`); and what one is called among other facts (`folderSaid`). Remotes come with the list, one for a folder and whose it is. A project is not a folder's: two conversations of one path may be in two. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/erase.ts` | Who asks (`/api/v1/me`, once a page) and what they may do to a conversation (`may`); what erasing it would meet (`erasure`); and erasing it (`erase`): what went, or why nothing did. |
 | `lib/filter.ts` | The grammar of "What you can write": one token as a filter (`parseFilter`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
@@ -460,8 +461,16 @@ conversations.
   `SWARM` `paper`, says the task, then such a title (`sentAs`, `lib/columns.ts`), and its type only
   where both leave room.
 - **One project has one name, and siftd gives it** (`project` beside every `workspace`,
-  `Conversation.name` here). The page names no folder by its path. The full path is in the
+  `Conversation.name` here, '' for none). The page names no folder by its path. The full path is in the
   reader's head, on hover, and in a `tray`.
+- **`no project` is said where the page has a place for one** (`projectSaid`): a column, a row, a
+  line of the assay. A grain's card leaves it out, as it does an unknown harness, and the reader's head
+  has the folder instead. It is not a project: no count of them has it in.
+- **How a project is known is the reader's to say**, on hover: said, a rule for a folder or an
+  address, the repository, or a guess (`knownBy`, `lib/transcript.ts`). A guess is dotted under, which moves
+  nothing: the head stands before siftd has said which it is. Everywhere else a guess reads as any other.
+- **A tag that comes with the project says so** (`from siftd`), after the conversation's own. Taking
+  it off takes it off this conversation, and its key says that.
 - **A count is written one way**, grouped by thousands from the first of them: `grouped` in
   `parts.contract` (and `plural`, which uses it) in the view, `group` in `lib/format.ts` for a
   width the data module counts.
@@ -1272,8 +1281,8 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 
 **What things are called**
 
-- **105 of the 16,213 real conversations in view have no title** and go by their project: nothing
-  in their logs says what they were.
+- **105 of the 16,213 real conversations in view have no title** and go by their project, or by
+  `no project`: nothing in their logs says what they were.
 - **A typed `in:siftd` keeps more than the column called `siftd` counts**, where another name or
   path has that in it. `in:=siftd` is the column's.
 - **A continued session's summary reads as the person's words**, because Claude Code writes it

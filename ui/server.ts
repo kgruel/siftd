@@ -1,6 +1,6 @@
 import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
-import { EVERY_VISIBLE, answerColumns, projectOf } from './tools/columns.ts';
+import { EVERY_VISIBLE, answerColumns, placedIn, projectOf } from './tools/columns.ts';
 import { filesFilter, namesLike } from './tools/standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
@@ -68,6 +68,20 @@ let quiet = false;
 /** Whose each is, by its id's last letter, once the archive is two people's (`/__fixture`, `people`); 01E is nobody's. */
 let people = false;
 const ownerOf = (c: Fixture) => (!people || c.id.endsWith('E') ? {} : { owner: c.id.endsWith('C') || c.id.endsWith('D') ? 'bob' : 'ada' });
+/**
+ * What people said of projects (`/__fixture`, `projects`): 01D is in `lamp` though it ran in portal's folder, 01E ran in no
+ * repository, 01B's project is a guess, and all of siftd is tagged `client`. A tag taken off one of them stays off it.
+ */
+let spokenFor = false;
+const OFF = new Set<string>();
+function placeOf(c: Fixture) {
+  if (!spokenFor) return placedIn(c.workspace);
+  if (c.id === '01D') return { project: 'lamp', project_by: 'said', project_tags: [] };
+  if (c.id === '01E') return { project: null, project_by: null, project_tags: [] };
+  if (projectOf(c.workspace) !== 'siftd') return placedIn(c.workspace);
+  return { ...placedIn(c.workspace), ...(c.id === '01B' ? { project_by: 'sender', project_from: { conversation: '01A' } } : {}), project_tags: OFF.has(`${c.id} client`) ? [] : ['client'] };
+}
+const tagsOn = (c: Fixture): string[] => [...new Set([...c.tags, ...placeOf(c).project_tags])].sort();
 const silent = (turn: Partial<Turn>): Turn => ({ prompt: null, thinking: '', calls: [], text: '', ...turn });
 function turnsOf(c: Fixture): Turn[] {
   if (!quiet || c.id !== '01D') return spokenOf(c);
@@ -193,8 +207,8 @@ const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || 
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
-    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), ...ownerOf(c), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
-    tokens: c.tokens, cost: c.cost, tags: c.tags,
+    id: c.id, workspace: c.workspace, project: placeOf(c).project, ...ownerOf(c), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
+    tokens: c.tokens, cost: c.cost, tags: tagsOn(c),
     ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
     ...(visible.includes('lineage') && c.parent ? {
@@ -222,7 +236,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, title: titleOf(c), workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -243,7 +257,7 @@ function event(id: string) {
       const at = Date.parse(stamp(c, t));
       return send({
         id: k.id, kind: 'tool_call', conversation_id: c.id, parent_id: `${c.id}R${t}`, external_id: `toolu_${k.id}`, timestamp: new Date(at).toISOString(), tags: [],
-        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, project: projectOf(c.workspace), model: c.model },
+        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, project: placeOf(c).project, model: c.model },
         tool_call: {
           tool_name: k.name, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result),
           attributes: { completed_at: new Date(at + 340).toISOString(), ...(k.stdout ? { stdout: k.stdout } : {}) },
@@ -264,9 +278,9 @@ async function applyTag(req: Request) {
   const c = find(body.entity_id);
   if (!c) return send({ error: 'no matching entities found' }, 404);
   const results = body.tags.map((tag: string) => {
-    const has = c.tags.includes(tag);
-    if (body.action === 'apply') { if (!has) c.tags.push(tag); return { tag, status: 'applied', count: 1 }; }
-    if (has) c.tags = c.tags.filter((x) => x !== tag);
+    const has = tagsOn(c).includes(tag);
+    if (body.action === 'apply') { OFF.delete(`${c.id} ${tag}`); if (!tagsOn(c).includes(tag)) c.tags.push(tag); return { tag, status: 'applied', count: 1 }; }
+    if (has) { c.tags = c.tags.filter((x) => x !== tag); OFF.add(`${c.id} ${tag}`); }
     return has ? { tag, status: 'removed', count: 1 } : { tag, status: 'not_found', count: 0 };
   });
   return send({ action: body.action, results });
@@ -348,7 +362,9 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
     EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0)), ...noise(Number(body?.aside ?? 0))];
     people = body?.people === true;
-    return send({ extra: EXTRA.length, people });
+    spokenFor = body?.projects === true;
+    OFF.clear();
+    return send({ extra: EXTRA.length, people, projects: spokenFor });
   },
   '/__long': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
@@ -396,7 +412,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
   '/api/v1/conversations/:id/erase': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? eraseOne(req, req.params.id) : req.method === 'GET' ? erasureOf(req.params.id) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/events/:id': (req) => event(req.params.id),
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
-  '/api/v1/workspaces': () => send({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
+  '/api/v1/workspaces': () => send({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, projects: [projectOf(path)].filter((name) => name !== null), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
     const view = q.get('view') ?? 'conversations', ids = q.get('ids');
@@ -414,12 +430,12 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
       .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
     if (q.get('view') === 'conversations') {
       return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace), ...passage,
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: placeOf(c).project, ...passage,
       })) });
     }
     return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
       conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage!.best_excerpt,
-      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace) },
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: placeOf(c).project },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   },

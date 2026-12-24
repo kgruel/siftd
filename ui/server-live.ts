@@ -2,7 +2,7 @@
 // `POST /__live {"step": …}` puts them in a step of the script; at rest there are none, as from a server that does
 // not read its machine's logs. `{"say": n}` makes the session L1 say n more things, and `{"notices": n}` puts n
 // background tasks' notices, which nobody typed and nothing answered, before its last turn.
-import { projectOf } from './tools/columns.ts';
+import { placedIn, projectOf } from './tools/columns.ts';
 
 type Send = (body: unknown, status?: number) => Response;
 
@@ -57,7 +57,7 @@ function transcriptOf(s: Session, content: boolean) {
   const call = { type: 'tool_call', name: 'shell.execute', count: 1, status: 'pending', tool_call_id: `${s.id}C1`, event_id: `${s.id}R1.0`, ...(content ? { input: JSON.stringify({ command: 'bun test login' }) } : {}) };
   const turn = (t: number, prompt: string, narrative: object[]) => ({ timestamp: at(t), prompt, prompt_id: `${s.id}P${t}`, tokens: { input: 900_000, output: 9_000 }, response_ids: [`${s.id}R${t}.0`], tool_call_ids: t === 1 ? [`${s.id}C1`] : [], narrative });
   return { conversation: {
-    id: s.id, title: s.title, resume: `cd ${s.workspace} && claude --resume ${s.id}`, workspace: s.workspace, project: projectOf(s.workspace), model: s.model, started_at: s.started_at, tags: [], total_tokens: s.tokens, total_input_tokens: s.tokens - 9_000, total_output_tokens: 9_000, cost: null,
+    id: s.id, title: s.title, resume: `cd ${s.workspace} && claude --resume ${s.id}`, workspace: s.workspace, ...placedIn(s.workspace), model: s.model, started_at: s.started_at, tags: [], total_tokens: s.tokens, total_input_tokens: s.tokens - 9_000, total_output_tokens: 9_000, cost: null,
     turns: [
       turn(0, 'The login test fails one run in five. Why?', Array.from({ length: 24 }, (_, k) => text(0, k, `It reads the clock in place ${k + 1}, and the two readings can fall in different seconds.`))),
       ...Array.from({ length: notices }, (_, k) => ({ timestamp: at(1), prompt: null, injected: `Background command "bun test login ${k + 1}" completed (exit code 0)`, prompt_id: `${s.id}N${k}`, tokens: { input: 0, output: 0 }, narrative: [] })),

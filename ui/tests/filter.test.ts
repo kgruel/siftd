@@ -1,7 +1,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseFilter, parseSpan, passes, periodKey, quarterKey, spanAt, splitDraft, vendorFor, weekKey, yearKey,
+  describe, harnessFor, inProject, inWorkspace, looksLikeFilter, markOf, monthKey, parseFilter, parseSpan, passes, periodKey, quarterKey, spanAt, splitDraft, vendorFor, weekKey, yearKey,
   type Sample,
 } from '../lib/filter';
 import { folderOf } from '../lib/folders';
@@ -317,6 +317,7 @@ group('is: and has:', () => {
     ['has:errors', { kind: 'has', value: 'error', negate: false }],
     ['has:agents', { kind: 'has', value: 'agents', negate: false }],
     ['-has:error', { kind: 'has', value: 'error', negate: true }],
+    ['has:project', { kind: 'has', value: 'project', negate: false }],
   ])('%s parses', (token, spec) => expect(parseFilter(token)).toEqual(spec as never));
 
   test('a sub-agent and a root, and the opposite of each', () => {
@@ -337,6 +338,13 @@ group('is: and has:', () => {
     expect(passes(parseFilter('has:agents'), sample({ id: 'p1' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
     expect(passes(parseFilter('has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(false);
     expect(passes(parseFilter('-has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
+  });
+
+  test('a project is one that siftd says it is in, whatever its folder; the ones in none have a filter and a name', () => {
+    const none = sample({ name: '', workspace: '/home/ada/unknown' }), named = sample({ name: 'unknown' });
+    expect([none, named].map((c) => ['has:project', '-has:project', 'in:=unknown', 'in:unknown'].map((token) => passesAt(token, c)))).toEqual([[false, true, false, true], [true, false, true, true]]);
+    expect([inProject(''), inProject('no project')]).toEqual(['-has:project', 'ws:=no project']);
+    expect(['-has:project', 'has:project'].map((token) => describe(parseFilter(token)))).toEqual([{ kind: 'in', value: 'no project' }, { kind: 'has', value: 'project' }]);
   });
 
   test('a value that is none of ours reads as words and says so', () => {

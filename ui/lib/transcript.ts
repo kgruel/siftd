@@ -1,6 +1,7 @@
 import { compact, dollars, group, longWhen, clock, plural } from './format';
 import { spokenIn, type Spoken } from './opening';
 import { tagSaid } from './filter';
+import { folderSaid } from './folders';
 import { momentKey, type Moment, type Sought } from './search';
 import { partsOf, type Part } from './prose';
 import { found } from '../modules/web/words.js';
@@ -549,6 +550,30 @@ function toldOf(body: string, key: string, moment: string): Told {
   return { key, line: cutLine(summary.trim() || body.trim().split('\n')[0]!) || 'no output', body, more, moment };
 }
 
+/** The tags on a conversation, those that come with its project last, the first of these with what it says before them. */
+function wornBy(c: any): { name: string; said: string; given: boolean; lead: string }[] {
+  const of = (list: unknown): string[] => (Array.isArray(list) ? list.map(String) : []);
+  const given = of(c?.project_tags), tags = of(c?.tags), its = tags.filter((name) => given.includes(name));
+  return [...tags.filter((name) => !given.includes(name)), ...its].map((name) => ({
+    name, said: tagSaid(name), given: given.includes(name), lead: name === its[0] ? `from ${String(c?.project ?? '') || 'its project'}` : '',
+  }));
+}
+
+/** By what its project is known (`project_by`, src/siftd/index/projects.py), in words, and whether that is a guess. */
+function knownBy(c: any): { known: string; guess: boolean } {
+  const from = c?.project_from ?? {};
+  if (!c?.project) return { known: 'In no project that siftd knows of.', guess: false };
+  switch (c.project_by) {
+    case 'said': return { known: from.conversation ? 'Somebody said so of the conversation that sent it.' : 'Somebody said so.', guess: false };
+    case 'place': return { known: `By a rule for ${from.folder ?? from.repository ?? 'its folder'}.`, guess: false };
+    case 'repository': return { known: 'By the repository it ran in.', guess: false };
+    case 'sender': return { known: 'A guess: the conversation that sent it is in it.', guess: true };
+    case 'files': return { known: 'A guess: most of the files it touched are in it.', guess: true };
+    case 'folder': return { known: 'A guess, by the folder it ran in.', guess: true };
+    default: return { known: 'A guess: nothing here says so for certain.', guess: true };
+  }
+}
+
 /**
  * The matches that are on the page. siftd reads a prompt as the log has it, tags and all, so a word can match in the
  * name of a tag (`stdout`), or in a command's message, and be nowhere in what the reader shows.
@@ -674,6 +699,7 @@ export function toTranscript(c: any, h: Helpers) {
     title: h.title,
     workspace: String(c?.project ?? ''),
     path,
+    folder: c?.project ? '' : folderSaid(path),
     model: String(c?.model ?? 'unknown'),
     via: h.via,
     viaName: h.viaName,
@@ -682,7 +708,8 @@ export function toTranscript(c: any, h: Helpers) {
     started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.zone),
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
-    tags: Array.isArray(c?.tags) ? c.tags.map(String).map((name: string) => ({ name, said: tagSaid(name) })) : [],
+    ...knownBy(c),
+    tags: wornBy(c),
     turns,
     quiet,
     quietSaid: cutLine([...new Set(inQuiet)].join(' · ')),

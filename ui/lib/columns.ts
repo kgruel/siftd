@@ -12,7 +12,7 @@ export interface Conversation {
   owner: string;
   /** The full path. */
   workspace: string;
-  /** What it is shown and counted as: its project's name, which the server alone decides; 'unknown' for no folder. */
+  /** Its project's name, which the server alone decides, for this conversation and not for its folder; '' for none. */
   name: string;
   /** Its folder's git remote (`github.com/ada/siftd`); ''. */
   remote: string;
@@ -59,18 +59,23 @@ export interface Conversation {
   usage: Usage | null;
 }
 
-/** How many projects these are of; where nobody knows is not one. */
-export const projectsAmong = (all: readonly Pick<Conversation, 'workspace' | 'name'>[]): number => {
+/** What stands for the project where there is none. */
+export const NO_PROJECT = 'no project';
+/** A project as a page names it wherever it has a place for one. */
+export const projectSaid = (name: string): string => name || NO_PROJECT;
+
+/** How many projects these are of; none is not one. */
+export const projectsAmong = (all: readonly Pick<Conversation, 'name'>[]): number => {
   const names = new Set<string>();
-  for (const c of all) if (c.workspace !== '') names.add(c.name);
+  for (const c of all) if (c.name !== '') names.add(c.name);
   return names.size;
 };
 
 /**
  * What a conversation is called wherever one is named: its title, which the server alone makes; one with nothing to
- * go by is called by its agent's type, else by its workspace.
+ * go by is called by its agent's type, else by its project.
  */
-export const calledOf = (c: Pick<Conversation, 'title' | 'agent' | 'name'>): string => c.title || c.agent || c.name;
+export const calledOf = (c: Pick<Conversation, 'title' | 'agent' | 'name'>): string => c.title || c.agent || projectSaid(c.name);
 
 /**
  * What an agent is called in a row under the session that sent it: first the task that one gave it, then its title
@@ -93,8 +98,7 @@ export const STEM = 60;
 const stemOf = (opening: string) => (opening.length < STEM ? '' : opening.slice(0, STEM));
 
 // What each fact is when a server leaves it out, for both forms.
-const place = (path: unknown, project: unknown, remote: unknown, owner: unknown) =>
-  ({ owner: text(owner), workspace: text(path), name: text(project) || 'unknown', remote: text(remote) });
+const place = (path: unknown, remote: unknown, owner: unknown) => ({ owner: text(owner), workspace: text(path), remote: text(remote) });
 const maker = (name: unknown) => { const model = String(name ?? 'unknown'), vendor = vendorOf(model); return { model, vendor, ore: oreOf(vendor) }; };
 const harnessOf = (name: unknown) => (typeof name === 'string' && name !== '' ? name : 'unknown');
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -138,7 +142,8 @@ export function toConversation(c: any): Conversation {
   const ended = Date.parse(String(c?.ended_at ?? ''));
   return {
     id: String(c?.id ?? ''),
-    ...place(c?.workspace, c?.project, c?.git_remote, c?.owner),
+    ...place(c?.workspace, c?.git_remote, c?.owner),
+    name: text(c?.project),
     ...maker(c?.model),
     harness: harnessOf(c?.harness),
     title: text(c?.title),
@@ -183,10 +188,11 @@ export interface Columns {
   turns: number[];
   /** Folders by path; one that two accounts have is there once for each. */
   workspace: Words;
-  /** For each of them, whose it is (null: nobody is recorded), what its project is called, and its git remote. */
+  /** For each of them, whose it is (null: nobody is recorded), and its git remote. */
   owner: (string | null)[];
-  project: (string | null)[];
   remote: (string | null)[];
+  /** null: in none. */
+  project: Words;
   model: Words;
   harness: Words;
   branch: Words;
@@ -223,7 +229,7 @@ export interface Columns {
   dividend: (number | null)[];
 }
 
-const COLUMNS_VERSION = 4;
+const COLUMNS_VERSION = 5;
 const ID_BODY = 24;
 
 /** Which entry of a vocabulary each row has: rows of one number hold the same. */
@@ -258,7 +264,7 @@ const total = (tally: Record<string, number>) => { let n = 0; for (const key in 
 const dollars = (micro: number | null) => (micro === null ? null : micro / 1e6);
 
 /** What a list came in columns of: for each, a number a row; two rows with one number hold the same. */
-export type Alike = Readonly<Record<'workspace' | 'harness' | 'model' | 'branch' | 'agent' | 'links' | 'tools' | 'toolErrors' | 'toolTags', Int32Array>>;
+export type Alike = Readonly<Record<'workspace' | 'project' | 'harness' | 'model' | 'branch' | 'agent' | 'links' | 'tools' | 'toolErrors' | 'toolTags', Int32Array>>;
 const alike = new WeakMap<readonly Conversation[], Alike>();
 /** The columns `all` was read from, while it stands in their order; undefined for a list made any other way. */
 export const alikeIn = (all: readonly Conversation[]): Alike | undefined => alike.get(all);
@@ -281,17 +287,17 @@ export function decodeColumns(c: Columns): Conversation[] {
   const packed = c.id;
   const ids = typeof packed === 'string' ? Array.from({ length: n }, (_, i) => `s_${packed.slice(i * ID_BODY, (i + 1) * ID_BODY)}`) : packed;
   const titles = words(c.title, text), stems = words(c.stem, (stem) => stem), branches = words(c.branch, text);
-  const harnesses = words(c.harness, harnessOf), agents = words(c.agent, text), tasks = words(c.task, text);
+  const harnesses = words(c.harness, harnessOf), agents = words(c.agent, text), tasks = words(c.task, text), projects = words(c.project, text);
   const kins = words(c.links, (kinds) => kinOfLinks((kinds ?? '').split(' ')));
   let nth = 0, folder = 0;
-  const places = words(c.workspace, (path) => place(path, c.project[folder], c.remote[folder], c.owner[folder++]));
+  const places = words(c.workspace, (path) => place(path, c.remote[folder], c.owner[folder++]));
   const makers = words(c.model, (model) => ({ ...maker(model), rates: c.rates[nth++]! }));
   const tools = tallies(c.tools), failed = tallies(c.failed), shell = tallies(c.shell);
   const out: Conversation[] = new Array(n);
   let at = 0;
   for (let i = 0; i < n; i++) {
     at -= c.began[i]!;
-    const { owner, workspace, name, remote } = places.of[places.at[i]!]!, { model, vendor, ore, rates } = makers.of[makers.at[i]!]!;
+    const { owner, workspace, remote } = places.of[places.at[i]!]!, { model, vendor, ore, rates } = makers.of[makers.at[i]!]!;
     const read = c.read[i]!, t5 = c.written5m[i]!, t1 = c.written1h[i]!, written = c.written[i]! + t5 + t1, output = c.output[i]!;
     const input = c.fresh[i]! + read + written;
     const spent = (part: number, tokens: number) => {
@@ -304,7 +310,7 @@ export function decodeColumns(c: Columns): Conversation[] {
     const from = c.parent[i]!, took = c.took[i]!, title = titles.of[titles.at[i]!]!;
     out[i] = {
       id: ids[i]!,
-      owner, workspace, name, remote, model, vendor, ore,
+      owner, workspace, name: projects.of[projects.at[i]!]!, remote, model, vendor, ore,
       harness: harnesses.of[harnesses.at[i]!]!,
       title,
       stem: stemOf(stems.of[stems.at[i]!] ?? title),
@@ -331,6 +337,6 @@ export function decodeColumns(c: Columns): Conversation[] {
       },
     };
   }
-  alike.set(out, { workspace: places.at, harness: harnesses.at, model: makers.at, branch: branches.at, agent: agents.at, links: kins.at, tools: tools.at, toolErrors: failed.at, toolTags: shell.at });
+  alike.set(out, { workspace: places.at, project: projects.at, harness: harnesses.at, model: makers.at, branch: branches.at, agent: agents.at, links: kins.at, tools: tools.at, toolErrors: failed.at, toolTags: shell.at });
   return out;
 }

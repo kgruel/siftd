@@ -165,7 +165,7 @@ component Reader
   derive arriving = script.id != id or gone
   // Until siftd has said who asks, the keys for tags are there, as they were: it refuses a tag it does not take.
   derive tags = may.id != id or may.tag
-  derive head = arriving ? cover : Cover(id=script.id, title=script.title, who=(cover.id == script.id ? cover.who : ""), owner=(cover.id == script.id ? cover.owner : ""), workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
+  derive head = arriving ? cover : Cover(id=script.id, title=script.title, who=(cover.id == script.id ? cover.who : ""), owner=(cover.id == script.id ? cover.owner : ""), workspace=script.workspace, path=script.path, folder=script.folder, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
   derive known = head.id == id
   // A title past one line of the large size is set smaller, so it takes two lines and no more room.
   derive long = head.title.length > (wide ? 46 : 38)
@@ -289,7 +289,12 @@ component Reader
                         text head.who color="ink" white-space="nowrap" max-width="12rem" overflow="hidden" text-overflow="ellipsis" title=(head.owner == head.who ? "" : head.owner) testId="reader-who"
                     if head.workspace != "" and head.title != head.workspace
                       HeadFact(dotted=wide)
-                        text head.workspace color="ink" title=head.path testId="reader-workspace"
+                        // A guess is underlined with dots, which takes no room: the listing that this line stood from does not say.
+                        text head.workspace color="ink" title=(arriving ? head.path : `${script.known} ${head.path}`) box-sizing="border-box" height=16 border-bottom=(not arriving and script.guess ? "1px dotted var(--ink.soft)" : "none") testId="reader-workspace"
+                    // Of one in no project, the folder it ran in.
+                    if head.folder != ""
+                      HeadFact(dotted=wide)
+                        text head.folder white-space="nowrap" max-width="100%" overflow="hidden" text-overflow="ellipsis" title=`In no project. ${head.path}` testId="reader-folder"
                     HeadFact(dotted=wide)
                       text `${head.tokens} tokens` white-space="nowrap"
                     if head.cost != ""
@@ -326,13 +331,17 @@ component Reader
                 if not arriving
                   row align-items="center" column-gap=8 row-gap=8 flex-wrap="wrap" min-width=0 role="group" aria-label="Tags" testId="labels"
                     for tag in script.tags key=tag.name
+                      // The tags that come with its project are last, and the first of them says so.
+                      if tag.lead != ""
+                        // In whole pixels, as a stamp stands after it.
+                        text tag.lead class=Meta font-size=11 color="ink.soft" flex="none" width=monoBox(tag.lead, 11) max-width=224 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="label-lead"
                       row align-items="center" gap=0 max-width="100%" testId=`label-${tag.name}`
                         animation=(still or tag.name != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         KeySwitch(label=tag.said, said=`Tag ${tag.said}. ${stack.split("|").includes(tagToken(tag.name)) ? "Remove this filter." : "Filter by it."}`, tip=(tag.said == tag.name ? "" : tag.name), tid=`sift-${tag.name}`, on=stack.split("|").includes(tagToken(tag.name)), still=still, press=byLabel(tag.name))
                         // Against its tag, over the tag's shadow: the two are one key in two parts.
                         if tags
                           view margin="0 0 0 -1px"
-                            KeyGlyph(glyph="shut", said=`Take the tag ${tag.said} off`, tip="", tid=`unlabel-${tag.name}`, still=still, press=dropLabel(tag.name))
+                            KeyGlyph(glyph="shut", said=`Take the tag ${tag.said} off${tag.given ? " this conversation. Its project keeps it" : ""}`, tip="", tid=`unlabel-${tag.name}`, still=still, press=dropLabel(tag.name))
                     if tagging or labelling or labelDraft != ""
                       row align-items="center" height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
                         border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
