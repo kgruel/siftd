@@ -22,6 +22,26 @@ Options:
 EOF
 }
 
+# Quiet checks show the output of the failing invocation. Never rerun a
+# failed lane: apart from the cost, a flaky failure might not repeat.
+step() {
+    local label=$1 output status
+    shift
+    if [[ $verbose == 1 ]]; then
+        printf '%s=== %s ===%s\n' "$BOLD" "$label" "$NC"
+        "$@"
+    else
+        printf '%s... ' "$label"
+        if output=$("$@" 2>&1); then
+            printf '%sok%s\n' "$GREEN" "$NC"
+        else
+            status=$?
+            printf '%sfailed%s\n%s\n' "$RED" "$NC" "$output" >&2
+            return "$status"
+        fi
+    fi
+}
+
 main() {
     local verbose=0
     local run_serve=0
@@ -42,59 +62,25 @@ main() {
 
     cd "$DEV_ROOT"
 
-    if [ $verbose -eq 1 ]; then
-        echo -e "${BOLD}=== Lint ===${NC}"
-        ./dev lint
-        echo ""
-        echo -e "${BOLD}=== Architecture ===${NC}"
-        uv run pytest tests/architecture/ -v --tb=short
-        echo ""
-        echo -e "${BOLD}=== Test ===${NC}"
-        uv run pytest tests/ -v --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/
-        if [ -d specs ] && command -v spock >/dev/null 2>&1; then
-            echo ""
-            echo -e "${BOLD}=== Spock Specs ===${NC}"
-            spock test specs/
-        fi
-        if [ $run_serve -eq 1 ]; then
-            echo ""
-            echo -e "${BOLD}=== Serve Tests ===${NC}"
-            ./dev test-serve -v
-        fi
-        if [ $run_embed -eq 1 ]; then
-            echo ""
-            echo -e "${BOLD}=== Embedding Tests ===${NC}"
-            ./dev test-embed -v
-        fi
-        if [ $run_slow -eq 1 ]; then
-            echo ""
-            echo -e "${BOLD}=== Slow Tests ===${NC}"
-            ./dev test-slow -v
-        fi
-    else
-        printf "Lint... "
-        ./dev lint > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev lint; exit 1; }
-        printf "Arch... "
-        uv run pytest tests/architecture/ -q --tb=line > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; uv run pytest tests/architecture/ -v --tb=short; exit 1; }
-        printf "Test... "
-        uv run pytest tests/ -q --tb=line -m "not embeddings and not serve and not slow" --ignore=tests/architecture/ > /dev/null 2>&1 \
-            && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; uv run pytest tests/ -q --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/; exit 1; }
-        if [ -d specs ] && command -v spock >/dev/null 2>&1; then
-            printf "Specs... "
-            spock test specs/ > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; spock test specs/; exit 1; }
-        fi
-        if [ $run_serve -eq 1 ]; then
-            printf "Serve tests... "
-            ./dev test-serve > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev test-serve; exit 1; }
-        fi
-        if [ $run_embed -eq 1 ]; then
-            printf "Embedding tests... "
-            ./dev test-embed > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev test-embed; exit 1; }
-        fi
-        if [ $run_slow -eq 1 ]; then
-            printf "Slow tests... "
-            ./dev test-slow > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev test-slow; exit 1; }
-        fi
+    local detail=-q flag=""
+    if [[ $verbose == 1 ]]; then
+        detail=-v
+        flag=-v
+    fi
+    step Lint ./dev lint
+    step Arch run_pytest tests/architecture/ "$detail" --tb=short
+    step Test run_pytest tests/ "$detail" --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/
+    if [[ -d specs ]] && command -v spock >/dev/null 2>&1; then
+        step Specs spock test specs/
+    fi
+    if [[ $run_serve == 1 ]]; then
+        step "Serve tests" ./dev test-serve ${flag:+"$flag"}
+    fi
+    if [[ $run_embed == 1 ]]; then
+        step "Embedding tests" ./dev test-embed ${flag:+"$flag"}
+    fi
+    if [[ $run_slow == 1 ]]; then
+        step "Slow tests" ./dev test-slow ${flag:+"$flag"}
     fi
 
     log_success "All checks passed"

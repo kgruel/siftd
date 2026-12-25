@@ -16,6 +16,7 @@ from itertools import accumulate, islice
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+import anyio
 import harnesslog
 import pytest
 from ftsvec import Unit, window
@@ -193,6 +194,7 @@ from siftd.pricing import (
     load_pricing_reference,
     uncached_input_tokens,
 )
+from siftd.surface.mcp_server import build_mcp_server
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
@@ -322,6 +324,12 @@ def _ran(command: str) -> tuple[str, dict[str, str]]:
 )
 def test_a_conversation_is_derivative_once_it_reads_others(call: tuple[str, dict[str, str]], reads: bool) -> None:
     assert is_derivative_tool_call(*call) is reads
+
+
+def test_each_tool_that_reads_conversations_over_mcp_makes_one_derivative(tmp_path: Path) -> None:
+    server = build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
+    reads = {tool.name for tool in anyio.run(server.list_tools)} - {"doctor"}  # which tells of siftd alone
+    assert {name for name in reads if is_derivative_tool_call(f"mcp__siftd__{name}", {})} == reads
 
 
 @pytest.mark.parametrize(

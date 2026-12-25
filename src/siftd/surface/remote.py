@@ -20,7 +20,7 @@ from itertools import islice
 from pathlib import Path
 from threading import Lock
 from typing import Any, NamedTuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from rawcask import TARGET
@@ -41,9 +41,8 @@ from siftd.capture.wire import (
     refusal_from_json,
 )
 from siftd.config import load_config
+from siftd.keys import EVERYTHING, as_address, names_or
 from siftd.surface.credentials import Issuer, SignInError, current
-
-EVERYTHING = "everything"  # ``push`` set to this instead of a list: every session on this machine
 
 _AT_ONCE = 8  # chunks on their way at a time: one after the other, a first push waits for the network all day
 ASKED_AT_ONCE = 256  # logs in one question
@@ -55,7 +54,14 @@ _TEXTS = re.compile(rb'"(?:[^"\\]++|\\.)*+"?', re.DOTALL)  # the strings in JSON
 
 
 class RemoteError(Exception):
-    """Why a server cannot be pushed to or pulled from, in words for the person who has to act on it."""
+    """Why a server cannot be pushed to or pulled from, in words for the person who has to act on it.
+
+    ``quoted`` ends them, and is what somebody else said: the server, or the command that gets the token. Nobody knows
+    what is in that, so ``said`` is without it, for the log."""
+
+    def __init__(self, said: str, quoted: str = "") -> None:
+        super().__init__(f"{said}: {quoted}" if quoted else said)
+        self.said = said
 
 
 @dataclass(frozen=True)
@@ -80,18 +86,21 @@ class Remote:
         try:
             config = load_config(config_path)
         except tomllib.TOMLDecodeError as exc:
-            raise RemoteError(f"config.toml cannot be read: {exc}") from exc
+            raise RemoteError("config.toml cannot be read", str(exc)) from exc
         remotes = _table(_table(config, "sync"), "remotes")
         if name not in remotes:
             known = f"; there is {', '.join(sorted(remotes))}" if remotes else ""
             raise RemoteError(f"no server is called {name!r}: add [sync.remotes.{name}] to config.toml{known}")
         said, where = _table(remotes, name), f"[sync.remotes.{name}]"
-        url = str(said.get("path") or "")
-        if said.get("host") or not _is_address(url):
+        try:
+            if said.get("host"):
+                raise ValueError
+            url = as_address(said.get("path"))
+        except ValueError:
             raise RemoteError(
                 f'{where} must say path = "https://...", the address of a siftd server: siftd no longer goes over '
                 "SSH or to a file"
-            )
+            ) from None
         if said.get("filters"):
             raise RemoteError(
                 f"{where} has filters, which siftd 0.18 does not read. Delete them, and say in push what the server "
@@ -110,14 +119,6 @@ class Remote:
         return cls(name, url.rstrip("/"), _push(said.get("push"), where), auth, table)
 
 
-def _is_address(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-        return parts.scheme in ("http", "https") and bool(parts.hostname)
-    except ValueError:
-        return False
-
-
 def _table(config: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     value = config.get(key)
     return value if isinstance(value, dict) else {}
@@ -126,11 +127,11 @@ def _table(config: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _push(said: object, where: str) -> str | tuple[str, ...] | None:
     if said is None:
         return None
-    if said == EVERYTHING:
-        return EVERYTHING
-    if isinstance(said, list) and said and all(isinstance(name, str) and name for name in said):
-        return tuple(dict.fromkeys(said))
-    raise RemoteError(f'{where} push must be "{EVERYTHING}" or a list of project names, as in ["siftd"]; got {said!r}')
+    try:
+        projects = names_or(EVERYTHING, said)
+    except ValueError as exc:
+        raise RemoteError(f"{where} push says what a server is sent, and {exc}") from None
+    return EVERYTHING if projects is None else tuple(dict.fromkeys(projects))
 
 
 class _Token:
@@ -242,7 +243,7 @@ class HttpSide:
             except httpx.DecodingError as exc:
                 raise RemoteError(f"what {self._remote.name} answered cannot be unpacked") from exc
             except httpx.InvalidURL as exc:
-                raise RemoteError(f"{self._remote.url} is not an address: {exc}") from exc
+                raise RemoteError(f"{self._remote.url} is not an address", str(exc)) from exc
             time.sleep(wait or 0)
         raise AssertionError("the last try returns or raises")
 
@@ -280,8 +281,8 @@ class HttpSide:
         why = (told.get("error") or told.get("detail") or "") if isinstance(told, dict) else ""
         if answer.status == 401:
             why = self._token.problem or f"it did not take the token ({why})"
-            raise RemoteError(f"{self._remote.name} wants a sign-in: {why}")
-        raise RemoteError(f"{self._remote.name} answered with HTTP {answer.status}{f': {why}' if why else ''}")
+            raise RemoteError(f"{self._remote.name} wants a sign-in", why)
+        raise RemoteError(f"{self._remote.name} answered with HTTP {answer.status}", str(why))
 
     def check(self) -> None:
         """Refuse, before anything is sent and any token shown, a server that does not speak this exchange."""

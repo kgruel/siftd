@@ -169,9 +169,28 @@ class Moved:
     size: int = 0  # the bytes that went over
     left_out: tuple[LeftOut, ...] = ()
     logs: frozenset[tuple[str, str]] = frozenset()  # the logs that there is more of now
+    erasures: int = 0  # the records of one among it
+
+    @classmethod
+    def of(cls, device: str, parcel: Parcel, size: int) -> Moved:
+        said = sum(tail.data.count(b"\n") for tail in parcel.tails if tail.log == ERASURES)
+        return cls(size, logs=frozenset((device, tail.log) for tail in parcel.tails), erasures=said)
 
     def __add__(self, other: Moved) -> Moved:
-        return Moved(self.size + other.size, self.left_out + other.left_out, self.logs | other.logs)
+        return Moved(
+            self.size + other.size,
+            self.left_out + other.left_out,
+            self.logs | other.logs,
+            self.erasures + other.erasures,
+        )
+
+    @property
+    def sessions(self) -> int:
+        """How many conversations have their log among it."""
+        logs = {
+            (device, classify_vault_source(source_of(log))) for device, log in self.logs if log.startswith("sources/")
+        }
+        return sum(layout is not None and layout.holds_conversation for _, layout in logs)
 
 
 class Side(Protocol):
@@ -1015,7 +1034,7 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
     try:
         for _ in range(_STAGED_AGAIN + 1):
             if not (lacking := to.receive(device, parcel)):
-                return Moved(sent, logs=frozenset((device, tail.log) for tail in parcel.tails))
+                return Moved.of(device, parcel, sent)
             for some in itertools.batched(lacking, _PARCEL_CHUNKS):
                 to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
         raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")

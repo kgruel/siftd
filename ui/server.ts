@@ -322,6 +322,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const fault = q.has('search') || q.has('file') || q.has('wrote') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
     if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
     if (fault === 'barred') return send({ status_code: 403, detail: 'the stand-in was told this caller may not read' }, 403);
+    if (fault === 'making' || fault === 'unmade' || fault === 'behind') return send({ error: 'index database not found', kind: fault === 'making' ? 'making_index' : fault === 'unmade' ? 'index_not_made' : 'newer_index' }, 503);
     if (fault === 'hold') await released();
     // What a siftd from before the columns answers: it knows no `shape`, so it sends rows.
     if (fault === 'rows') return send({ conversations: CORPUS.map((c) => summary(c, [])) });
@@ -332,7 +333,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const rows = found.map((c) => summary(c, EVERY_VISIBLE));
     return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
   },
-  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), refused to who may not read ("barred", the list alone), or answered (""). A conversation as a file ("file"): refused, or answered.
+  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), refused to who may not read ("barred", the list alone) or for want of an index that is being made ("making") or could not be ("unmade"), or answered (""). A conversation as a file ("file"): refused, or answered.
   '/__fault': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);

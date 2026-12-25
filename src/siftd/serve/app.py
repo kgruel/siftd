@@ -12,10 +12,12 @@ from urllib.parse import urlparse
 from ftsvec import EmbedderUnavailable
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
+from litestar.connection import ASGIConnection
 from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
 from litestar.exceptions import HTTPException, NotFoundException, PermissionDeniedException
+from litestar.handlers import BaseRouteHandler, HTTPRouteHandler
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
@@ -52,7 +54,7 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
-from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
+from siftd.serve.sync_routes import SYNC_ROUTES, Incoming, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers, no_page
 from siftd.surface.live import LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
@@ -174,6 +176,33 @@ class _OwnPagesOnly(ASGIMiddleware):
         await next_app(scope, receive, send)
 
 
+class _KnownParametersOnly:
+    """Of every route of siftd's own: a parameter that it does not know, or a second one where it takes one, is refused
+    by name. Passed over, a filter that is spelled wrong, or that some version of siftd does not have, would answer
+    with everything it was to leave out. What a route knows is what its function takes. A page of the UI reads its own
+    address, so those take any."""
+
+    def __init__(self) -> None:
+        self._known: dict[BaseRouteHandler, tuple[frozenset[str], frozenset[str]]] = {}
+
+    def __call__(self, connection: ASGIConnection, handler: BaseRouteHandler) -> None:
+        asked = connection.query_params
+        if not asked or connection.scope["type"] != ScopeType.HTTP or not isinstance(handler, HTTPRouteHandler):
+            return
+        if not connection.scope["path"].startswith("/api/") or "OPTIONS" in handler.http_methods:
+            return
+        if handler not in self._known:
+            takes = handler.create_kwargs_model(connection.path_params)
+            names = frozenset(parameter.field_alias for parameter in takes.expected_query_params)
+            self._known[handler] = names, frozenset(takes.sequence_query_parameter_names)
+        known, several = self._known[handler]
+        if unknown := sorted(set(asked) - known):
+            takes = f"it takes {', '.join(sorted(known))}" if known else "it takes none"
+            raise ValueError(f"no parameter {' or '.join(map(repr, unknown))} here: {takes}")
+        if twice := sorted(name for name in set(asked) - several if len(asked.getall(name)) > 1):
+            raise ValueError(f"one {' and one '.join(map(repr, twice))} at a time")
+
+
 class _CompressOnce(CompressionMiddleware):
     """Gzip what goes out plain. An answer that comes with a coding of its own (``KeptColumns``) passes as it is.
 
@@ -257,6 +286,7 @@ def create_app(
 
         return _handle
 
+    incoming = Incoming(index_path)
     told: set[str] = set()
 
     def _of_a_newer_siftd(_request: Any, exc: Any) -> Response:
@@ -268,13 +298,21 @@ def create_app(
         told.add(why)
         return Response(content={"error": why, "kind": "newer_index"}, status_code=503)
 
+    def _no_index(request: Any, exc: Any) -> Response:
+        """There is no index to read, and what this server does about it: whoever asks may wait for one."""
+        answer = _err_handler(503, "index unavailable")(request, exc)
+        if refresher is not None and (refresher.begins or refresher.failed):
+            answer.content["kind"] = "making_index" if refresher.begins else "index_not_made"
+        return answer
+
     return Litestar(
         route_handlers=route_handlers,
-        lifespan=[runs.running for runs in (refresher, replaced) if runs is not None],
+        guards=[_KnownParametersOnly()],
+        lifespan=[runs.running for runs in (refresher, replaced, incoming) if runs is not None],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             NewerIndexError: _of_a_newer_siftd,
-            IndexUnavailableError: _err_handler(503, "index unavailable"),
+            IndexUnavailableError: _no_index,
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
             ExchangeError: refused,
@@ -307,6 +345,7 @@ def create_app(
                 )
             ),
             "turns": Provide(_const(Turns())),
+            "incoming": Provide(_const(incoming)),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
             "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),

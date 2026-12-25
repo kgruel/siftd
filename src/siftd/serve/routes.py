@@ -32,7 +32,9 @@ from siftd.index import query as idx_query
 from siftd.index import tagmut as idx_tagmut
 from siftd.index._db import Kept, file_identity
 from siftd.index.columns import COLUMNS_VERSION, encode_columns
+from siftd.index.tags import TagFilter
 from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.surface import journal
 from siftd.surface.live import LiveDesk
 from siftd.surface.render import render_markdown
 
@@ -51,6 +53,11 @@ _NOT_IN_A_FILE_NAME = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 
 def _csv_set(raw: str | None) -> frozenset[str]:
     return frozenset(p.strip() for p in raw.split(",") if p.strip()) if raw else frozenset()
+
+
+def _tag_filter(*asked: list[str] | None) -> TagFilter:
+    """The filter of ``tag``, ``all_tags`` and ``no_tag``, each of which may be given several times."""
+    return TagFilter(*(tuple(name for name in names or () if name) for names in asked))
 
 
 def _err(message: str, status: int = 400) -> Response:
@@ -162,7 +169,9 @@ def conversations_route(
     workspace: str | None = Parameter(query="workspace", default=None),
     model: str | None = Parameter(query="model", default=None),
     harness: str | None = Parameter(query="harness", default=None),
-    tag: str | None = Parameter(query="tag", default=None),
+    tag: list[str] | None = Parameter(query="tag", default=None),
+    all_tags: list[str] | None = Parameter(query="all_tags", default=None),
+    no_tag: list[str] | None = Parameter(query="no_tag", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
     file: str | None = Parameter(query="file", default=None),
@@ -191,7 +200,7 @@ def conversations_route(
         "workspace": workspace,
         "model": model,
         "harness": harness,
-        "tag": tag,
+        "tags": _tag_filter(tag, all_tags, no_tag),
         "since": since,
         "before": before,
         "file": file,
@@ -373,7 +382,9 @@ def search_route(
     workspace: str | None = Parameter(query="workspace", default=None),
     model: str | None = Parameter(query="model", default=None),
     harness: str | None = Parameter(query="harness", default=None),
-    tag: str | None = Parameter(query="tag", default=None),
+    tag: list[str] | None = Parameter(query="tag", default=None),
+    all_tags: list[str] | None = Parameter(query="all_tags", default=None),
+    no_tag: list[str] | None = Parameter(query="no_tag", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
     file: str | None = Parameter(query="file", default=None),
@@ -403,7 +414,7 @@ def search_route(
         workspace=workspace,
         model=model,
         harness=harness,
-        tag=tag,
+        tags=_tag_filter(tag, all_tags, no_tag),
         since=since,
         before=before,
         file=file,
@@ -502,21 +513,26 @@ async def tag_write_route(
     if action == "delete" and not tag_name:
         return _err("action 'delete' requires tag_name")
 
+    def change() -> dict[str, Any]:
+        with journal.run("tag", index_path) as run:
+            changed = idx_tagmut.apply_tag_mutation(
+                index_path=index_path,
+                annotations_dir=annotations_dir,
+                accounts_dir=accounts_dir,
+                device=device,
+                actor=actor,
+                action=action,
+                tags=tags,
+                entity_id=str(entity_id) if entity_id is not None else None,
+                old_name=str(old_name) if old_name is not None else None,
+                new_name=str(new_name) if new_name is not None else None,
+                tag_name=str(tag_name) if tag_name is not None else None,
+            )
+            run.did(changed)
+        return changed
+
     try:
-        return await asyncio.to_thread(
-            idx_tagmut.apply_tag_mutation,
-            index_path=index_path,
-            annotations_dir=annotations_dir,
-            accounts_dir=accounts_dir,
-            device=device,
-            actor=actor,
-            action=action,
-            tags=tags,
-            entity_id=str(entity_id) if entity_id is not None else None,
-            old_name=str(old_name) if old_name is not None else None,
-            new_name=str(new_name) if new_name is not None else None,
-            tag_name=str(tag_name) if tag_name is not None else None,
-        )
+        return await asyncio.to_thread(change)
     except PermissionError as exc:
         raise PermissionDeniedException(str(exc)) from exc
     except idx_query.AmbiguousPrefixError:  # Answered by the app, with what the name fits.

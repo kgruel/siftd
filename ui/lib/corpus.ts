@@ -22,6 +22,8 @@ export function configure(api: string): void {
  * may not. An id that fits several conversations carries `several`, and which
  * they are. The view reads it as `failure(x).code`.
  */
+const NO_INDEX: Readonly<Record<string, string>> = { making_index: 'making', index_not_made: 'unmade', newer_index: 'behind' };
+
 export class Refusal extends Error {
   readonly status: number;
   readonly reason: string;
@@ -36,7 +38,7 @@ export class Refusal extends Error {
     this.kind = kind;
     this.total = total;
     this.several = several;
-    this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : several ? 'several' : '';
+    this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : several ? 'several' : NO_INDEX[kind] ?? '';
   }
 }
 
@@ -183,7 +185,8 @@ const edition = (list: Conversation[], tag: string): Edition => {
 async function readList(): Promise<void> {
   const since = erasures;
   const response = await send(LIST, { cache: 'no-cache' }, CORPUS_WAIT);
-  if (!response.ok) throw refused(response.status, LIST);
+  // It says so when there is no index to list from, and whether it is making one.
+  if (!response.ok) throw refused(response.status, LIST, '', null, String((response.status === 503 ? await response.json().catch(() => null) : null)?.kind ?? ''));
   const tag = response.headers.get('etag') ?? '';
   // Known by its name: its body need not be read again.
   const known = tag === '' ? null : [shown, waiting].find((e) => e?.tag === tag);

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import json
 import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -38,7 +38,8 @@ from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.capture.exchange import Store
 from siftd.config import device_name as default_device_name
-from siftd.config import get_config, load_config, set_config, without_secrets
+from siftd.config import embeds_new, harnesses
+from siftd.ids import parse_session_ref
 from siftd.index import (
     EmbedderConfigError,
     IndexBusyError,
@@ -57,8 +58,10 @@ from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
 from siftd.index.stamp import WholeReason
+from siftd.index.tags import NO_TAGS_ASKED, TagFilter
 from siftd.paths import local_tz
 from siftd.peek import LAST_TURNS, RECENT, find_live_session, read_live_session
+from siftd.surface import journal
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -67,6 +70,7 @@ from siftd.surface.doctor import (
     examine,
     left_out,
     no_account,
+    no_such_keys,
     not_captured,
     not_recognized,
     unread,
@@ -74,12 +78,16 @@ from siftd.surface.doctor import (
     why_the_whole_index,
 )
 from siftd.surface.erase import CannotErase, erase_conversation
-from siftd.surface.render import render_markdown
+from siftd.surface.render import counted, render_markdown
 from siftd.surface.when import bound
 
 _SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
 _BEFORE = "Active before this day or time, written as for since"
 _TAKES_IN = "`siftd ingest` takes a session in once it has been quiet for 15 minutes"
+_TAG = "Has this tag, or one of several; shell: is every tag that begins so"
+_ALL_TAGS = "Has all of these tags"
+_NO_TAG = "Has none of these tags"
+_EMBED = "Make vectors, for search by meaning, for all that has none; or make none (else as embed.auto_index says)"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -152,20 +160,25 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
     return Vault(ctx.vault_dir, _vault_device(ctx.device))
 
 
-def _not_taken_in(ctx: CallContext) -> dict[str, Any]:
-    """For an answer with nothing in it: what of this machine's logs siftd has not taken in, so that nobody takes
-    "not here yet" for "never". Nothing where no log is captured into the vault: in a backup, or on a server."""
+def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) -> Answer[dict[str, Any]]:
+    """An answer with nothing in it says what of this machine's logs siftd has not taken in, so that nobody takes "not
+    here yet" for "never"; but nothing where no log is captured into the vault: in a backup, or on a server."""
     if in_backup(ctx.vault_dir) or not (ctx.vault_dir / "vault.json").is_file():
-        return {}
-    waiting, running = capture_vault.logs_since_capture(ctx.vault_dir, _vault_device(ctx.device), now=time.time())
-    return {"not_taken_in": {"logs": waiting, "still_written": running}}
+        return Answer(data=data, remainder=notes)
+    try:
+        there = harnesses(ctx.config_path)
+    except ValueError as exc:  # and so nothing is taken in
+        return Answer(data=data, remainder=(*notes, Remainder(kind="harness-settings", note=str(exc))))
+    device = _vault_device(ctx.device)
+    waiting, running = capture_vault.logs_since_capture(there, ctx.vault_dir, device, now=time.time())
+    return Answer(data={**data, "not_taken_in": {"logs": waiting, "still_written": running}}, remainder=notes)
 
 
-def _tags_that_wait(ctx: CallContext, tag: str | None = None) -> tuple[Remainder, ...]:
-    """What a list of tags, or of what has ``tag``, leaves out: a conversation can be tagged before it is indexed."""
+def _tags_that_wait(ctx: CallContext, tags: TagFilter = NO_TAGS_ASKED) -> tuple[Remainder, ...]:
+    """What a list of tags, or of what ``tags`` keep, leaves out: a conversation can be tagged before it is indexed."""
     try:
         count = idx_tagmut.tagged_and_not_indexed(
-            ctx.index_path, ctx.annotations_dir, ctx.device, tag=tag, since=datetime.now(UTC) - timedelta(days=1)
+            ctx.index_path, ctx.annotations_dir, ctx.device, tags=tags, since=datetime.now(UTC) - timedelta(days=1)
         )
     except UnreadableAccount:  # which `siftd doctor` tells of
         return ()
@@ -186,35 +199,11 @@ def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
     )
 
 
-def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
-    if not name:
-        return HARNESSES
-    by_name = {h.name: h for h in HARNESSES}
-    if name not in by_name:
-        raise BadInput(f"unknown harness {name!r}; expected one of: {', '.join(sorted(by_name))}")
-    return (by_name[name],)
-
-
-def _select_harness_for_path(path: Path, name: str | None) -> Harness:
-    if name:
-        return _resolve_harnesses(name)[0]
-    for harness in HARNESSES:
-        if harness.claims(path):
-            return harness
-    raise BadInput(f"could not infer harness for {path}; pass --harness explicitly")
-
-
-def _parse_config_value(raw: str) -> Any:
-    s = raw.strip()
-    if s.lower() in ("true", "false"):
-        return s.lower() == "true"
-    try:
-        parsed = json.loads(s)
-        if isinstance(parsed, (int, float, bool, list, dict)):
-            return parsed
-    except ValueError:
-        pass
-    return raw
+def _harness_of(ctx: CallContext, path: Path) -> Harness:
+    """The harness that wrote ``path``. One that is turned off is not passed over for another that would do."""
+    if (name := next((harness.name for harness in HARNESSES if harness.claims(path)), None)) is None:
+        raise BadInput(f"could not infer harness for {path}; pass --harness explicitly")
+    return harnesses(ctx.config_path, name=name)[0]
 
 
 def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> dict[str, Any]:
@@ -223,6 +212,7 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
         "vault_dir": str(vault.root),
         "device": vault.device,
         "captured": len(results),
+        "new": sum(r.primary.bytes > 0 for r in results),
         "results": [
             {
                 "source": r.source,
@@ -275,8 +265,22 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     yield from map(no_account, unknown)
 
 
+def _must_embed(ctx: CallContext) -> None:
+    """Refuse ``--embed`` before anything is done where there is nothing that makes vectors."""
+    if resolve_embedder(ctx.config_path) is None:
+        raise BadInput(
+            "nothing makes vectors yet: `siftd install embed-local`, then `siftd config set embed.backend fastembed`"
+        )
+
+
 def _run_rebuild(
-    ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False, survey: bool = False
+    ctx: CallContext,
+    *,
+    atlas: bool,
+    include_legacy: bool,
+    embed: bool | None = None,
+    incremental: bool = False,
+    survey: bool = False,
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
     unreadable: dict[str, str] = {}
     remainders = tuple(_spread_erasures(ctx, unreadable))
@@ -284,6 +288,11 @@ def _run_rebuild(
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
     except EmbedderConfigError as exc:
+        remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
+    try:
+        embed_new = embeds_new(ctx.config_path) if embed is None else embed
+    except ValueError as exc:
+        embed_new = False  # nobody's text goes anywhere on a guess
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     legacy_db = ctx.legacy_db if include_legacy else None
     legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db, ctx.config_path) if legacy_db is not None else None
@@ -303,6 +312,7 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
             leave_out=unreadable,
@@ -319,6 +329,7 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
             leave_out=unreadable,
@@ -328,11 +339,12 @@ def _run_rebuild(
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
     if res.unread:
         remainders += (unread(res.unread),)
-    if res.old_vectors_note is not None:
-        remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
+    if res.old_vectors_note is not None:  # may have sqlite's words in it, so that it names what it is about
+        remainders += (Remainder(kind="old-vectors", note=res.old_vectors_note, ids=(str(legacy_vectors),)),)
     return (
         {
             "index_path": str(res.index_path),
+            "logs_read": res.logs_read,
             "sessions_indexed": res.sessions_indexed,
             "from_vault": res.from_vault,
             "from_legacy": res.from_legacy,
@@ -387,14 +399,9 @@ def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
 
 
 def _tag_current(
-    ctx: CallContext, run_from: Iterable[Environ], action: str, entity_id: str | None, tags: tuple[str, ...]
+    ctx: CallContext, run_from: Iterable[Environ], action: str, tags: tuple[str, ...]
 ) -> Answer[dict[str, Any]]:
-    if entity_id is not None:
-        raise BadInput("--current is the conversation this command runs in; give it or an ID, not both")
-    if action not in ("apply", "remove"):
-        raise BadInput(f"--current is for tagging one conversation, and {action!r} changes a tag on all of them")
-    if not tags:
-        raise BadInput("--current requires at least one tag (-t)")
+    own = current_session(run_from)
     data = idx_tagmut.apply_tag_mutation(
         index_path=ctx.index_path,
         annotations_dir=ctx.annotations_dir,
@@ -403,10 +410,16 @@ def _tag_current(
         actor=ctx.actor,
         action=action,
         tags=tags,
-        own_ref=current_session(run_from),
+        own_ref=own,
     )
+    if data["indexed"]:
+        return Answer(data=data)
     note = "the conversation is not in the index yet; the next 'siftd ingest' that finds it shows it with its tags"
-    return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
+    try:
+        harnesses(ctx.config_path, name=parse_session_ref(own)[0])
+    except ValueError as exc:
+        note = f"the conversation is not in the index, and siftd does not take it in: {exc}"
+    return Answer(data=data, remainder=(Remainder(kind="not-indexed", note=note),))
 
 
 _TURNS = re.compile(r"(?=.*\d)([+-]?\d+)?:([+-]?\d+)?")
@@ -444,9 +457,9 @@ def _turns_alone(turns: str) -> dict[str, Any]:
     return {"anchor": "from_start", "window_start": first, "window_end": last}
 
 
-def _show_running(session_id: str) -> Answer[dict[str, Any]]:
+def _show_running(ctx: CallContext, session_id: str) -> Answer[dict[str, Any]]:
     """How the log of a session ends that is not in the index, as `siftd peek` reads it."""
-    if (found := find_live_session(session_id, since_seconds=RECENT)) is None:
+    if (found := find_live_session(session_id, harnesses(ctx.config_path), since_seconds=RECENT)) is None:
         raise NotFound(f"conversation not found: {session_id}")
     harness, session = found
     session, turns = read_live_session(harness, session.path, last_n=LAST_TURNS, target_session_id=session.session_id)
@@ -481,6 +494,10 @@ def translate_error(exc: Exception) -> Failure | None:
     return None
 
 
+def changes_the_archive(op: Op) -> bool:
+    return op.kind == "command"
+
+
 def build_faces(default_context: CallContext | None = None) -> Faces:
     """Construct the siftd :class:`faceplate.Faces` catalog.
 
@@ -503,6 +520,20 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             return caller.context
         return default_context if default_context is not None else default_call_context(actor=caller.face)
 
+    def noted(op: Op) -> Op:
+        """``op``, with each run of it in the log of what siftd did, whichever face runs it."""
+
+        @functools.wraps(op.fn)
+        def does(**given: Any) -> Answer[Any]:
+            if op.name == "tag" and not any(given[name] for name in op.names - {"action"}):
+                return op.fn(**given)  # it lists the tags
+            with journal.run(op.name, _ctx(given[op.caller or ""]).index_path) as run:
+                answer = op.fn(**given)
+                run.did(answer.data, answer.remainder)
+            return answer
+
+        return replace(op, fn=does)
+
     def capture_op(
         harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
         path: Annotated[str | None, Arg(help="Capture one specific session file path")] = None,
@@ -517,15 +548,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         failed: list[capture_vault.NotCaptured] = []
         if path is not None:
             target = Path(path).expanduser()
-            res = capture_vault.capture_source(
-                vault, _select_harness_for_path(target, harness), target, idle_after=idle_after, force=force
-            )
+            wrote = harnesses(ctx.config_path, name=harness)[0] if harness else _harness_of(ctx, target)
+            res = capture_vault.capture_source(vault, wrote, target, idle_after=idle_after, force=force)
             return Answer(data=_cap_summary(vault, [res]))
         return Answer(
             data=_cap_summary(
                 vault,
                 capture_vault.capture_all(
-                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force, failed=failed
+                    vault,
+                    harnesses=harnesses(ctx.config_path, name=harness or None),
+                    idle_after=idle_after,
+                    force=force,
+                    failed=failed,
                 ),
             ),
             remainder=_with_not_captured(failed),
@@ -572,7 +606,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if done.also_kept_by:
                 others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
                 kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
-            _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
+            remainders = update_index_of(ctx)
             return Answer(
                 data={"erased": list(done.ids)},
                 remainder=(*kept, *remainders),
@@ -598,13 +632,16 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     def rebuild_op(
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
+        embed: Annotated[bool | None, Arg(help=_EMBED)] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
         ctx = _ctx(caller)
+        if embed:
+            _must_embed(ctx)
         refuse_early(ctx.index_path)
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False, over_newer=True)
-        data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy)
+        data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, embed=embed)
         if first_with:
             remainders += (after_the_first_index(data["from_legacy"], first_with, captured=False),)
         return Answer(data=data, remainder=_with_not_recognized(data, remainders))
@@ -616,24 +653,27 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         survey: Annotated[bool, Arg(help="Draw the atlas anew once a new survey of it is due")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
+        embed: Annotated[bool | None, Arg(help=_EMBED)] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Take in what is new: capture the harnesses' logs, and bring the index up to date."""
         ctx, cap_summary = _ctx(caller), None
+        if embed:
+            _must_embed(ctx)
         refuse_early(ctx.index_path)
         failed: list[capture_vault.NotCaptured] = []
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
-            harnesses = _resolve_harnesses(harness)
+            looked_for = harnesses(ctx.config_path, name=harness or None)
         first = not ctx.index_path.exists()
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=not skip_capture)
         if not skip_capture:
             cap_summary = _cap_summary(
-                vault, capture_vault.capture_all(vault, harnesses=harnesses, force=force, failed=failed)
+                vault, capture_vault.capture_all(vault, harnesses=looked_for, force=force, failed=failed)
             )
         index_data, remainders = _run_rebuild(
-            ctx, atlas=atlas, include_legacy=include_legacy, incremental=True, survey=survey
+            ctx, atlas=atlas, include_legacy=include_legacy, embed=embed, incremental=True, survey=survey
         )
         if first_with:
             remainders += (after_the_first_index(index_data["from_legacy"], first_with, captured=not skip_capture),)
@@ -641,7 +681,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             index_data["first_index"] = True
         return Answer(
             data={"capture": cap_summary, "index": index_data},
-            remainder=(*_with_not_captured(failed), *_with_not_recognized(index_data, remainders)),
+            remainder=(
+                *_with_not_captured(failed),
+                *_with_not_recognized(index_data, remainders),
+                *no_such_keys(ctx.config_path),
+            ),
         )
 
     def doctor_op(caller: Caller = Caller("python")) -> Answer[dict[str, Any]]:
@@ -655,6 +699,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 accounts_dir=ctx.accounts_dir,
                 legacy_db=ctx.legacy_db,
                 device=ctx.device,
+                config_path=ctx.config_path,
             )
         )
 
@@ -663,10 +708,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
-        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
+        tag: Annotated[tuple[str, ...], Arg(short="-t", help=_TAG)] = (),
+        all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
+        no_tag: Annotated[tuple[str, ...], Arg(help=_NO_TAG)] = (),
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
+        wrote: Annotated[
+            str | None, Arg(help="Only those that changed this file: the end of its path, as retry.py or core/retry.py")
+        ] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
         visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
         set_aside: Annotated[bool, Arg(help="List warm-ups, prompt guesses and unanswered prompts too")] = False,
@@ -675,19 +725,20 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """List conversations, the newest first: when, in which project, and what each is called."""
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
-        ctx = _ctx(caller)
-        listed = partial(
+        ctx, tags = _ctx(caller), TagFilter(tag, all_tags, no_tag)
+        listed = functools.partial(
             idx_query.list_conversations,
             ctx.index_path,
             workspace=workspace,
             model=model,
             harness=harness,
             owner=owner,
-            tag=tag,
+            tags=tags,
             since=bound(since, local_tz()),
             before=bound(before, local_tz()),
             active=True,
             search=search,
+            wrote=wrote,
         )
 
         def titled(**of: Any) -> dict[str, Any]:
@@ -700,22 +751,25 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         def answer(data: dict[str, Any], *notes: Remainder) -> Answer[dict[str, Any]]:
             rows = data["conversations"]
             if not rows:
-                return Answer(data={**data, **_not_taken_in(ctx)}, remainder=notes)
+                return _nothing_found(data, ctx, *notes)
             if n and len(rows) > n:
                 more = f"these are the newest {n} and there are more: -n {5 * n} lists more, -n 0 all"
                 return Answer(data={**data, "conversations": rows[:n]}, remainder=(Remainder("more", more), *notes))
             return Answer(data=data, remainder=notes)
 
         # A tag filter that one of theirs answers to asks for them.
-        if set_aside or (tag and any(t.startswith(tag) if tag.endswith(":") else t == tag for t in ASIDE_TAGS)):
-            return answer(titled(), *_tags_that_wait(ctx, tag))
+        waiting = _tags_that_wait(ctx, tags) if any(tags) else ()
+        if set_aside or any(TagFilter((name,)).keeps(ASIDE_TAGS) for name in (*tag, *all_tags)):
+            return answer(titled(), *waiting)
         hidden = len(listed(n=0, aside=True, fields=frozenset({"id"}))["conversations"])
         note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
         aside = (Remainder(kind="set-aside", note=note, count=hidden),) if hidden else ()
-        return answer(titled(aside=False), *aside, *(_tags_that_wait(ctx, tag) if tag else ()))
+        return answer(titled(aside=False), *aside, *waiting)
 
     def show_op(
-        session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
+        session_id: Annotated[
+            str, Arg(help="A conversation's ID, or the beginning of one; the ID of an event shows the turn it is in")
+        ],
         thinking: Annotated[bool, Arg(help="Include model thinking blocks")] = False,
         tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
         metrics: Annotated[bool, Arg(help="Include per-turn metrics and shell tool tags")] = False,
@@ -736,22 +790,33 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Read a conversation, or a few turns of it, by its ID or the beginning of one."""
         ctx = _ctx(caller)
         window = _window(at_turn=at_turn, around=around, from_end=from_end, turns=turns)
-        data = idx_query.get_conversation_detail(
+        detail = functools.partial(
+            idx_query.get_conversation_detail,
             ctx.index_path,
-            session_id,
             include_thinking=thinking,
             include_tool_content=tools,
-            visible=frozenset({"metrics"}) if metrics else frozenset(),
-            **window,
+            visible=frozenset({"lineage", "metrics"} if metrics else {"lineage"}),
         )
+        data = detail(session_id, **window)
+        if data is None and (event := idx_query.turn_of_event(ctx.index_path, session_id)):
+            if at_turn is not None or around is not None or from_end:
+                raise BadInput(f"{session_id} is an event, in turn {event[1]} of {event[0]}: it says itself which turn")
+            window = _window(at_turn=event[1], around=None, from_end=False, turns=turns)
+            data = detail(event[0], **window)
         if data is None:
-            return _show_running(session_id)
+            return _show_running(ctx, session_id)
         if window and not data["conversation"]["turns"]:
             raise BadInput(f"no turns in {turns}: the conversation has 0 to {data['conversation']['turn_count'] - 1}")
         return Answer(data=data)
 
     def search_op(
-        q: Annotated[str, Arg(positional=True, help='A few telling words, or "a phrase" in quotes, or prefix*')] = "",
+        q: Annotated[
+            str,
+            Arg(
+                positional=True,
+                help='A few telling words, "a phrase" in quotes, or prefix*; OR and NEAR are words like others',
+            ),
+        ] = "",
         mode: Annotated[
             Literal["auto", "fts", "semantic", "hybrid"],
             Arg(
@@ -771,7 +836,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
         owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
-        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
+        tag: Annotated[tuple[str, ...], Arg(short="-t", help=_TAG)] = (),
+        all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
+        no_tag: Annotated[tuple[str, ...], Arg(help=_NO_TAG)] = (),
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         caller: Caller = Caller("python"),
@@ -795,7 +862,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             model=model,
             harness=harness,
             owner=owner,
-            tag=tag,
+            tags=TagFilter(tag, all_tags, no_tag),
             since=bound(since, local_tz()),
             before=bound(before, local_tz()),
             log=True,
@@ -804,7 +871,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
         hits = found["results"]
         if not hits:
-            return Answer(data={**found, **_not_taken_in(ctx)}, remainder=remainders)
+            return _nothing_found(found, ctx, *remainders)
         whole = [hit for hit in hits if hit.get("all_words", True)]
         if n is None and len(whole) < len(hits) and any(not hit.get("searched_siftd") for hit in whole):
             found |= {"results": whole, "result_count": len(whole)}
@@ -812,28 +879,32 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         return Answer(data=found, remainder=remainders)
 
     def tag_op(
-        action: Annotated[
-            Literal["apply", "remove", "rename", "delete"], Arg(short="-a", help="Annotation action")
-        ] = "apply",
-        entity_id: Annotated[str | None, Arg(short="-e", help="Target session ID, canonical ref, or prefix")] = None,
-        tags: Annotated[tuple[str, ...], Arg(short="-t", help="Tag name(s) to apply or remove")] = (),
+        action: Annotated[Literal["apply", "remove", "rename", "delete"], Arg(help="Annotation action")] = "apply",
+        entity_id: Annotated[str | None, Arg(help="Target session ID, canonical ref, or prefix")] = None,
+        tags: Annotated[tuple[str, ...], Arg(help="Tag name(s) to apply or remove")] = (),
         old_name: Annotated[str | None, Arg(help="Existing tag name (for rename)")] = None,
         new_name: Annotated[str | None, Arg(help="Replacement tag name (for rename)")] = None,
         tag_name: Annotated[str | None, Arg(help="Tag name (for delete)")] = None,
+        force: Annotated[bool, Arg(help="Delete a tag also where conversations have it")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Put tags on a conversation or take them off, or rename or delete a tag; with nothing named, list the tags."""
         ctx = _ctx(caller)
         if ctx.run_from is not None:
-            return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
+            return _tag_current(ctx, ctx.run_from, action, tags)
         if action == "apply" and not (entity_id or tags):
             return Answer(data=idx_query.list_tags(ctx.index_path), remainder=_tags_that_wait(ctx))
         if action in ("apply", "remove") and (not entity_id or not tags):
-            raise BadInput("say which conversation, and which tag: `siftd tag ID review`, or `--current` for this one")
+            raise BadInput(f"action {action!r} requires entity_id and tags")
         if action == "rename" and (not old_name or not new_name):
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
             raise BadInput("action 'delete' requires tag_name")
+        if action == "delete" and not force:
+            there = {row["name"]: row["conversation_count"] for row in idx_query.list_tags(ctx.index_path)["tags"]}
+            if has := there.get(tag_name):
+                have = f"{counted(has, 'conversation')} {'has' if has == 1 else 'have'}"
+                raise BadInput(f"{have} the tag {tag_name}: --force deletes it")
         data = dict(
             idx_tagmut.apply_tag_mutation(
                 index_path=ctx.index_path,
@@ -859,7 +930,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
         format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
-        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag when no IDs are given")] = None,
+        tag: Annotated[tuple[str, ...], Arg(short="-t", help=f"When no IDs are given: {_TAG}")] = (),
+        all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
+        no_tag: Annotated[tuple[str, ...], Arg(help=_NO_TAG)] = (),
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to export when filtering")] = 10,
@@ -876,7 +949,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     ctx.index_path,
                     n=n,
                     workspace=workspace,
-                    tag=tag,
+                    tags=TagFilter(tag, all_tags, no_tag),
                     since=bound(since, local_tz()),
                     before=bound(before, local_tz()),
                     active=True,
@@ -925,34 +998,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             )
         )
 
-    def config_op(
-        key: Annotated[str | None, Arg(positional=True, help="Dotted config key (omit to show full config)")] = None,
-        value: Annotated[str | None, Arg(help="Value to write for key in config.toml")] = None,
-        caller: Caller = Caller("python"),
-    ) -> Answer[dict[str, Any]]:
-        """Read or update siftd configuration keys in config.toml.
-
-        A secret is shown as "(set)", not as what it is, unless it is asked for by its own key.
-        """
-        ctx = _ctx(caller)
-        if value is not None:
-            if not key:
-                raise BadInput("cannot set a config value without a key")
-            parsed = _parse_config_value(value)
-            path = str(set_config(key, parsed, path=ctx.config_path))
-            return Answer(data={"key": key, "value": without_secrets(parsed, key), "path": path})
-        if key is not None:
-            sentinel = object()
-            found = get_config(key, default=sentinel, path=ctx.config_path)
-            value = None if found is sentinel else found
-            if isinstance(value, (dict, list)):  # one secret asked for by name is given
-                value = without_secrets(value, key)
-            return Answer(data={"key": key, "found": found is not sentinel, "value": value})
-        data = {"config": without_secrets(load_config(ctx.config_path))}
-        if ctx.tell is not None and not data["config"]:
-            data["path"] = str(ctx.config_path or siftd_paths.config_file())
-        return Answer(data=data)
-
     ops: tuple[Op, ...] = (
         command(capture_op, name="capture", idempotent=True, destructive=False),
         command(erase_op, name="erase", idempotent=True, destructive=True),
@@ -965,9 +1010,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         command(tag_op, name="tag", idempotent=True, destructive=False),
         query(export_op, name="export"),
         query(stats_op, name="stats"),
-        command(config_op, name="config", idempotent=True, destructive=False),
     )
-    return Faces(name="siftd", ops=ops, translate=translate_error)
+    return Faces(
+        name="siftd", ops=tuple(noted(op) if changes_the_archive(op) else op for op in ops), translate=translate_error
+    )
 
 
-__all__ = ["CallContext", "build_faces", "default_call_context", "translate_error"]
+__all__ = ["CallContext", "build_faces", "changes_the_archive", "default_call_context", "translate_error"]

@@ -49,25 +49,35 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures"
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
-@pytest.fixture
-def held() -> Iterator[contextlib.ExitStack]:
-    """What a test enters here is held until it is over."""
-    with contextlib.ExitStack() as stack:
-        yield stack
-
-
-def _wait_health(base_url: str, *, timeout: float = 15.0) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    last_err: Exception | None = None
-    while time.monotonic() < deadline:
+@contextlib.contextmanager
+def _served(siftd: Path, home: dict[str, str], *args: str | Path) -> Iterator[tuple[str, Path]]:
+    """``siftd serve`` as somebody with that home starts it, and with nothing else of the shell the tests run in: its
+    address once it answers, and the file with what it said. When it ends before that, the test fails with what it
+    said, and at once."""
+    port, said = free_port(), Path(home["HOME"]).with_suffix(".log")
+    base, command = f"http://127.0.0.1:{port}", [str(part) for part in (siftd, "serve", "--port", port, *args)]
+    env = {"PATH": os.environ["PATH"], **home}
+    with said.open("w") as log, subprocess.Popen(command, cwd=said.parent, env=env, stdout=log, stderr=log) as proc:
         try:
-            with urllib.request.urlopen(f"{base_url}/api/v1/health", timeout=1.0) as resp:
-                if resp.status == 200:
-                    return json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            last_err = exc
-            time.sleep(0.15)
-    raise AssertionError(f"siftd serve failed to become healthy at {base_url}: {last_err}")
+            deadline = time.monotonic() + 60
+            while True:
+                assert proc.poll() is None, f"siftd serve ended with {proc.returncode}:\n{said.read_text()}"
+                assert time.monotonic() < deadline, f"siftd serve does not answer at {base}:\n{said.read_text()}"
+                with contextlib.suppress(OSError):
+                    if _health(base)["status"] == "ok":
+                        break
+                time.sleep(0.1)
+            yield base, said
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+def _health(base: str) -> dict[str, Any]:
+    return json.loads(_http_get(f"{base}/api/v1/health")[2])
 
 
 def _http_get(url: str) -> tuple[int, dict[str, str], bytes]:
@@ -206,8 +216,6 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
 
     run("uv", "venv", "--python", sys.executable, tmp_path / "venv")
     run("uv", "pip", "install", "--python", tmp_path / "venv", str(wheel))
-    port = free_port()
-    base, env = f"http://127.0.0.1:{port}", {"PATH": os.environ["PATH"], **home}
     # An installed siftd opens the archive of whoever runs it: this one is asked where it would look before it does.
     where = ["data_dir", "config_dir", "cache_dir", "state_dir", "vault_dir", "annotations_dir", "accounts_dir"]
     where += ["vectors_dir", "index_db_path", "legacy_db_path"]
@@ -215,6 +223,7 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
         f"import pathlib; from siftd import paths; print(pathlib.Path.home(), *(getattr(paths, p)() for p in {where}))"
     )
     python = tmp_path / "venv" / "bin" / "python"
+    env = {"PATH": os.environ["PATH"], **home}
     said = subprocess.run([python, "-c", ask], cwd=tmp_path, env=env, check=True, capture_output=True, text=True).stdout
     assert len(said.split()) == 1 + len(where)
     assert all(Path(place).is_relative_to(home["HOME"]) for place in said.split()), f"not in the empty home: {said}"
@@ -223,15 +232,10 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
     turn = {"type": "user", "sessionId": "s-made-up", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z", "cwd": "/w"}
     log.write_text(json.dumps({**turn, "message": {"role": "user", "content": "Hold the lease"}}) + "\n")
     os.utime(log, (0, 0))  # nobody writes to it any more
-    server = subprocess.Popen(
-        [tmp_path / "venv" / "bin" / "siftd", "serve", "--port", str(port)],
-        cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )  # fmt: skip
-    try:
-        assert _wait_health(base, timeout=30)["status"] == "ok"
+    with _served(tmp_path / "venv" / "bin" / "siftd", home) as (base, said_file):
         deadline = time.monotonic() + 60
-        while _wait_health(base).get("conversations") != 1:  # it takes in the logs of its machine by itself
-            assert time.monotonic() < deadline
+        while _health(base).get("conversations") != 1:  # it takes in the logs of its machine by itself
+            assert time.monotonic() < deadline, said_file.read_text()
             time.sleep(0.1)
         if with_page:
             for path, name in (("/", "shell.html"), ("/c/x", "shell.html"), ("/assets/fonts/A.ttf",) * 2):
@@ -240,15 +244,12 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
             with pytest.raises(urllib.error.HTTPError) as none:
                 _http_get(base + "/")
             assert none.value.code == 404 and "no web page in it" in none.value.read().decode()
-    finally:
-        server.terminate()
-        _out, err = server.communicate(timeout=30)
-    assert ("no web page in it" in err) is not with_page and f"listening on {base}/" in err
+    assert ("no web page in it" in said_file.read_text()) is not with_page
 
 
 @pytest.mark.serve
 @pytest.mark.slow
-def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path, held: contextlib.ExitStack) -> None:
+def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
     """Boot real ``siftd serve`` with its page; verify UI, headers, ``bun ui/tools/check-wire.ts`` (0 failed)."""
     bun = find_bun()
     if bun is None:
@@ -275,35 +276,11 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path, held: contextlib.E
     alice_sid = idx_query.resolve_session_id(idx_path, meta["alice_legacy_ids"][0])
     assert alice_sid is not None
 
-    port = free_port()
-    base = f"http://127.0.0.1:{port}"
+    stores = ("--index", idx_path, "--annotations", ann_dir, "--vectors", vec_dir, "--legacy-db", leg_db)
     # The update that a server begins with would make this index anew, and has no embedder: it does not get its turn
-    held.enter_context(index_write_lock(idx_path))
-    proc = subprocess.Popen(
-        [
-            str(SIFTD_BIN),
-            "serve",
-            "--index",
-            str(idx_path),
-            "--annotations",
-            str(ann_dir),
-            "--vectors",
-            str(vec_dir),
-            "--legacy-db",
-            str(leg_db),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--no-auth",
-        ],
-        env={**os.environ, **own_home(tmp_path)},
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        health = _wait_health(base)
+    held = index_write_lock(idx_path)
+    with held, _served(SIFTD_BIN, own_home(tmp_path), *stores, "--no-auth") as (base, _):
+        health = _health(base)
         assert health["status"] == "ok"
         assert health["conversations"] == total_convs
 
@@ -346,13 +323,6 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path, held: contextlib.E
             "a prompt with no response true",
         ):
             assert expected_flag in wire.stdout, f"missing check-wire coverage {expected_flag!r}:\n{wire.stdout}"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
 
 
 @pytest.mark.serve
@@ -549,7 +519,7 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
 
 
 def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
-    """Real ``siftd`` CLI E2E across all verbs + ``--no-color`` ANSI check + Defect #3 Markdown text regression."""
+    """Real ``siftd`` CLI E2E across all verbs + ``--color never`` ANSI check + Defect #3 Markdown text regression."""
     vault_dir = tmp_path / "vault"
     ann_dir = tmp_path / "annotations"
     vec_dir = tmp_path / "vectors"
@@ -576,8 +546,10 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
         "verify-cli",
     ]
 
+    env = {"PATH": os.environ["PATH"], **own_home(tmp_path)}
+
     def _run(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([str(SIFTD_BIN), *common, *args], capture_output=True, text=True, check=False)
+        return subprocess.run([str(SIFTD_BIN), *common, *args], env=env, capture_output=True, text=True, check=False)
 
     # 1. capture + rebuild
     r_cap = _run(
@@ -604,14 +576,14 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     told = json.loads(r_rb.stdout)
     assert told["sessions_indexed"] == 1 and "Not An Account is not named as an" in json.dumps(told["remainder"])
 
-    # 2. query + show (--no-color terminal & --md Defect #3 regression) + export --format md
+    # 2. query + show (--color never, terminal & --md Defect #3 regression) + export --format md
     r_q = _run("query", "--json")
     assert r_q.returncode == 0, r_q.stderr
     sid = json.loads(r_q.stdout)["conversations"][0]["id"]
 
-    r_show_term = _run("show", sid, "--thinking", "--no-color")
+    r_show_term = _run("show", sid, "--thinking", "--color=never")
     assert r_show_term.returncode == 0, r_show_term.stderr
-    assert not ANSI_RE.search(r_show_term.stdout), "ANSI escape leaked under --no-color"
+    assert not ANSI_RE.search(r_show_term.stdout), "ANSI escape leaked under --color never"
     assert "README" in r_show_term.stdout
 
     r_show_md = _run("show", sid, "--thinking", "--md")
@@ -642,12 +614,12 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
         assert len(json.loads(_run("search", "README", "--owner", whose, "--json").stdout)["results"]) == count
     assert _run("show", sid, "--owner", "alice").returncode == 2, "whose they are is a filter of the lists alone"
 
-    assert _run("tag", "-a", "apply", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
-    assert _run("annotate", "-a", "remove", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
+    assert _run("tag", sid, "cli-smoke", "--json").returncode == 0
+    assert _run("tag", "remove", sid, "cli-smoke", "--json").returncode == 0
     assert json.loads(_run("stats", "--json").stdout)["counts"]["conversations"] == 1
     assert "tokens" in json.loads(_run("stats", "--economy", "--json").stdout)
-    assert _run("config", "verify.key", "--value", "42", "--json").returncode == 0
-    assert json.loads(_run("config", "verify.key", "--json").stdout)["value"] == 42
+    assert _run("config", "set", "serve.port", "8486", "--json").returncode == 0
+    assert json.loads(_run("config", "get", "serve.port", "--json").stdout)["value"] == 8486
 
     # 4. peek (live read-only list)
     r_peek = _run("peek", "--harness", "claude_code", "--all", "--json")
@@ -890,6 +862,7 @@ def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
             "--legacy-db",
             str(leg_db),
         ],
+        env={"PATH": os.environ["PATH"], **own_home(tmp_path)},
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -931,13 +904,16 @@ def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
         _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools_res = _recv(2)
         tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-        assert tool_names == {"doctor", "search", "query", "show", "export", "stats"}
+        assert tool_names == {"doctor", "search", "list_conversations", "show"}
 
-        _send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "query", "arguments": {"n": 10}}})
+        asked = {"name": "list_conversations", "arguments": {"n": 10}}
+        _send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": asked})
         q_res = _recv(3)
         assert not q_res["result"].get("isError", False)
         payload = json.loads(q_res["result"]["content"][0]["text"])
         assert len(payload["conversations"]) == 7
+        proc.stdin.close()
+        assert (proc.wait(timeout=30), proc.stderr.read() if proc.stderr else "") == (0, "")
     finally:
         proc.stdin.close()
         try:

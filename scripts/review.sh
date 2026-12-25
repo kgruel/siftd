@@ -64,7 +64,7 @@ for name in sys.argv[1:]:
 # keeps each FAILED summary line's message, which is what tells a pending item from a failure.
 review_lane() {
     local output
-    output=$(SIFTD_GATE_REVIEW=1 COLUMNS=10000 uv run pytest tests/architecture/ -q -n 0 --tb=short -rfE 2>&1) \
+    output=$(SIFTD_GATE_REVIEW=1 COLUMNS=10000 run_pytest tests/architecture/ -q -n 0 --tb=short -rfE 2>&1) \
         && return 0
     local parsed
     parsed=$(

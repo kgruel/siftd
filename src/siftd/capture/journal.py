@@ -103,13 +103,15 @@ def said_lines(bundle: Bundle, refs: Collection[str] | None) -> list[int]:
 
 
 def _grew_at(path: Path) -> float | None:
-    """When the database was last written to, itself or the log beside it; None when it is not there."""
+    """When the database was last written to, itself or the log beside it; None when it is not there. An empty log says
+    nothing: SQLite makes one for whoever only reads."""
     try:
         grew_at = path.stat().st_mtime
     except FileNotFoundError:
         return None
     with contextlib.suppress(FileNotFoundError):
-        grew_at = max(grew_at, path.with_name(f"{path.name}-wal").stat().st_mtime)
+        if (log := path.with_name(f"{path.name}-wal").stat()).st_size:
+            grew_at = max(grew_at, log.st_mtime)
     return grew_at
 
 
