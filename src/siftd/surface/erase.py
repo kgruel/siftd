@@ -199,6 +199,7 @@ def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list
             harness, sid = parse_session_ref(ref)
             source = f"{harness}/{encode_segment(sid)}"
         by, why = _who_and_why(reason)
+        on = on.rstrip("-")  # of the word of a server for some projects, what that is called in config.toml
         one = ErasedLog(at.device, on_one_line(source, _MAX_REASON), on, by, why, part=is_left(at))
         known = found.setdefault((at.device, source), one)
         if known.by is None and by is not None:
