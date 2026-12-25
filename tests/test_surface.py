@@ -2353,9 +2353,14 @@ def test_a_key_of_the_old_release_is_read_or_said_what_took_its_place(tmp_path: 
 def test_the_readme_sets_nothing_that_siftd_does_not_read() -> None:
     readme = (Path(__file__).parents[1] / "README.md").read_text()
     blocks = re.findall(r"^```toml\n(.*?)^```", readme, flags=re.MULTILINE | re.DOTALL)
-    assert len(blocks) >= 4
+    (prices,) = (block for block in blocks if tomllib.loads(block).keys() == {"price"})
+    assert len(blocks) >= 5
     for block in blocks:
-        assert unknown_keys(said := tomllib.loads(block)) == misread(said) == {}, block
+        assert block == prices or unknown_keys(said := tomllib.loads(block)) == misread(said) == {}, block
+    (own := pricing_override_file()).parent.mkdir(parents=True, exist_ok=True)
+    own.write_text(prices)
+    (price,) = tomllib.loads(prices)["price"]
+    assert any(entry._asdict().items() >= price.items() for entry in load_pricing_reference())
 
 
 def test_a_secret_is_shown_only_to_whoever_asks_for_it_by_its_whole_key() -> None:

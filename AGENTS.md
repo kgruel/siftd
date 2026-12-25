@@ -16,6 +16,7 @@ src/siftd/
 ├── ids.py          # Deterministic URL-safe slash-free IDs (s_/e_/w_) + canonical sln refs
 ├── paths.py        # XDG paths (vault, annotations, vectors, index.db, legacy siftd.db and embeddings.db)
 ├── config.py       # ~/.config/siftd/config.toml loader/writer
+├── keys.py         # Every key of config.toml, with its kind, meaning and default: the one list
 ├── pricing.py      # pricing.toml loader + exact (model, serving) -> (model, creator) -> None rules
 ├── annotations.py  # Per-device append-only annotations.jsonl + commutative LWW fold
 ├── data/           # pricing.toml (lifted verbatim)
@@ -39,7 +40,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 - **A log that cannot be read costs only itself, and is said each time:** whoever makes the index reads logs through `siftd.index.reading.LogReader`, a process of its own with a limit of time and memory, never with `decode_vault_source`. What becomes of a log is a row of `source_ledger`. If something was erased from it, nothing else stands in for it: another copy could still say that. What says something of all logs (tags, erasures) hides the account, or stops the run; so does what ails the machine.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
-- **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the skill and plugin generator; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
+- **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the plugin, with its hooks and slash commands, and the generator of both; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
 
 ## Push and pull
 
@@ -59,7 +60,6 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
 
 - **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
-- **`install`/`upgrade`:** kept, and better than the 0.17 ones.
 - **Web chat imports**, reading browser cookies through `jarlift`.
 - **The search log:** which searches ran and which results were opened. With no tuning knobs, it is how the default ranking is judged.
 
