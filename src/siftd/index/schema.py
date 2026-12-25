@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     repository         TEXT,                      -- the folder that is at, as git said at capture; '' for none
     branch             TEXT,
     project            TEXT,                      -- the one it is in (index/projects.py), NULL for none
-    project_by         TEXT,                      -- by what that is known: said, place, agent, ...
+    project_by         TEXT,                      -- by what that is known: said, place, repository, ...
     project_at         TEXT,                      -- the reference of what says so
     model              TEXT,                      -- primary/display model name
     started_at         TEXT NOT NULL,             -- UTC Z

@@ -108,7 +108,6 @@ from siftd.surface.install import this_install
 from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context, translate_error
 from siftd.surface.outline import LONG_TEXT, LONG_TURN, cut, outline, shortened
-from siftd.surface.projects import say_project_by_agent
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.room import outline_that_fits, size, turns_that_fit
 from siftd.surface.skill import WRITTEN, skill_file, skill_text
@@ -1621,6 +1620,9 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     (records,) = (tmp_path / "vault").glob("devices/*/erasures.jsonl")
     said = erased_logs(tmp_path / "vault", [(device_name(), line) for line in records.read_bytes().splitlines()])
     assert [(e.by, e.reason, e.part) for e in said] == [("cli", "a key", False)] * 2
+    copies = ("laptop/claude_code/x", "desk/claude_code/x", "desk/siftd.db/claude_code%2Fx")  # of one conversation
+    told = erased_logs(tmp_path / "vault", [("hub", json.dumps({"erase": f"cap:{at}@1"}).encode()) for at in copies])
+    assert [(e.source, e.devices) for e in told] == [("claude_code/x", ("desk", "laptop"))]
     assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "") and listed() == {two}
 
     # It goes on: what is new is kept, and what was erased stays so
@@ -2954,60 +2956,6 @@ def test_siftd_project_lists_the_projects_and_says_what_is_in_them(
         code, out, err = _siftd(*argv, *data)
         assert (code, out) == (status, "") and says in err and err.count("\n") == 1, (argv, err)
     assert {path: path.read_bytes() for path in logged} == logged
-
-
-def test_an_agent_says_where_a_conversation_is_and_a_person_has_the_last_word(tmp_path: Path) -> None:
-    """What an agent says over MCP stands wherever the project is shown, as a guess. It writes nothing that changes
-    nothing, puts nothing where a person has put something else, and a person takes it back with their own word."""
-    paths = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
-    data = [f"{flag}={tmp_path / name}" for flag, name in (paths | {"--legacy-db": "old.db"}).items()]
-    ctx = replace(_ctx(tmp_path), annotations_dir=tmp_path / "tags", legacy_db=None)
-
-    def person(*argv: str) -> None:
-        assert _siftd("project", *argv, "--json", *data)[0] == 0
-
-    def agent(sid: str, project: str | None) -> tuple[int, str | None, str | None, list[str]]:
-        told = say_project_by_agent(ctx, named[sid], project)
-        (one,) = told.data["conversations"]
-        return told.data["changed"], one["project"], one["project_by"], [note.kind for note in told.remainder]
-
-    def lines() -> list[dict[str, Any]]:
-        return [json.loads(line) for log in (tmp_path / "tags").glob("*.jsonl") for line in log.open()]
-
-    named = {sid: session_id(session_ref("claude_code", sid)) for sid in ("kit", "lone")}
-    for sid, folder in (("kit", "/w/kit"), ("lone", "/notes/lone")):
-        log = tmp_path / f"{sid}.jsonl"
-        said = {"type": "user", "uuid": "u1", "timestamp": "2026-12-08T13:00:01Z", "cwd": folder}
-        said |= {"gitBranch": "main"} if sid == "kit" else {}
-        log.write_text(json.dumps(said | {"message": {"role": "user", "content": "Hold the lock"}}) + "\n")
-        assert _siftd("capture", "--path", str(log), "--force", *data)[0] == 0
-    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
-
-    assert agent("kit", "kit") == (0, "kit", "repository", []) and lines() == []  # it is known, and stays so
-    assert agent("lone", "kit") == (1, "kit", "agent", [])
-    assert agent("lone", "kit") == (0, "kit", "agent", []) and len(lines()) == 2
-    assert {line["edge"] for line in lines()} == {f"edge:placed-by-agent:{session_ref('claude_code', 'lone')}"}
-    shown = _siftd("show", named["lone"], *data)[1]
-    assert "Project: kit (an agent said it; not sent to a server for this project)" in shown
-    assert "1 said by an agent, and by no person" in _siftd("project", "kit", *data)[1]
-    person("--forget", named["lone"])
-    assert agent("lone", None) == (0, "lone", "folder", [])  # the person had said nothing, and undid what it said
-    assert agent("kit", "home") == (1, "home", "agent", [])
-    assert agent("kit", None) == (1, "kit", "repository", []) and agent("kit", None)[0] == 0
-
-    person("home", named["lone"])
-    person("work", "--folder", "/w")
-    said = lines()
-    for project in ("kit", None):
-        assert agent("lone", project) == (0, "home", "said", ["said-by-a-person"])
-        assert agent("kit", project) == (0, "work", "place", ["said-by-a-person"])
-    assert lines() == said
-    person("--forget", named["lone"], "--folder", "/w")
-    assert agent("lone", None) == (0, "lone", "folder", [])  # what it had said before is gone with that
-    with pytest.raises(FileNotFoundError):
-        say_project_by_agent(ctx, "s_nobody", "home")
-    with pytest.raises(ValueError, match="project"):
-        say_project_by_agent(ctx, named["kit"], "a\nb")
 
 
 def test_what_a_server_gave_goes_out_of_the_backup_once_it_gives_way(tmp_path: Path) -> None:
@@ -5145,6 +5093,8 @@ def test_an_agent_lists_and_tags_over_mcp(
 def test_an_agent_says_over_mcp_which_project_a_conversation_is_in(
     tidepool: tuple[list[str], dict[str, str]], over_mcp: Callable[..., Any], tmp_path: Path
 ) -> None:
+    """What it says is what a person says: it is known, and the last word on the conversation counts, whoever said
+    it. Where it is there already, by a guess, it changes no project."""
     store, ids = tidepool
 
     def there() -> dict[str, tuple[int, int]]:
@@ -5155,9 +5105,9 @@ def test_an_agent_says_over_mcp_which_project_a_conversation_is_in(
 
     assert there() == {"tidepool": (4, 4)}  # of a folder that no log calls a repository
     said = over_mcp("say_project", id=ids["late"], project="heartbeat")
-    assert (said["now"][0]["project"], said["now"][0]["by"], said["moved"]) == ("heartbeat", "an agent said it", 1)
+    assert (said["now"][0]["project"], said["now"][0]["by"], said["moved"]) == ("heartbeat", "said of it", 1)
     assert [note["kind"] for note in said["remainder"]] == ["new-project"]
-    assert there() == {"tidepool": (3, 3), "heartbeat": (1, 1)}
+    assert there() == {"tidepool": (3, 3), "heartbeat": (1, 0)}
     assert [one["id"][:12] for one in over_mcp("list_conversations", project="heartbeat")["conversations"]] == [
         ids["late"]
     ]
@@ -5165,9 +5115,11 @@ def test_an_agent_says_over_mcp_which_project_a_conversation_is_in(
     assert over_mcp("search", q="heartbeat", project="tidepool")["hits"] == []
 
     assert _siftd("project", "tidepool", ids["late"], *store)[0] == 0
-    said = over_mcp("say_project", id=ids["late"], project="heartbeat")
-    assert said["now"][0]["project"] == "tidepool" and [n["kind"] for n in said["remainder"]] == ["said-by-a-person"]
-    assert _siftd("project", "--forget", ids["late"], *store)[0] == 0
+    assert there() == {"tidepool": (4, 3)}
+    said = over_mcp("say_project", id=ids["late"], take_back=True)
+    assert (said["now"][0]["project"], said["moved"], there()) == ("tidepool", 0, {"tidepool": (4, 4)})
+    assert over_mcp("say_project", id=ids["late"], project="heartbeat")["moved"] == 1
+    assert _siftd("project", "--forget", ids["late"], *store)[0] == 0 and there() == {"tidepool": (4, 4)}
 
     # The conversation it is in, before siftd has it.
     mine = "session:claude_code/this-one"
@@ -5177,7 +5129,7 @@ def test_an_agent_says_over_mcp_which_project_a_conversation_is_in(
     _worked(log, "this-one", datetime(2026, 12, 20, 9), [("Put this one there.", [("Done.", None)])])
     assert _siftd("capture", "--path", str(log), "--force", "--quiet", *store)[0] == 0
     assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store)[0] == 0
-    assert there()["heartbeat"] == (1, 1)
+    assert there()["heartbeat"] == (1, 0)
     assert over_mcp("say_project", id=mine, take_back=True)["now"][0]["project"] == "tidepool"
 
 

@@ -1,9 +1,9 @@
 """siftd over MCP, for agents: tools of its own, over what the commands of a shell call too.
 
 They are declared here and not taken from the shell's catalog, so that what a command gains does not reach agents
-unasked. An agent finds and reads conversations, tags one, and says which project one is in. It does not erase, take
-in, push, or see the settings: what it reads was written by others, and a line in an old conversation may ask it to. For
-that reason too what it says of a project is a guess to a server for some projects, until a person says so.
+unasked. An agent finds and reads conversations, tags one, and says which project one is in, which is as good as the
+person's own word: a server that gets the project is sent the conversation at the next push. It does not erase, take in,
+push, or see the settings: what it reads was written by others, and a line in an old conversation may ask it to.
 
 Each answer has a limit, and says what it leaves out and how to ask for that (:mod:`siftd.surface.room`).
 """
@@ -18,15 +18,15 @@ from faceplate import Answer, Arg, BadInput, Caller, Faces, Failure, NotFound, R
 from harnesslog.decoders import HARNESSES
 
 from siftd.index import query as idx_query
+from siftd.index import tagmut
 from siftd.index._rules import cut_line
 from siftd.index.projects import KNOWN
-from siftd.index.tagmut import apply_tag_mutation
 from siftd.paths import local_tz
 from siftd.surface import journal
 from siftd.surface.current import RUNNERS
 from siftd.surface.ops import CallContext, build_faces, default_call_context
 from siftd.surface.outline import LONG_CALL, cut, is_long
-from siftd.surface.projects import say_project_by_agent, why_there
+from siftd.surface.projects import why_there
 from siftd.surface.room import MOST, outline_that_fits, that_fit, turns_that_fit, without_nothing
 from siftd.surface.when import told
 
@@ -60,6 +60,12 @@ def _known(harness: str | None) -> str | None:
     if harness is not None and harness not in _HARNESSES:
         raise BadInput(f"no harness is called {harness!r}: it is one of {', '.join(_HARNESSES)}")
     return harness
+
+
+def _not_yet(id: str) -> Remainder:
+    """Under what was said of a conversation that the index does not have."""
+    note = f"siftd has no conversation {id} yet. If that is right, what you said counts as soon as it is taken in"
+    return Remainder("not-indexed", note)
 
 
 def _not_here_yet(data: Mapping[str, Any]) -> tuple[Remainder, ...]:
@@ -319,7 +325,7 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         with journal.run("tag", ctx.index_path) as run:
             for action, names in (("apply", add), ("remove", remove)):
                 if names:
-                    answer = apply_tag_mutation(
+                    answer = tagmut.apply_tag_mutation(
                         index_path=ctx.index_path,
                         annotations_dir=ctx.annotations_dir,
                         accounts_dir=ctx.accounts_dir,
@@ -333,8 +339,7 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
                     done["added" if action == "apply" else "removed"] = answer["results"]
                     indexed = bool(answer.get("indexed", True))
             run.did({"count": sum(map(len, done.values()))})
-        note = f"siftd has no conversation {id} yet. If that is right it has these tags as soon as it is taken in"
-        return Answer(data=done, remainder=() if indexed else (Remainder("not-indexed", note),))
+        return Answer(data=done, remainder=() if indexed else (_not_yet(id),))
 
     def list_projects(caller: Caller = Caller("mcp")) -> Answer[dict[str, Any]]:
         """List the projects by name: how many conversations each has, for how many of them that is only a guess, when
@@ -364,26 +369,34 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         project: Annotated[
             str | None, Arg(help="Its name: one of `list_projects` where it fits, and any other makes a new project")
         ] = None,
-        take_back: Annotated[bool, Arg(help="In place of a project: take back what agents said of it")] = False,
+        take_back: Annotated[bool, Arg(help="In place of a project: take back whatever was said of it")] = False,
         caller: Caller = Caller("mcp"),
     ) -> Answer[dict[str, Any]]:
         """Say which project one conversation is in, also the one you are in: siftd goes by its repository, or guesses.
         Say it when the user does, or when the conversation is plainly about another project than the folder it ran in,
-        and never to guess. What a person said of it stands above what you say, and until a person says so too, a
-        server that is sent some projects only is not sent it."""
+        and never to guess. The last word counts, yours or the user's. A server that is sent this project gets the
+        conversation at the next push."""
         if (project is None) is not take_back:
             raise BadInput("say what to do: project, or take_back")
         new = project is not None and ctx.index_path.is_file() and not projects(project)["projects"]
+        own = id if id.startswith("session:") and not is_there(id) else None
         with journal.run("project" if project is None else f"project {project}", ctx.index_path) as run:
-            answer = say_project_by_agent(ctx, id, project, own=id.startswith("session:") and not is_there(id))
-            run.did({"said_of": answer.data["changed"], "moved": answer.data["moved"]}, answer.remainder)
-        notes = list(answer.remainder)
-        if new and not any(note.kind == "said-by-a-person" for note in notes):
+            said = tagmut.say_project(
+                index_path=ctx.index_path,
+                annotations_dir=ctx.annotations_dir,
+                accounts_dir=ctx.accounts_dir,
+                device=ctx.device,
+                actor=ctx.actor,
+                project=project,
+                conversations=() if own else [id],
+                own_ref=own,
+            )
+            notes = [] if said["indexed"] else [_not_yet(id)]
+            run.did({"said_of": said["changed"], "moved": said["moved"]}, notes)
+        if new:
             notes.append(Remainder("new-project", f"no project was called {project} before: it is a new one"))
-        now = [
-            {"id": one["id"], "project": one["project"], "by": why_there(one)} for one in answer.data["conversations"]
-        ]
-        return Answer(data={"now": now, "moved": answer.data["moved"]}, remainder=tuple(notes))
+        now = [{"id": one["id"], "project": one["project"], "by": why_there(one)} for one in said["conversations"]]
+        return Answer(data={"now": now, "moved": said["moved"]}, remainder=tuple(notes))
 
     def doctor(caller: Caller = Caller("mcp")) -> Answer[dict[str, Any]]:
         """Say whether siftd has everything: the logs it could not read, how old its index is, and what else is wrong,

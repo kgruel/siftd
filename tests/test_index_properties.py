@@ -2068,7 +2068,6 @@ _SAYS_ST = st.lists(
     knows=st.booleans(),
     forged=st.lists(st.tuples(_RAN_ST, st.sampled_from(["laptop", "bench"]), st.booleans()), min_size=1, max_size=4),
     forged_says=_SAYS_ST,
-    by_agents=_SAYS_ST,
 )
 @example(  # One log says that the folder of the other is in another repository, until the server goes on in it.
     own=[_ran(0, repository="/w/diary"), _ran(1, branch="main")],
@@ -2076,7 +2075,6 @@ _SAYS_ST = st.lists(
     knows=True,
     forged=[(_ran(0), "laptop", False)],
     forged_says=[],
-    by_agents=[],
 )
 @example(  # And one says which address that folder has, until a copy that says more stands in its place.
     own=[_ran(0, remote="git@host:me/api.git"), _ran(1, repository="/w/api")],
@@ -2084,7 +2082,6 @@ _SAYS_ST = st.lists(
     knows=True,
     forged=[(_ran(0), "bench", False)],
     forged_says=[],
-    by_agents=[],
 )
 @example(  # And copies that say so much, all together, that no more can be read of them.
     own=[_ran(0), _ran(1)],
@@ -2092,7 +2089,6 @@ _SAYS_ST = st.lists(
     knows=False,
     forged=[(_ran(n), "bench", True) for n in (4, 3, 0, 1)],
     forged_says=[],
-    by_agents=[],
 )
 @settings(max_examples=25, deadline=None)
 def test_a_server_never_widens_what_it_is_sent(
@@ -2101,13 +2097,11 @@ def test_a_server_never_widens_what_it_is_sent(
     knows: bool,
     forged: list[tuple[Ran, str, bool]],
     forged_says: list[AnnotationEvent],
-    by_agents: list[AnnotationEvent],
 ) -> None:
     """Whatever it makes up and gives this machine, in the name of any: conversations, also as more of a log that it
     has or as an agent's of one that it was not sent; where they ran; and lines of who said what is in which project.
     Then it is sent no log, told of no conversation and of no folder that it would not have been before, but for tags
-    of the conversations that are here from nowhere else; and what this machine captured reads as it did. So it is when
-    the agents of this machine say of its conversations what they were talked into.
+    of the conversations that are here from nowhere else; and what this machine captured reads as it did.
 
     Nor is another such server, once the disk is lost and a new one has taken back what that server had, and what the
     one that gets everything had. What it made up is not passed on to that one as this machine's own either."""
@@ -2150,8 +2144,6 @@ def test_a_server_never_widens_what_it_is_sent(
         for device in ("laptop", "bench", "work"):
             append_annotations(work.annotations, device, forged_says)
         pull(store, work, sent_some="work")
-        talked_into = [replace(line, by_agent=True) for line in by_agents if line.target.startswith("session:")]
-        append_annotations(store.annotations, "laptop", talked_into)
         after, still = told(store, "work")
         no_wider(after)
         assert still == read

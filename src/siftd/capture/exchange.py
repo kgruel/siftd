@@ -47,7 +47,7 @@ from typing import BinaryIO, NamedTuple, Protocol
 from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Span, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
-from siftd.annotations import AnnotationEvent, is_said_by_agent, of_another_kind, whole_lines
+from siftd.annotations import AnnotationEvent, of_another_kind, whole_lines
 from siftd.capture.vault import (
     LINE_COSTS,
     MAX_LOG,
@@ -55,6 +55,7 @@ from siftd.capture.vault import (
     Owing,
     beside,
     classify_vault_source,
+    conversation_named,
     drop_erased_beside,
     in_bytes,
     note_received,
@@ -218,9 +219,14 @@ class Moved:
         )
 
     @property
+    def said_in(self) -> frozenset[tuple[str, str]]:
+        """Those of the logs that a conversation is read from, each by its device and its source."""
+        return frozenset((device, source_of(log)) for device, log in self.logs if holds_conversation(log))
+
+    @property
     def sessions(self) -> int:
-        """How many conversations have their log among it."""
-        return sum(holds_conversation(log) for _, log in self.logs)
+        """How many conversations have a log among it, as far as the names of the logs say."""
+        return len({conversation_named(source) for _, source in self.said_in})
 
 
 class Side(Protocol):
@@ -248,11 +254,9 @@ class Chosen:
     def may_hear(self, said: Mapping[str, object]) -> bool:
         """Whether a line of the tag log is for that server: it says something of what the server is meant to hold, and
         no line names a project that is not. A line that takes a project back names none, so that also goes where the
-        server heard what it takes back (:func:`offered`). What an agent says of projects is for no such server."""
+        server heard what it takes back (:func:`offered`)."""
         target, project = str(said.get("target")), said.get("project")
-        if of_another_kind(said) is not None or is_said_by_agent(said):
-            return False
-        if project is not None and project not in self.projects:
+        if of_another_kind(said) is not None or (project is not None and project not in self.projects):
             return False
         kind, name = parse_target(target)
         return target in self.refs or target in self.places or (kind == "project" and name in self.projects)
@@ -1400,8 +1404,7 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     def line_goes(line: bytes) -> bool:
         if chosen is None or chosen.may_hear(said := json.loads(line)):
             return True
-        is_taken_back = "project" in said and said["project"] is None and not is_said_by_agent(said)
-        return is_taken_back and said["target"] in placed_there()
+        return "project" in said and said["project"] is None and said["target"] in placed_there()
 
     @cache
     def placed_there() -> frozenset[str]:
@@ -1648,7 +1651,7 @@ def pull(ours: Store, theirs: Side, *, sent_some: str | None = None) -> Moved:
         left_out=(*moved.left_out, *_left_out("", refused)),
         not_heard=len(of_them.not_heard),
         in_our_name=len(of_them.in_our_name),
-        not_theirs=len(of_them.not_theirs),
+        not_theirs=len({conversation_named(source) for _, source in of_them.not_theirs}),
         not_erased=len(of_them.not_erased),
         erased=tuple(one for one in of_them.erased if (one[0], ERASURES) not in not_taken and one not in refused),
     )

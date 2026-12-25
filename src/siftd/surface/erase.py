@@ -13,7 +13,7 @@ import contextlib
 import json
 import re
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from rawcask import Address, Reader, Vault, VaultError, normalize_device
@@ -62,10 +62,10 @@ class Erasure:
 
 @dataclass(frozen=True)
 class ErasedLog:
-    """What the record of an erased conversation says: which log of which device, where it was erased, by whom if it
-    says so, and why. One that was imported from ``siftd.db`` goes by the name its log would have."""
+    """What the records of an erased conversation say: which log, of which devices, where it was erased, by whom if one
+    says so, and why. What was imported of it from ``siftd.db`` goes by the name that its log would have."""
 
-    device: str
+    devices: tuple[str, ...]
     source: str
     on: str
     by: str | None
@@ -175,7 +175,7 @@ def _who_and_why(reason: str) -> tuple[str | None, str]:
 
 def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list[ErasedLog]:
     """The conversations that these ``records`` of erasures did away with, each record with the device whose it is.
-    Where several say it of one, the one that says who it was."""
+    Where several say it of one, as of each copy of its log, the one that says who it was."""
 
     if not records:
         return []
@@ -188,7 +188,7 @@ def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list
             return False
         return sum(size for _, size in gen.erased) < gen.through_byte
 
-    found: dict[tuple[str, str], ErasedLog] = {}
+    found: dict[str, ErasedLog] = {}
     for on, raw in records:
         record = json.loads(raw)
         at, reason = Address.parse(record["erase"]), str(record.get("reason") or "")
@@ -200,8 +200,9 @@ def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list
             source = f"{harness}/{encode_segment(sid)}"
         by, why = _who_and_why(reason)
         on = on.rstrip("-")  # of the word of a server for some projects, what that is called in config.toml
-        one = ErasedLog(at.device, on_one_line(source, _MAX_REASON), on, by, why, part=is_left(at))
-        known = found.setdefault((at.device, source), one)
-        if known.by is None and by is not None:
-            found[at.device, source] = one
+        one = ErasedLog((at.device,), on_one_line(source, _MAX_REASON), on, by, why, part=is_left(at))
+        known = found.get(source, one)
+        said = one if known.by is None and by is not None else known
+        devices = tuple(sorted({*known.devices, at.device}))
+        found[source] = replace(said, devices=devices, part=known.part or one.part)
     return list(found.values())

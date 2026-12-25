@@ -17,7 +17,7 @@ from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
-from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.ops import CallContext
 from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import counted, on_one_line, render_json, sized
@@ -68,8 +68,8 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         description=(
             "Send a siftd server what this machine has captured, tagged and erased and the server does not have. What "
             'the server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
-            "projects by name. A server with a list is not sent a conversation whose project is a guess or only an "
-            "agent's word, nor told the name of any other project. What was erased here is erased there too."
+            "projects by name. A server with a list is not sent a conversation whose project is a guess, nor told the "
+            "name of any other project. What was erased here is erased there too."
         ),
         parents=[shared],
     )
@@ -220,8 +220,7 @@ def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     with HttpSide(remote) as side:
         side.check()
         done = pull_from(ctx, remote, side)
-    notes = update_index_of(ctx)  # also with nothing new: the index may have missed what an earlier pull brought
-    return _Done(done, _as_json(done, None), _said(done, None), (*notes, *_warnings(done, None)))
+    return _Done(done, _as_json(done, None), _said(done, None), (*done.notes, *_warnings(done, None)))
 
 
 _NAMED = 5  # logs in a line, of those that all have the same said of them
@@ -304,7 +303,7 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
 
 
 def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
-    what = counted(done.sessions, "conversation") if done.sessions else "tags or erasures"
+    what = _conversations(done.sessions) if done.sessions else "tags or erasures"
     size = sized(done.size)
     if isinstance(done, Pulled):
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
@@ -339,9 +338,8 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
             lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
         lines += _said_of_guesses(choice)
         if choice.in_none:
-            lines.append(
-                f"{counted(choice.in_none, 'log')} here {'is' if choice.in_none == 1 else 'are'} in no project"
-            )
+            are = "is" if choice.in_none == 1 else "are"
+            lines.append(f"{_conversations(choice.in_none)} here {are} in no project")
     return lines
 
 
@@ -353,12 +351,13 @@ def _said_of_erased(done: Pulled) -> list[str]:
     for log in done.erased:
         what = f"some of {log.source}" if log.part else log.source
         where = f"by {log.by} on {log.on}" if log.by else f"on {log.on}"
-        lines.append(f"  {what} of {log.device}, erased {where}{f': {log.reason}' if log.reason else ''}")
+        of = " and ".join(log.devices)
+        lines.append(f"  {what} of {of}, erased {where}{f': {log.reason}' if log.reason else ''}")
     return lines
 
 
 def _said_of_guesses(choice: Choice) -> list[str]:
-    """Each by its title, for a person to say yes to: an agent may have been talked into what it says of one."""
+    """Each by its title, for a person to say yes to."""
     if not choice.guesses:
         return []
     lines = ["Not to be sent, as it is a guess that they are of these projects:"]
