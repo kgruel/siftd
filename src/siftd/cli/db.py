@@ -242,7 +242,7 @@ def _apart(done: Pushed, ctx: CallContext) -> list[Remainder]:
 
 def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
     left_out = (left for left in done.left_out if not isinstance(left.why, Diverged))
-    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in left_out]
+    said = [Remainder("log-left-out", f"{left.why}: left out") for left in left_out]
     for server, count in done.not_own.items() if isinstance(done, Pushed) else ():
         note = (
             f"{_conversations(count)} not sent, as only {server} says that {_it(count)} came from this machine: "

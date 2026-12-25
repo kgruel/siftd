@@ -21,6 +21,7 @@ from rawcask import Address, Reader
 from rawcask.address import disk_name
 
 from siftd.annotations import lines_of_other_kinds
+from siftd.capture.exchange import erasures_left_out
 from siftd.capture.vault import NotCaptured, find_erased_copies
 from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
@@ -375,8 +376,11 @@ def _erased_copies(account: str | None, vault_dir: Path | None) -> Iterator[Rema
         return
     with reading(account or _OWN, vault_dir):
         found, unsure = find_erased_copies(Reader(vault_dir))
+        refused = [one.why for one in erasures_left_out(vault_dir)]
     for at in dict.fromkeys(Address(s.at.device, s.at.source, s.at.generation) for s in found):
         note = f"{f'{account}: ' if account else ''}{at} still holds text that was erased in another copy"
         yield Remainder(kind="erasure-waits", note=f"{note}: `siftd ingest` erases it there too")
     for at in unsure:
         yield unsure_copy(account, at)
+    for why in refused:
+        yield Remainder(kind="erasure-refused", note=f"{f'{account}: ' if account else ''}{why}: left out")
