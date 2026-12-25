@@ -332,6 +332,9 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
             assert "up" in after.get("/app.js", headers=held).text
         assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
         assert client.get("/?in=siftd&t=19").status_code == 200, "a page's address says what the page likes"
+        for old, now in (("?view=search&id=01A&mode=trace", "/c/01A"), ("?id=//other.site", "/c/%2F%2Fother.site")):
+            r = client.get(f"/{old}", follow_redirects=False)
+            assert (r.status_code, r.headers["location"]) == (302, now), "a link into the page of 0.17"
 
         # The archive's 13 Sieve data routes
         assert (

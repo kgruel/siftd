@@ -28,7 +28,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 
 ### Added
 
-- **A new web page,** at `/` of `siftd serve` in every install; 0.17 had an early form of it behind `--ui`. What you type filters: words, meanings, projects, models, people, days, tags, and files that were read or changed. Each filter shows what it holds back, and `?` lists them all.
+- **A new web page,** at `/` of `siftd serve` in every install; 0.17 had an early form of it behind `--ui`. What you type filters: words, meanings, projects, harnesses, models, people, days, tags, and files that were read or changed. Each filter shows what it holds back, and `?` lists them all.
 - The page opens a conversation at the passage it was found for, steps through the matches, goes between an agent and the one that sent it, and copies the command that resumes the session.
 - The page shows the sessions running on this machine as they grow, and says when one waits for you. It has a map of all conversations by meaning, where `embed.backend` is set, and a sheet of what they cost, when and on what.
 - `siftd serve` takes in this machine's logs by itself, at its start and every 5 minutes. `--ingest-every` says how often, and 0 turns it off. When siftd is upgraded, it starts itself anew.
@@ -68,7 +68,7 @@ What 0.17 announced:
 
 | Gone | In its place |
 |---|---|
-| the old web page, `siftd search --format` | the new page, `--json` |
+| the old web page, `siftd search --format` | the new page, which opens the links to a conversation in the old one; `--json` |
 | custom adapters, `siftd adapters` | the harnesses siftd knows, read by [harnesslog](https://github.com/kgruel/harnesslog) |
 | custom formatters, `siftd report` and `.sql` reports, `siftd copy` | `--json` |
 | `siftd backfill`, `siftd id` | `siftd rebuild`, `siftd show ID` |
