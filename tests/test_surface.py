@@ -3747,7 +3747,9 @@ def test_a_person_sets_up_a_server_for_search_by_meaning_and_hears_what_goes_whe
             "4 conversations cannot be found by meaning yet, only by words: m at 0.0.0.0 does not take the key" in out
         )
         sends = "Search by meaning sends the text of every conversation, now and as it comes in, and what is searched"
-        assert err.count(sends) == 1 and "for to 0.0.0.0;" in err and "hush" not in out + err
+        assert (
+            err.count(sends) == 1 and "for to 0.0.0.0, over http://, where everybody" in err and "hush" not in out + err
+        )
         (finding,) = json.loads(run("doctor", "--json")[1])["findings"]
         assert finding["kind"] == "no-vectors" and finding["note"].startswith("4 conversations cannot be found by")
 
@@ -5625,13 +5627,11 @@ def test_logs_are_those_of_the_harnesses_that_are_on_in_the_folders_they_are_tol
             assert set(doctor["turned_off"]) == off and len(notes) == sum("gone" in owned for owned in places.values())
             for name in sorted(off)[:1]:
                 by_name, log = ("--harness", name), logs["disk"][name]
-                # Claude Code claims a rollout of Codex too, where it is not under ~/.codex, and is asked first.
-                first = next(harness.name for harness in HARNESSES if harness.claims(log))
                 for command in (
                     ("peek", *by_name, *by),
                     ("ingest", *by_name, *store),
                     ("capture", *by_name, *store),
-                    ("capture", "--path", str(log), *(() if first == name else by_name), *store),
+                    ("capture", "--path", str(log), *store),
                 ):
                     code, _, err = _siftd(*command)
                     assert code == 2 and f"adapters.{name}.enabled is false in {config}" in err

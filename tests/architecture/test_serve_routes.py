@@ -1,8 +1,7 @@
 """Route-table authorization ratchet for rebuilt ``siftd serve``.
 
-Locks the exact ``/api/v1/*`` routes (the Sieve data routes, health, erasing, push
-and pull),
-``/auth/config``, ``/static/*``, and Sieve ``ui_static`` routes, verifying
+Locks the exact ``/api/v1/*`` routes (the Sieve data routes, projects, health, erasing,
+push and pull), ``/auth/config``, ``/static/*``, and Sieve ``ui_static`` routes, verifying
 every data route calls ``owner_filter`` with the expected ``Access`` class.
 """
 
@@ -13,15 +12,11 @@ import inspect
 import textwrap
 from pathlib import Path
 
-import pytest
+from litestar.utils.sync import AsyncCallable
 
-litestar = pytest.importorskip("litestar")
+from siftd.serve.app import create_app
 
-from litestar.utils.sync import AsyncCallable  # noqa: E402
-
-from siftd.serve.app import create_app  # noqa: E402
-
-READ, ANNOTATE, ERASE, SYNC = "read", "annotate", "erase", "sync"
+READ, ANNOTATE, PROJECT, ERASE, SYNC = "read", "annotate", "project", "erase", "sync"
 NO_AUTH, NO_DATA = "no-auth", "no-data"
 
 EXPECTED_ROUTES: dict[tuple[str, str], str] = {
@@ -42,6 +37,11 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/workspaces"): READ,
     ("GET", "/api/v1/workspaces/{id:str}"): READ,
     ("POST", "/api/v1/tag"): ANNOTATE,
+    ("GET", "/api/v1/projects"): READ,
+    # Which project the caller's own conversations are in: nobody says it for another
+    ("POST", "/api/v1/projects/conversations"): PROJECT,
+    ("POST", "/api/v1/projects/places"): PROJECT,
+    ("POST", "/api/v1/projects/tags"): PROJECT,
     # Its owner may, and an admin
     ("GET", "/api/v1/conversations/{id:str}/erase"): ERASE,
     ("POST", "/api/v1/conversations/{id:str}/erase"): ERASE,
