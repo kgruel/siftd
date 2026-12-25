@@ -27,7 +27,7 @@ import threading
 import time
 import tomllib
 import types
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -2338,7 +2338,7 @@ def test_what_is_no_key_is_refused_and_nothing_is_written(key: str) -> None:
 
 #: Every key that siftd 0.17.1 read, but for some of [embed].
 _KEYS_0_17 = """
-db.path query.limit query.chars query.tool_chars ui.theme ui.ascii embed.backend embed.model
+db.path query.limit query.chars query.tool_chars ui.theme ui.ascii embed.backend embed.model embed.auto_index
 embed.db_path ingestion.filter_binary search.log serve.delegate serve.url serve.timeout serve.db serve.host serve.hosts
 serve.port serve.ui_dir serve.request_max_body_size serve.rate_limit_per_minute serve.allow_live_endpoints
 serve.trusted_proxies serve.auth.static_token serve.auth.identity serve.auth.issuer serve.auth.audience
@@ -3304,6 +3304,50 @@ def test_a_server_fills_itself_with_the_logs_of_its_machine(
     anyio.run(scenario)
     rows = idx_query.list_conversations(server["index_path"])["conversations"]
     assert [row["id"] for row in rows] == [session_id(session_ref("claude_code", "s-made-up"))]
+
+
+@pytest.mark.parametrize("command", ["ingest", "rebuild"])
+def test_a_run_makes_vectors_as_it_is_told_or_else_as_the_config_says(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``embed.auto_index``, as in siftd 0.17: with false there, no text goes to whatever embeds. A value that is
+    neither yes nor no sends nothing either, and is said."""
+    sent: list[str] = []
+
+    class Counting(ConceptStubEmbedder):
+        def embed(self, texts: Sequence[str], role: str = "document") -> Any:
+            sent.extend(texts)
+            return super().embed(texts, role)
+
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: Counting(identity="stub:concept"))
+    cases = [
+        (auto, flag, auto != "false" if not flag else flag == "--embed")
+        for auto in ("", "true", "false")
+        for flag in ("", "--embed", "--no-embed")
+    ]
+    for nr, (auto, flag, embeds) in enumerate([*cases, ('"sometimes"', "", False)]):
+        home = tmp_path / str(nr)
+        seed_topic_vault(home / "vault", home / "logs", device="laptop")
+        config = home / "config.toml"
+        config.write_text('[embed]\nbackend = "stub"\n' + (f"auto_index = {auto}\n" if auto else ""))
+        places = [f"--{name}={home / name}" for name in ("vault", "annotations", "vectors", "index")]
+        run = [f"--config={config}", *places, f"--legacy-db={home / 'none'}", "--device=laptop", "--json"]
+        sent.clear()
+        rc, out, err = _siftd(command, *([flag] if flag else []), *run)
+        assert rc == 0, err
+        done = json.loads(out)
+        index = done["index"] if command == "ingest" else done
+        assert (bool(sent), index["vectors_embedded"] > 0) == (embeds, embeds), (auto, flag)
+        assert index["atlas_status"] == ("ready" if embeds else "empty")
+        assert [note["kind"] for note in done["remainder"]] == (["embed-unavailable"] if "some" in auto else [])
+        if not embeds:
+            assert json.loads(_siftd("ingest", "--embed", *run)[1])["index"]["atlas_status"] == "ready"
+            assert {*sent} and len(sent) == len({*sent})
+
+
+def test_vectors_that_nothing_makes_are_refused_before_a_log_is_taken_in() -> None:
+    rc, out, err = _siftd("ingest", "--embed", "--device=laptop")
+    assert (rc, out) == (2, "") and "siftd config set embed.backend fastembed" in err and not data_dir().exists()
 
 
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

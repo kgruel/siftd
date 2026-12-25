@@ -181,6 +181,13 @@ def _look_in(
     return discover(folders if roots is None else roots)
 
 
+def embeds_new(path: Path | None = None) -> bool:
+    """Whether an ingest makes vectors for what is new, where there is something to make them: ``embed.auto_index``, as
+    in siftd 0.17. ValueError where that is neither yes nor no."""
+    said = get_config("embed.auto_index", default=True, path=path)
+    return _as(as_switch, said, f"embed.auto_index in {path or config_file()}")
+
+
 def serve_config(path: Path | None = None) -> dict[str, Any]:
     """Return the ``[serve]`` table (or empty dict)."""
     val = load_config(path).get("serve")

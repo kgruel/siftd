@@ -148,6 +148,7 @@ KEYS: tuple[Key, ...] = (
     Key("adapters.NAME.locations", FOLDERS, "Where to look for the logs of the harness NAME, and nowhere else"),
     Key("embed.backend", TEXT, "What makes the vectors for search by meaning: fastembed, or off"),
     Key("embed.model", TEXT, "The model that makes the vectors, where not the usual one"),
+    Key("embed.auto_index", SWITCH, "Whether siftd ingest makes vectors for what is new", True),
     Key("embed.db_path", PLACE, "Where siftd 0.17 kept its vectors, if not beside its database"),
     Key("serve.host", TEXT, "The address that siftd serve listens at", "127.0.0.1"),
     Key("serve.port", PORT, "The port that siftd serve listens at", 8484),

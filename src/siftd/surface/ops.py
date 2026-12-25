@@ -37,7 +37,7 @@ from rawcask import Address, Vault, VaultError
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.config import device_name as default_device_name
-from siftd.config import harnesses
+from siftd.config import embeds_new, harnesses
 from siftd.ids import parse_session_ref
 from siftd.index import (
     EmbedderConfigError,
@@ -85,6 +85,7 @@ _TAKES_IN = "`siftd ingest` takes a session in once it has been quiet for 15 min
 _TAG = "Has this tag, or one of several; shell: is every tag that begins so"
 _ALL_TAGS = "Has all of these tags"
 _NO_TAG = "Has none of these tags"
+_EMBED = "Make vectors, for search by meaning, for all that has none; or make none (else as embed.auto_index says)"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -256,8 +257,22 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     yield from map(no_account, unknown)
 
 
+def _must_embed(ctx: CallContext) -> None:
+    """Refuse ``--embed`` before anything is done where there is nothing that makes vectors."""
+    if resolve_embedder(ctx.config_path) is None:
+        raise BadInput(
+            "nothing makes vectors yet: `siftd install embed-local`, then `siftd config set embed.backend fastembed`"
+        )
+
+
 def _run_rebuild(
-    ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False, survey: bool = False
+    ctx: CallContext,
+    *,
+    atlas: bool,
+    include_legacy: bool,
+    embed: bool | None = None,
+    incremental: bool = False,
+    survey: bool = False,
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
     unreadable: dict[str, str] = {}
     remainders = tuple(_spread_erasures(ctx, unreadable))
@@ -265,6 +280,11 @@ def _run_rebuild(
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
     except EmbedderConfigError as exc:
+        remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
+    try:
+        embed_new = embeds_new(ctx.config_path) if embed is None else embed
+    except ValueError as exc:
+        embed_new = False  # nobody's text goes anywhere on a guess
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     legacy_db = ctx.legacy_db if include_legacy else None
     legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db, ctx.config_path) if legacy_db is not None else None
@@ -284,6 +304,7 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
             leave_out=unreadable,
@@ -300,6 +321,7 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
             leave_out=unreadable,
@@ -560,7 +582,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if done.also_kept_by:
                 others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
                 kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
-            _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
+            remainders = update_index_of(ctx)
             return Answer(
                 data={"erased": list(done.ids)},
                 remainder=(*kept, *remainders),
@@ -580,13 +602,16 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     def rebuild_op(
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
+        embed: Annotated[bool | None, Arg(help=_EMBED)] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
         ctx = _ctx(caller)
+        if embed:
+            _must_embed(ctx)
         refuse_early(ctx.index_path)
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False, over_newer=True)
-        data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy)
+        data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, embed=embed)
         if first_with:
             remainders += (after_the_first_index(data["from_legacy"], first_with, captured=False),)
         return Answer(data=data, remainder=_with_not_recognized(data, remainders))
@@ -598,10 +623,13 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         survey: Annotated[bool, Arg(help="Draw the atlas anew once a new survey of it is due")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
+        embed: Annotated[bool | None, Arg(help=_EMBED)] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Take in what is new: capture the harnesses' logs, and bring the index up to date."""
         ctx, cap_summary = _ctx(caller), None
+        if embed:
+            _must_embed(ctx)
         refuse_early(ctx.index_path)
         failed: list[capture_vault.NotCaptured] = []
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
@@ -615,7 +643,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 vault, capture_vault.capture_all(vault, harnesses=looked_for, force=force, failed=failed)
             )
         index_data, remainders = _run_rebuild(
-            ctx, atlas=atlas, include_legacy=include_legacy, incremental=True, survey=survey
+            ctx, atlas=atlas, include_legacy=include_legacy, embed=embed, incremental=True, survey=survey
         )
         if first_with:
             remainders += (after_the_first_index(index_data["from_legacy"], first_with, captured=not skip_capture),)
