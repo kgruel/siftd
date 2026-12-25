@@ -24,7 +24,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 9. **Look at the scripts that read what siftd prints.** The printed text is another. With `--json`, `query` has its list under `conversations` (it was `result`), `show` has the conversation under `conversation`, `export` its list under `conversations`, and `search` lists conversations where it listed passages; `peek`, `doctor` and `ingest` have other fields. `siftd db backup` writes a folder, not a file. `siftd export` without an ID writes the newest 10 conversations, not one (`-n 1`), and leaves out what tools did and what the model thought (`--tools --thinking`); in the place of `-o FILE` comes `> FILE`, which empties the file also when nothing is found. `-t` is a tag, not a tool. `siftd query` leaves out warm-ups and prompts without an answer, and `--set-aside` lists them.
 10. **If you had the plugin for Claude Code,** remove it: `claude plugin uninstall siftd@siftd`, or delete `~/.claude/plugins/siftd` if `siftd install plugin` put it there. Its hooks call commands that are gone. `siftd install skill` takes its place.
 
-**To go back,** install 0.17.1 again. As long as you keep `siftd.db`, it goes on from there and takes in the logs since. It does not know what you tagged or erased with 0.18.
+**To go back,** install 0.17.2 again. As long as you keep `siftd.db`, it goes on from there and takes in the logs since. It does not know what you tagged or erased with 0.18.
 
 ### Added
 
@@ -129,6 +129,12 @@ What it did not:
 | `/api/v1/sync/…` | in the place of `/api/v1/push` and `/api/v1/pull`, which are gone |
 | `/api/v1`, `/api/v1/sessions/{id}/tags` | gone |
 | any | gone: `tool`, `tool_tag`, `tag_kind`, `oldest`, `sort`, `view=thread`, the tuning options of the search, and `caveats` and `block_id` in answers |
+
+## [0.17.2] - 2026-12-25
+
+### Changed
+
+- siftd asks for `painted` below 0.16. That version renames the functions siftd draws its tables with, so a new install would have found `siftd query`, `siftd peek` and other tables failing.
 
 ## [0.17.1] - 2026-12-23
 
@@ -2601,7 +2607,10 @@ Initial public release.
 
 ---
 
-[Unreleased]: https://github.com/kgruel/siftd/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/kgruel/siftd/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/kgruel/siftd/compare/v0.17.1...v0.17.2
+[0.17.1]: https://github.com/kgruel/siftd/compare/v0.17.0...v0.17.1
+[0.17.0]: https://github.com/kgruel/siftd/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/kgruel/siftd/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/kgruel/siftd/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/kgruel/siftd/compare/v0.14.0...v0.15.0
