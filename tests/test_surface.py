@@ -5037,8 +5037,8 @@ def test_an_agent_reads_and_tags_over_mcp_and_does_nothing_else(tmp_path: Path) 
     what the shell gains is not one of them unasked."""
     tools = {tool.name: tool for tool in anyio.run(mcp_server.build_mcp_server(index_path=tmp_path / "i").list_tools)}
     reads = {name for name, tool in tools.items() if tool.annotations and tool.annotations.readOnlyHint}
-    assert reads == {"search", "list_conversations", "show", "doctor"}
-    assert tools.keys() - reads == {"tag"}
+    assert reads == {"search", "list_conversations", "show", "list_projects", "doctor"}
+    assert tools.keys() - reads == {"tag", "say_project"}
     said = tools["tag"].annotations
     assert said and (said.destructiveHint, said.idempotentHint) == (False, True)
     only_read = mcp_server.build_mcp_server(index_path=tmp_path / "i", read_only=True)
@@ -5085,9 +5085,13 @@ def test_what_an_agent_asks_wrongly_over_mcp_it_is_told_how_to_ask(
         (("list_conversations", {"n": 0}), "1 to 100"),
         (("tag", {"add": ["a"]}), "which conversation"),
         (("tag", {"id": ids["decided"]}), "add or remove"),
+        (("say_project", {"id": "s_nobody", "project": "a"}), "list_conversations name the IDs there are"),
+        (("say_project", {"id": ids["decided"]}), "project, or take_back"),
+        (("say_project", {"id": ids["decided"], "project": "a", "take_back": True}), "project, or take_back"),
     ):
         assert told_so in over_mcp(asked[0], **asked[1]), asked
     assert "`tag` alone" in over_mcp("list_conversations", tag="nosuch")["remainder"][0]["note"]
+    assert "`list_projects`" in over_mcp("search", q="queue", project="tide")["remainder"][0]["note"]
 
 
 def test_an_agent_lists_and_tags_over_mcp(
@@ -5123,6 +5127,45 @@ def test_an_agent_lists_and_tags_over_mcp(
     assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store)[0] == 0
     assert over_mcp("tag")["tags"] == [{"tag": "review", "conversations": 2}]
     assert over_mcp("tag", id=mine, remove=["review"])["remainder"] == []
+
+
+def test_an_agent_says_over_mcp_which_project_a_conversation_is_in(
+    tidepool: tuple[list[str], dict[str, str]], over_mcp: Callable[..., Any], tmp_path: Path
+) -> None:
+    store, ids = tidepool
+
+    def there() -> dict[str, tuple[int, int]]:
+        return {
+            one["project"]: (one["conversations"], one.get("guessed", 0))
+            for one in over_mcp("list_projects")["projects"]
+        }
+
+    assert there() == {"tidepool": (4, 4)}  # of a folder that no log calls a repository
+    said = over_mcp("say_project", id=ids["late"], project="heartbeat")
+    assert (said["now"][0]["project"], said["now"][0]["by"], said["moved"]) == ("heartbeat", "an agent said it", 1)
+    assert [note["kind"] for note in said["remainder"]] == ["new-project"]
+    assert there() == {"tidepool": (3, 3), "heartbeat": (1, 1)}
+    assert [one["id"][:12] for one in over_mcp("list_conversations", project="heartbeat")["conversations"]] == [
+        ids["late"]
+    ]
+    assert over_mcp("search", q="heartbeat", project="heartbeat")["hits"]
+    assert over_mcp("search", q="heartbeat", project="tidepool")["hits"] == []
+
+    assert _siftd("project", "tidepool", ids["late"], *store)[0] == 0
+    said = over_mcp("say_project", id=ids["late"], project="heartbeat")
+    assert said["now"][0]["project"] == "tidepool" and [n["kind"] for n in said["remainder"]] == ["said-by-a-person"]
+    assert _siftd("project", "--forget", ids["late"], *store)[0] == 0
+
+    # The conversation it is in, before siftd has it.
+    mine = "session:claude_code/this-one"
+    said = over_mcp("say_project", id=mine, project="heartbeat")
+    assert said["now"] == [] and "not-indexed" in [note["kind"] for note in said["remainder"]]
+    log = tmp_path / "this-one.jsonl"
+    _worked(log, "this-one", datetime(2026, 12, 20, 9), [("Put this one there.", [("Done.", None)])])
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *store)[0] == 0
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store)[0] == 0
+    assert there()["heartbeat"] == (1, 1)
+    assert over_mcp("say_project", id=mine, take_back=True)["now"][0]["project"] == "tidepool"
 
 
 def test_a_running_conversation_is_read_over_mcp(over_mcp: Callable[..., Any]) -> None:

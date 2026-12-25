@@ -39,7 +39,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 - `siftd project NAME ID` says which project a conversation is in, where siftd does not know or you know better; `--folder` and `--repo` say it of all that runs there. `siftd tag --project NAME TAG` tags a whole project. On the page, `PROJECT` over a conversation says it.
 - `siftd query --wrote core/retry.py` lists the conversations that changed a file.
 - `siftd skill` prints how an agent finds, reads and tags with siftd.
-- `siftd mcp` lets an agent tag as well as read, and ask whether a log is missing. `--read-only` leaves out the tagging.
+- `siftd mcp` lets an agent tag as well as read, say which project a conversation is in, and ask whether a log is missing. `--read-only` leaves the first two out.
 - `siftd config keys` lists every key of `config.toml`, with what it means and takes. `--config FILE` goes by another file for one command.
 - siftd takes in the sessions of Pi Roam.
 - `~/.local/state/siftd/siftd.log` has a line for each run that changed something, and how it ended. Nothing that was said is in it.

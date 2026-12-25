@@ -59,9 +59,11 @@ test('a rule is of the place it names, and is what one takes back; of an agent\'
   const { at } = setup({
     a: { project: 'work', project_by: 'said' }, a1: { project: 'work', project_by: 'said', project_from: { conversation: 'a' } },
     n2: { project: 'dots', project_by: 'place', project_from: { folder: '/home/ada/.config' } }, tree: { project: 'work', project_by: 'place', project_from: { repository: 'github.com/ada' } },
+    n: { project: 'dots', project_by: 'agent' },
   });
   expect(await at('a')).toMatchObject({ back: 'it', away: 5, others: 'siftd' });
   expect(await at('a1')).toMatchObject({ back: '', known: 'Somebody said so of the conversation that sent it.' });
+  expect(await at('n')).toMatchObject({ back: 'it', known: 'An agent said so, and nobody else.' });
   expect(await at('n2')).toMatchObject({ back: 'place', place: '/home/ada/.config', ran: 3 });
   expect(await at('tree')).toMatchObject({ back: 'place', place: 'github.com/ada', ran: 5 });
 });

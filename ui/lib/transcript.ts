@@ -572,6 +572,7 @@ export function knownBy(c: any): { known: string; guess: boolean } {
   switch (c.project_by) {
     case 'said': return { known: from.conversation ? 'Somebody said so of the conversation that sent it.' : 'Somebody said so.', guess: false };
     case 'place': return { known: `By a rule for ${from.folder ?? from.repository ?? 'its folder'}.`, guess: false };
+    case 'agent': return { known: `An agent said so${from.conversation ? ' of the conversation that sent it' : ''}, and nobody else.`, guess: true };
     case 'repository': return { known: 'By the repository it ran in.', guess: false };
     case 'sender': return { known: 'A guess: the conversation that sent it is in it.', guess: true };
     case 'files': return { known: 'A guess: most of the files it touched are in it.', guess: true };
