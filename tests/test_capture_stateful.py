@@ -1757,6 +1757,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.lines: list[tuple[str, AnnotationEvent]] = []
         self.may_go: set[bytes] = set()  # what there was of the shared session when all of a copy was erased
         self.own_whole: set[tuple[str, str]] = set()  # what a machine had captured of it and erased, all of it
+        self.went_on: dict[tuple[str, str], int] = {}  # what was gone altogether, and as far as where when more came
         self.whole_at = 0.0  # and when it last did
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
@@ -1806,6 +1807,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         path.write_bytes(b"".join(said))
         vault = Vault(self.stores[device].vault, device)
         sealed = vault.capture(source, path, target=30, force=True).address
+        before = self.captured[device, source][-1][1] if (device, source) in self.captured else 0
+        if before and not any(self._texts(vault, sealed)[:before]):
+            self.went_on.setdefault((device, source), before)
         if all(line.data is not None for line in vault.lines(sealed)):
             note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
         self._note_captured(device, source)
@@ -1815,8 +1819,8 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     def _note_erased(self, name: str, texts: list[bytes]) -> None:
         """They may be gone from now on, and in the end they are; but for what a server says that makes things up. What
-        says less than another copy, or something else, goes once all that there was of the other is erased. Of a copy
-        of the machine's own that is now, only where one of these is in it: else others had erased it before."""
+        says less than another copy, or something else, goes once all that there was of the other is erased. A machine's
+        own copy is now, if one of these was in it and nothing of it is left there."""
         self.erased.update(texts)
         if name == "work" and not self.is_honest:
             self.not_for_sure.update(texts)
@@ -1824,8 +1828,10 @@ class ExchangeMachine(RuleBasedStateMachine):
         whole = {at for at, said in shared.items() for _, n in self.captured[at] if self.erased.issuperset(said[:n])}
         if whole:
             self.may_go.update(*shared.values())
-        mine = {at for at in whole if at[0] == name and not set(texts).isdisjoint(shared[at])}
-        own = {at for at in mine if self.erased.issuperset(shared[at])}
+        vault = Reader(self.stores[name].vault)
+        mine = {(at.device, at.source): self._texts(vault, at) for at in vault.sources(device=name)}
+        own = {at for at in whole & mine.keys() if not any(mine[at]) and not set(texts).isdisjoint(shared[at])}
+        own = {at for at in own if self.erased.issuperset(shared[at])}
         if own - self.own_whole:
             self.whole_at = self.now
         self.own_whole |= own
@@ -2202,6 +2208,8 @@ class ExchangeMachine(RuleBasedStateMachine):
                 if (at.device, at.source) in shown and at.source in (_OPEN, _ROWS, _MORE):  # it may have gone on since
                     assert self.captured[at.device, at.source][-1][0] > self.whole_at
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(self._texts(reader, at)))}
+        # What a machine captures of a log after all of it was erased is taken for new, also if another had it before
+        spared.update(*(self.written[at][before:] for at, before in self.went_on.items()))
         spared.add(b"\n")  # what is left of a line, which a forged log says too
         for name, store in self.stores.items():
             # A tag set on one server is told to the machines, and by them to no other server. What work says of
