@@ -25,7 +25,10 @@ from siftd.pricing import PriceEntry
 # 11: no cost, and not $0, for what states no token counts.
 # 12: siftd:derivative for each command and MCP tool that reads other conversations, and not for the skill.
 # 13: the files that a patch names, and those that OpenCode and Antigravity name their own way.
-FOLD_VERSION = 13
+# 14: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
+#     siftd.db say of its repository; and an event without an id of its own goes by its time, no longer by its place.
+#     What came from a server that is sent some projects only comes after every other copy, and says which that was.
+FOLD_VERSION = 14
 
 
 def canonical_json(obj: Any) -> str:

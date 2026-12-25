@@ -1,60 +1,10 @@
-"""Pure workspace rules: which project a folder is of, its time span, and its deterministic git-remote provider."""
+"""Pure workspace rules: the time span of a folder, and its deterministic git-remote provider."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-
-# The places worktrees are kept: Claude Code's, inside the project; a `.worktrees` folder, a repository's own or one
-# beside the projects with a folder for each; and subtask's, which spells the project's path with dashes.
-_INSIDE = re.compile(r"(.*/[^/]+)/\.claude/worktrees/.+")
-_SHELF = re.compile(r"(.*)/\.worktrees/(.+)")
-_SPELLED = re.compile(r".*/\.subtask/workspaces/([^/]+)--\d+(?:/.*)?")
-
-
-def _remote_name(git_remote: str | None) -> str:
-    """The last segment of a git remote, whichever way it is written: ``siftd`` of ``git@host:me/siftd.git``."""
-    return re.split(r"[/:]", (git_remote or "").rstrip("/"))[-1].removesuffix(".git")
-
-
-def project_names(remotes: Mapping[str, str | None]) -> dict[str, str]:
-    """What the project of each folder is called: the one home of that rule, for every surface.
-
-    ``remotes`` holds every folder an archive knows, by its normalized path, with its git remote if it has one; the
-    folders are evidence for each other. A project is known by its name, so two clones, a fork or a mirror under
-    another host are one project. A folder is called, by the first of these its path or the archive says:
-
-    - in a worktree place, by the project the worktree is of: the folder it stands in (``siftd/.claude/worktrees/x``),
-      the repository whose ``.worktrees`` it is in, or the known folder a dashed name spells;
-    - by its remote, where the remote's name is a folder of its path: it is in that repository, or is it;
-    - ``code/.worktrees/siftd/x`` is siftd; any other worktree is called by its remote, when it has one;
-    - by its own last segment. A dashed name nothing explains stays as it is: where its dashes were slashes is a guess.
-    """
-    spelled: dict[str, set[str]] = {}
-    for path in remotes:
-        while inside := _INSIDE.fullmatch(path):
-            path = inside[1]
-        if not _SPELLED.fullmatch(path):
-            spelled.setdefault(path.replace("/", "-"), set()).add(path)
-
-    def name(path: str) -> str:
-        if inside := _INSIDE.fullmatch(path):
-            return name(inside[1])
-        shelf, dashed = _SHELF.fullmatch(path), _SPELLED.fullmatch(path)
-        if shelf and remotes.get(shelf[1]):
-            return name(shelf[1])
-        if dashed and len(homes := {name(home) for home in spelled.get(dashed[1], ())}) == 1:
-            return homes.pop()
-        folders, remote = [f for f in path.split("/") if f] or ["/"], _remote_name(remotes.get(path))
-        if remote in folders:
-            return remote
-        if shelf and "/" in shelf[2]:
-            return shelf[2].split("/")[0]
-        return remote if remote and (shelf or dashed) else folders[-1]
-
-    return {path: name(path) for path in remotes}
 
 
 @dataclass(frozen=True, slots=True)

@@ -148,9 +148,9 @@ test('a line filters to what it counts: its filter keeps the conversations behin
   expect(lines).toBeGreaterThan(20);
 });
 
-test('a project goes by the name the server gave it, whatever its folders; one in no folder is a line and not a project', () => {
-  const a = run('count', '', [conv({ name: 'siftd', workspace: '/home/ada/.subtask/workspaces/-home-ada-siftd--7' }), conv({ name: 'siftd', workspace: '/home/ada/code/siftd/ui' }), conv({ name: 'web', workspace: '/w/web' }), conv({ name: 'unknown', workspace: '' })]);
-  expect([a.projectCount, a.projects.map((p) => [p.name, p.count])]).toEqual([2, [['siftd', '2'], ['unknown', '1'], ['web', '1']]]);
+test('a project goes by the name the server gave it, whatever its folders; those in none are a line and not a project', () => {
+  const a = run('count', '', [conv({ name: 'siftd', workspace: '/home/ada/.subtask/workspaces/-home-ada-siftd--7' }), conv({ name: 'siftd', workspace: '/home/ada/code/siftd/ui' }), conv({ name: 'web', workspace: '/w/web' }), conv({ name: '', workspace: '/home/ada/scratch' })]);
+  expect([a.projectCount, a.projects.map((p) => [p.name, p.count])]).toEqual([2, [['siftd', '2'], ['no project', '1'], ['web', '1']]]);
 });
 
 test('a tag siftd put on is not one of the person’s, and a project says the model with the most of it', () => {

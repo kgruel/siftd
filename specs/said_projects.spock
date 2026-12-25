@@ -1,0 +1,223 @@
+// What people say of which project a conversation is in, and a server that is meant to hold one project only.
+//
+// One person has a laptop, where the conversation is captured, and a bench. They say on either, or on the page of a
+// server, that the conversation is in `open`, in `secret`, or that what was said holds no more. `home` is sent
+// everything. `work` is sent what is in `open`, and may not hear that there is another project. The last line wins, so
+// a place that was told of one line and not of the next takes the conversation to be where it is no more. No two people
+// say something at the same instant.
+//
+// A machine sends the lines that it wrote itself. What it pulls from `home` is what the person said elsewhere; what it
+// pulls from `work` is what that server says. A line of `work` that the conversation is in `open` would have its text
+// sent there: a server that may say it is sent whatever it names.
+//
+// Models:
+//   - safe:                        a new name goes with a line that takes back the old one; nothing `work` says of
+//                                  projects is taken in -> SAFE
+//   - bug_every_line_goes:         `work` is sent every line -> FAILS no_other_name_is_heard
+//   - bug_every_take_back_goes:    a line that takes back names nothing, so it is always sent
+//                                  -> FAILS nothing_is_heard_of_what_was_never_there
+//   - bug_moved_without_a_word:    a new name is said alone -> FAILS what_is_over_is_over
+//   - bug_only_while_it_is_there:  lines go for a conversation that is in `open` now -> FAILS what_is_over_is_over
+//   - bug_taken_at_its_word:       what `work` says of projects is taken in -> FAILS no_server_widens_what_it_gets
+//
+// Which logs go where, and what happens to tags and erasures: specs/chosen_push.spock.
+
+type Place; // {laptop, bench, home, work}
+
+const MACHINES: Set<Place>;
+const SERVERS: Set<Place>;
+const EVERYTHING: Set<Place>; // the servers that are sent all there is
+const CAPTURES: Place;        // the machine the conversation ran on
+const MAX_SAID: Int;
+
+const NAMES_CHOSEN: Bool;       // true: a line that names a project goes only where that project does
+const TAKE_BACKS_CHOSEN: Bool;  // true: one that takes back goes only where a line that this machine has is, too
+const TAKE_BACK_FIRST: Bool;    // true: who says a project takes back at the same instant what was said before
+const TAKE_BACKS_FOLLOW: Bool;  // true: that goes also when the conversation is not in the server's project any more
+const SERVER_HAS_NO_SAY: Bool;  // true: what a server for some projects says of them is not taken in
+
+// 0 = what was said holds no more, 1 = open, 2 = secret
+type Project = 0..=2;
+
+struct Line {
+    by: Place,
+    at: Int,
+    project: Project,
+}
+
+struct State {
+    clock: Int,
+    heard: Map<Place, Set<Line>>,
+    text: Set<Place>, // the servers that were sent the conversation's log
+    meant: Bool,      // whether, each time it went to a server for some projects, its person had it in the project
+}
+
+// Of two lines of one instant the one that names a project holds.
+fn beats(a: Line, b: Line) -> Bool {
+    a.at > b.at || (a.at == b.at && a.project > b.project)
+}
+
+fn last(said: Set<Line>) -> Project {
+    if any l in said { l.project == 1 && all o in said { !beats(o, l) } } {
+        1
+    } else if any l in said { l.project == 2 && all o in said { !beats(o, l) } } {
+        2
+    } else {
+        0
+    }
+}
+
+impl State {
+    action init() -> State {
+        let nothing: Set<Line> = {};
+        State { clock: 0, heard: { p -> nothing for p: Place }, text: {}, meant: true }
+    }
+
+    fn may_hear(self, m: Place, v: Place, l: Line) -> Bool {
+        let there = last(self.heard[m]) == 1;
+        let shared = any o in self.heard[m] { o in self.heard[v] };
+        if v in EVERYTHING {
+            true
+        } else if l.project == 0 {
+            !TAKE_BACKS_CHOSEN || there || (TAKE_BACKS_FOLLOW && shared)
+        } else {
+            !NAMES_CHOSEN || (l.project == 1 && there)
+        }
+    }
+
+    // What `v` has heard once `m` has pushed to it.
+    fn given(self, m: Place, v: Place) -> Set<Line> {
+        self.heard[v] | { l for l in self.heard[m] if l.by == m && self.may_hear(m, v, l) }
+    }
+
+    fn text_goes(self, m: Place, v: Place) -> Bool {
+        m == CAPTURES && (v in EVERYTHING || last(self.heard[m]) == 1)
+    }
+
+    action say(self, p: Place, project: Project) -> State {
+        require self.clock < MAX_SAID;
+        require last(self.heard[p]) != project;
+        let at = self.clock + 1;
+        let word = Line { by: p, at, project };
+        let before: Set<Line> = if TAKE_BACK_FIRST { {Line { by: p, at, project: 0 }} } else { {} };
+        Self { ..self, clock: at, heard: self.heard.update(p, self.heard[p] | before | {word}) }
+    }
+
+    action push(self, m: Place, v: Place) -> State {
+        require m in MACHINES && v in SERVERS;
+        let goes = self.text_goes(m, v);
+        let heard = self.given(m, v);
+        require heard != self.heard[v] || (goes && !(v in self.text));
+        let by_person = { l for l in self.heard[m] if l.by in (MACHINES | EVERYTHING) };
+        Self {
+            ..self,
+            heard: self.heard.update(v, heard),
+            text: if goes { self.text | {v} } else { self.text },
+            meant: self.meant && (!goes || v in EVERYTHING || last(by_person) == 1),
+        }
+    }
+
+    action pull(self, m: Place, v: Place) -> State {
+        require m in MACHINES && v in SERVERS;
+        require v in EVERYTHING || !SERVER_HAS_NO_SAY;
+        let heard = self.heard[m] | self.heard[v];
+        require heard != self.heard[m];
+        Self { ..self, heard: self.heard.update(m, heard) }
+    }
+
+    action next(self) -> State {
+        any {
+            any p: Place, project: Project { self.say(p, project) },
+            any m: Place, v: Place { any { self.push(m, v), self.pull(m, v) } },
+        }
+    }
+
+    // --- Safety Invariants ---
+
+    // 1. A server for some projects never hears another's name. What somebody typed on its own page it knows.
+    fn no_other_name_is_heard(self) -> Bool {
+        all v in SERVERS - EVERYTHING { all l in self.heard[v] { l.project == 2 ==> l.by == v } }
+    }
+
+    // 2. Nor does it hear, by a line that takes back, of a conversation that nobody ever had in its project.
+    fn nothing_is_heard_of_what_was_never_there(self) -> Bool {
+        all v in SERVERS - EVERYTHING {
+            (any l in self.heard[v] { l.by != v }) ==> any p: Place { any l in self.heard[p] { l.project == 1 } }
+        }
+    }
+
+    // 3. Once the machines know what each of them said and have nothing more to send, a server that takes the
+    //    conversation to be in its project has that from the last word on it, or from its own page.
+    fn what_is_over_is_over(self) -> Bool {
+        let said = { l for m in MACHINES, l in self.heard[m] if l.by in MACHINES };
+        let settled = all m in MACHINES {
+            (all l in said { l in self.heard[m] }) && all v in SERVERS { self.given(m, v) == self.heard[v] }
+        };
+        settled ==> all v in SERVERS - EVERYTHING {
+            last({ l for l in self.heard[v] if l.by != v }) == 1 ==> last(said) == 1
+        }
+    }
+
+    // 4. The text goes to such a server only when the person said so, on a machine or where everything is.
+    fn no_server_widens_what_it_gets(self) -> Bool {
+        self.meant
+    }
+}
+
+model safe {
+    type Place = {laptop, bench, home, work};
+    const MACHINES = {laptop, bench};
+    const SERVERS = {home, work};
+    const EVERYTHING = {home};
+    const CAPTURES = laptop;
+    const MAX_SAID = 4;
+    const NAMES_CHOSEN = true;
+    const TAKE_BACKS_CHOSEN = true;
+    const TAKE_BACK_FIRST = true;
+    const TAKE_BACKS_FOLLOW = true;
+    const SERVER_HAS_NO_SAY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::no_other_name_is_heard,
+        State::nothing_is_heard_of_what_was_never_there,
+        State::what_is_over_is_over,
+        State::no_server_widens_what_it_gets,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model bug_every_line_goes {
+    ..safe;
+    const NAMES_CHOSEN = false;
+    expect = invariant(State::no_other_name_is_heard);
+}
+
+model bug_every_take_back_goes {
+    ..safe;
+    const TAKE_BACKS_CHOSEN = false;
+    invariants = [State::nothing_is_heard_of_what_was_never_there];
+    expect = invariant(State::nothing_is_heard_of_what_was_never_there);
+}
+
+model bug_moved_without_a_word {
+    ..safe;
+    const TAKE_BACK_FIRST = false;
+    invariants = [State::what_is_over_is_over];
+    expect = invariant(State::what_is_over_is_over);
+}
+
+model bug_only_while_it_is_there {
+    ..safe;
+    const TAKE_BACKS_FOLLOW = false;
+    invariants = [State::what_is_over_is_over];
+    expect = invariant(State::what_is_over_is_over);
+}
+
+model bug_taken_at_its_word {
+    ..safe;
+    const SERVER_HAS_NO_SAY = false;
+    invariants = [State::no_server_widens_what_it_gets];
+    expect = invariant(State::no_server_widens_what_it_gets);
+}

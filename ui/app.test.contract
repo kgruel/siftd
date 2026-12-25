@@ -1892,6 +1892,59 @@ test "a row says whose it is where the archive is of more than one person, and s
   expect text "reader-who" == "bob"
   request POST "/__fixture" {"n": 0}
 
+test "a project is the conversation's own: two of one folder are in two, one is in none, and a guess and the project's tags say so"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "projects": true}
+  reload
+  clock data
+  clock settle
+  tap "arrange-ws"
+  clock data
+  clock settle
+  type "field" "in:lamp"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect tree has "row-01D"
+  tap "filter-1-lift"
+  clock data
+  type "field" "-has:project"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect text "filter-1-value" == "no project"
+  tap "row-01E"
+  clock data
+  clock settle
+  expect text "reader-title" == "no project"
+  expect tree missing "reader-workspace"
+  expect text "reader-folder" == "/home/ada/code/archive"
+  request POST "/__fixture" {"n": 0}
+
+test "a tag that comes with the project says so, and comes off this conversation alone"
+  at "/c/01A"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "projects": true}
+  reload
+  clock data
+  clock settle
+  expect tree has "label-review"
+  expect tree has "label-client"
+  expect text "label-lead" == "from siftd"
+  tap "unlabel-client"
+  clock data
+  expect tree missing "label-client"
+  expect tree missing "label-lead"
+  expect tree has "label-review"
+  tap "label-open"
+  type "label-field" "client"
+  type "label-field" key "Enter"
+  clock data
+  expect text "label-lead" == "from siftd"
+  request POST "/__fixture" {"n": 0}
+
 test "conversations a machine launched alike are one row, which opens in place as a swarm does"
   size 1440x900
   clock data

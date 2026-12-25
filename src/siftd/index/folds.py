@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -13,6 +13,7 @@ from harnesslog import SessionKey
 from harnesslog.tree import (
     BILLED_MODEL_ATTRIBUTE,
     CONTAINMENT_KINDS,
+    GIT_REMOTE_ATTRIBUTE,
     SESSION_COVERED_RESPONSE_ATTRIBUTE,
     UNALLOCATED_MODEL_USAGE_ATTRIBUTE,
     UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
@@ -21,9 +22,18 @@ from harnesslog.tree import (
     Prompt,
     Response,
     SessionModelUsage,
+    ToolCall,
 )
 
-from siftd.ids import canonical_sid, event_id, normalize_workspace_path, session_id, session_ref, workspace_id
+from siftd.ids import (
+    canonical_sid,
+    clean_remote,
+    event_id,
+    normalize_workspace_path,
+    session_id,
+    session_ref,
+    workspace_id,
+)
 from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
@@ -49,14 +59,12 @@ from siftd.index._rules import (
     task_line,
     touched_files,
 )
-from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
 
 _UNDATED = "1970-01-01T00:00:00Z"
 _EVENT_DEFAULTS: dict[str, Any] = {
     "parent_event_id": None,
     "external_id": None,
-    "capture_ref": None,
     "model": None,
     "provider": None,
     "input_tokens": None,
@@ -146,20 +154,16 @@ def _attr_int(attrs: dict[str, str], key: str) -> int | None:
 
 
 def _mint_event_id(
-    canon_ref: str,
-    kind: str,
-    ext_id: str | None,
-    cap_ref: str | None,
-    idx: int,
-    seen: set[tuple[str, str]],
-    account: str | None,
+    canon_ref: str, kind: str, node: Prompt | Response | ToolCall, idx: int, seen: Counter[str], account: str | None
 ) -> str:
-    key = (
-        (f"native:{ext_id}#{idx}" if (kind, f"native:{ext_id}") in seen else f"native:{ext_id}")
-        if ext_id
-        else (f"cap:{cap_ref}#{idx}" if cap_ref else f"seq:{idx}")
-    )
-    seen.add((kind, key))
+    """The id of an event goes by the id its harness gave it, or else by its time: a link to it is to hold when a later
+    harnesslog finds one more event before it, or a line before it is erased. Only one with neither goes by its place.
+    """
+    at = safe_utc_z(node.timestamp)
+    key = f"native:{node.external_id}" if node.external_id else f"at:{at}" if at else f"seq:{idx}"
+    seen[key] += 1
+    if (again := seen[key] - 1) > 0:
+        key = f"again:{again}:{key}"
     return event_id(canon_ref, kind, key, account=account)
 
 
@@ -364,22 +368,26 @@ def fold_conversation(
     source_kind: str = "vault",
     source_device: str | None = None,
     source_ref: str | None = None,
+    received: str | None = None,
     cache_key: str | None = None,
     git_remote: str | None = None,
+    repository: str | None = None,
     fallback_branch: str | None = None,
     erased_lines: int = 0,
-    capture_refs: dict[tuple[str, int], str] | None = None,
     event_legacy_ids: dict[tuple[str, int], str] | None = None,
     account: str | None = None,
 ) -> FoldedSession:
     """Fold one decoded :class:`Conversation` into all index tables + ftsvec inputs.
 
     ``account`` is whose copy it is, on a server that several people push to: a part of every id, and the ``owner``.
+    ``received`` is the server that copy came from, if that is sent some projects only.
     """
     sid = canonical_sid(harness, conv.external_id, path_key=path_key)
     canon_ref = session_ref(harness, sid)
     sess_id = session_id(canon_ref, account=account)
 
+    # What the harness wrote as it ran, before what git said when siftd looked. Neither may hold a credential.
+    git_remote = clean_remote(conv.attributes.get(GIT_REMOTE_ATTRIBUTE)) or clean_remote(git_remote)
     raw_ws = (conv.workspace_path or "").strip()
     ws_path = normalize_workspace_path(raw_ws) if raw_ws else None
     ws_id = workspace_id(ws_path, account=account) if ws_path else None
@@ -393,8 +401,7 @@ def fold_conversation(
             "id": ws_id,
             "owner": account,
             "path": ws_path,
-            "name": project_names({ws_path: git_remote})[ws_path],
-            "git_remote": git_remote or None,
+            "git_remote": git_remote,
             "first_seen_at": started_at,
             "last_seen_at": ended_at or started_at,
         }
@@ -403,8 +410,8 @@ def fold_conversation(
     )
 
     session_billed = bool(conv.session_usage) or (UNALLOCATED_SESSION_USAGE_ATTRIBUTE in conv.attributes)
-    cap_refs, leg_ids = capture_refs or {}, event_legacy_ids or {}
-    seen_keys: set[tuple[str, str]] = set()
+    leg_ids = event_legacy_ids or {}
+    seen_keys: defaultdict[str, Counter[str]] = defaultdict(Counter)  # by kind
     events_out, content_out, attrs_out, turn_metrics_out, search_units, exchanges = [], [], [], [], [], []
     selected_models: Counter[str | None] = Counter()
     tool_tag_counts: Counter[str] = Counter()
@@ -442,8 +449,8 @@ def fold_conversation(
     for turn_ord, (prompt, responses) in enumerate(turns_in):
         prompt_eid, prompt_ts, joined_prompt = None, None, ""
         if prompt is not None:
-            p_cap, p_leg = cap_refs.get(("prompt", prompt_idx)), leg_ids.get(("prompt", prompt_idx))
-            prompt_eid = _mint_event_id(canon_ref, "prompt", prompt.external_id, p_cap, prompt_idx, seen_keys, account)
+            p_leg = leg_ids.get(("prompt", prompt_idx))
+            prompt_eid = _mint_event_id(canon_ref, "prompt", prompt, prompt_idx, seen_keys["prompt"], account)
             prompt_idx += 1
             prompt_ts = safe_utc_z(prompt.timestamp) or started_at
             add_event(
@@ -452,7 +459,6 @@ def fold_conversation(
                 turn_ord,
                 prompt_ts,
                 external_id=prompt.external_id,
-                capture_ref=p_cap,
                 legacy_id=p_leg,
             )
             if joined_prompt := _collect_content(prompt_eid, prompt.content, content_out):
@@ -464,8 +470,8 @@ def fold_conversation(
         turn_shell_tags: Counter[str] = Counter()
 
         for resp in responses:
-            r_cap, r_leg = cap_refs.get(("response", resp_idx)), leg_ids.get(("response", resp_idx))
-            resp_eid = _mint_event_id(canon_ref, "response", resp.external_id, r_cap, resp_idx, seen_keys, account)
+            r_leg = leg_ids.get(("response", resp_idx))
+            resp_eid = _mint_event_id(canon_ref, "response", resp, resp_idx, seen_keys["response"], account)
             resp_idx += 1
             turn_resp_eids.append(resp_eid)
             replied = replied or _replied(resp)
@@ -540,7 +546,6 @@ def fold_conversation(
                 resp_ts,
                 parent_event_id=prompt_eid,
                 external_id=resp.external_id,
-                capture_ref=r_cap,
                 model=sel_model,
                 provider=resp.provider,
                 input_tokens=true_in if has_in else None,
@@ -554,8 +559,8 @@ def fold_conversation(
                 turn_resp_texts.append(joined_r)
 
             for tc in resp.tool_calls:
-                tc_cap, tc_leg = cap_refs.get(("tool_call", tc_idx)), leg_ids.get(("tool_call", tc_idx))
-                tc_eid = _mint_event_id(canon_ref, "tool_call", tc.external_id, tc_cap, tc_idx, seen_keys, account)
+                tc_leg = leg_ids.get(("tool_call", tc_idx))
+                tc_eid = _mint_event_id(canon_ref, "tool_call", tc, tc_idx, seen_keys["tool_call"], account)
                 tc_idx += 1
                 tc_ts = safe_utc_z(tc.timestamp) or resp_ts
                 turn_later.append(tc_ts)
@@ -588,7 +593,6 @@ def fold_conversation(
                     tc_ts,
                     parent_event_id=resp_eid,
                     external_id=tc.external_id,
-                    capture_ref=tc_cap,
                     tool_name=canon_tname,
                     raw_tool_name=tc.tool_name,
                     tool_status=tc_status,
@@ -722,9 +726,13 @@ def fold_conversation(
         "source_kind": source_kind,
         "source_device": source_device,
         "source_ref": source_ref,
+        "received": received,
         "cache_key": cache_key,
         "workspace_id": ws_id,
         "workspace_path": ws_path,
+        "git_remote": git_remote,
+        "old_remote": None,
+        "repository": repository,
         "branch": (conv.branch or fallback_branch or "").strip() or None,
         "model": primary_model,
         "started_at": started_at,

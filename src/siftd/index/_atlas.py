@@ -35,6 +35,8 @@ from siftd.index._db import IndexBusyError, IndexUnavailableError, Kept, index_t
 from siftd.index._rules import dump_json, person_opening
 from siftd.index.schema import survey_turn
 
+#: The row of ``index_meta`` that says by which projects the atlas was drawn (:func:`projects_digest`).
+ATLAS_PROJECTS = "atlas_projects"
 ATLAS_BASIS = "conversation-mean-centred"
 ATLAS_HINT = "siftd config set embed.backend fastembed && siftd rebuild"
 ATLAS_NN = 3
@@ -144,11 +146,10 @@ def _describe_clusters(
     """Name and describe the clusters of a survey. A word common in the archive's tools and folders names no place."""
     pos = {cid: i for i, cid in enumerate(ids)}
     grounds = {
-        r["id"]: ((r["name"], r["workspace_path"]), r["harness"])
+        r["id"]: ((r["project"], r["workspace_path"]), r["harness"])
         for r in _of_each(
             conn,
-            "SELECT s.id, w.name, s.workspace_path, s.harness FROM sessions s LEFT JOIN workspaces w ON "
-            "w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
+            "SELECT id, project, workspace_path, harness FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
             ids,
         )
     }
@@ -178,9 +179,7 @@ def _describe_clusters(
         path, _ = _top_item(Counter(path for project, path in folders if project == ws))
         hs, hs_n = _top_item(Counter(grounds.get(ids[i], ((None, None), None))[1] for i in m_idx))
         leaf = ws.strip("/").lower() or None if ws else None
-        ws_info[c.id] = (
-            {"name": leaf or "unknown", "path": path, "share": max(0.01, round(ws_n / size, 2))} if ws else None
-        )
+        ws_info[c.id] = {"name": leaf or ws, "path": path, "share": max(0.01, round(ws_n / size, 2))} if ws else None
         hs_info[c.id] = {"name": hs, "share": max(0.01, round(hs_n / size, 2))} if hs else None
         leads[c.id] = leaf if ws and (ws_n / size) >= 0.6 and platmap.reads_as_name(leaf or "") else None
         spares[c.id], strike[c.id] = [leaf, hs], set(platmap.WORD.findall(leaf or "")) | ({leaf} if leaf else set())
@@ -198,7 +197,7 @@ def _describe_clusters(
                 "size": c.size,
                 "name": c_names.get(c.id) or "unnamed",
                 "terms": list(c_terms.get(c.id, []))[:2],
-                "workspace": ws_info.get(c.id) or {"name": "unknown", "path": "", "share": 1.0},
+                "workspace": ws_info.get(c.id),  # None where not one of them is in a project.
                 "harness": hs_info.get(c.id) or {"name": "unknown", "share": 1.0},
                 "centre": [round(float(x[ci]), 4), round(float(y[ci]), 4)],
                 "exemplars": list(c.exemplars),
@@ -232,13 +231,24 @@ class _Row:
     neighbours: bytes | None = None
 
 
+def projects_digest(conn: sqlite3.Connection) -> str:
+    """Which project each conversation is in, as one name: an atlas whose places are called by others is drawn anew."""
+    digest = hashlib.sha256()
+    for sid, project in conn.execute("SELECT id, project FROM sessions ORDER BY id"):
+        digest.update(f"{sid} {project or ''}\n".encode())
+    return digest.hexdigest()
+
+
 def _store_rows(
     conn: sqlite3.Connection, rows: Iterable[_Row], *, generation: int, model: str, dimension: int, built_at: str
 ) -> None:
-    """The atlas as ``rows`` and nothing else. They are made before the first is written: together they outgrow
-    SQLite's page cache, and from the first page it spills until the commit an in-place update shuts every reader out.
+    """The atlas as ``rows`` and nothing else, drawn by the projects there are. They are made before the first is
+    written: together they outgrow SQLite's page cache, and from the first page it spills until the commit an in-place
+    update shuts every reader out.
     """
     conn.execute("DELETE FROM atlas_cache")
+    named = ATLAS_PROJECTS, projects_digest(conn)
+    conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", named)
     conn.executemany(
         "INSERT INTO atlas_cache (key, status, index_generation, model, dimension, built_at, surveyed_at, "
         "sheet_digest, sheet_blob, neighbours_digest, neighbours_blob, meta_json) "
@@ -460,7 +470,7 @@ def make_due_survey(index_path: Path) -> str | None:
                     with ro_connection(index_path) as conn:
                         if (due := _due_for(conn)) is None:  # rebuilt meanwhile, with a survey of its own
                             return None
-                        source = _read_source(conn)
+                        source, named = _read_source(conn), projects_digest(conn)
                         # Each statement by itself from here: a reader who stays keeps a tag from being committed. What
                         # an update changes between two of them, it also counts.
                         conn.rollback()
@@ -471,7 +481,7 @@ def make_due_survey(index_path: Path) -> str | None:
                     if held:
                         source = _read_source(conn)
                         rows = _draw(conn, source, fresh, survey=False)
-                    elif found != due:
+                    elif found != due or projects_digest(conn) != named:
                         continue
                     _store_rows(
                         conn,

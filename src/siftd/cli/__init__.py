@@ -27,6 +27,7 @@ from siftd.cli import auth as cli_auth
 from siftd.cli import config as cli_config
 from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
+from siftd.cli import project as cli_project
 from siftd.cli import tag as cli_tag
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name, harnesses
@@ -121,6 +122,8 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
         )
         if op.name == "tag":
             cli_tag.add_args(sub)
+        elif op.name == "project":  # which also says things, as no other face of siftd does
+            cli_project.add_arguments(sub)
         else:
             faceplate_cli.add_args(op, sub)
         if op.name != "tag" and any(p.name == "tag" for p in op.params):
@@ -519,7 +522,7 @@ def _joined(argv: Sequence[str]) -> list[str]:
 
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
-    ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
+    ``query``, ``show``, ``project``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
     ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
 
     Once nobody reads the output any more, as after `| head`, it ends without a word, with the code a shell gives a
@@ -604,18 +607,25 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         ctx = replace(ctx, tell=lambda line: print(line, file=err, flush=True))
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
+    if (tagged := getattr(ns, "tagged_project", None)) is not None:
+        ctx = replace(ctx, tagged_project=tagged)
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
     if op.name == "tag":
         try:
-            raw = cli_tag.asked(ns.words, current=ns.current, force=ns.force)
+            raw = cli_tag.asked(ns.words, current=ns.current, project=ns.tagged_project, force=ns.force)
         except ValueError as exc:
             _err(str(exc), stderr=err)
             return refused(_UNKNOWN)
     try:
-        answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+        answer = (
+            cli_project.answer(ns, ctx)
+            if op.name == "project"
+            else faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+        )
     except Exception as exc:
-        code = faceplate_cli.exit_code(catalog, exc)
-        _err(exc.message if isinstance(exc, Failure) else str(exc), stderr=err)
+        code = faceplate_cli.exit_code(catalog, exc)  # raises again what is no failure but a bug
+        failure = exc if isinstance(exc, Failure) else catalog.translate(exc)
+        _err(failure.message if failure is not None else str(exc), stderr=err)
         return code
 
     if ns.quiet and op.kind == "command":

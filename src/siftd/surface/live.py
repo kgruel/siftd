@@ -7,9 +7,15 @@ Joins the live board (:mod:`siftd.peek.board`, which reads logs and knows no ind
 from __future__ import annotations
 
 import threading
+from collections.abc import Collection
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
+from rawcask import normalize_device
+
+from siftd.capture.host import Git
+from siftd.ids import normalize_workspace_path, parse_session_ref
 from siftd.index._rules import (
     conversation_title,
     format_utc_z,
@@ -19,6 +25,8 @@ from siftd.index._rules import (
     task_line,
 )
 from siftd.index.lineage import SentAgent
+from siftd.index.projects import Facts, where_it_ran
+from siftd.index.query import places_of_running
 from siftd.index.single import SessionIndex
 from siftd.peek.board import WATCH_S, WINDOW_S, LiveBoard, LiveReading, LiveRow
 from siftd.pricing import PricingTable, load_pricing_reference
@@ -26,6 +34,40 @@ from siftd.pricing import PricingTable, load_pricing_reference
 
 def _instant(epoch: float) -> str | None:
     return format_utc_z(datetime.fromtimestamp(int(epoch), UTC))
+
+
+class Archive(NamedTuple):
+    """Where a running session's project is asked for."""
+
+    index_path: Path
+    annotations_dir: Path
+    device: str
+    git: Git = Git(keep_s=60)  # which says of the folder of a running conversation what will be captured with its log
+
+    def places(self, running: Collection[Facts]) -> dict[str, dict[str, Any]]:
+        return places_of_running(
+            self.index_path,
+            running,
+            annotations_dir=self.annotations_dir,
+            device=self.device,
+        )
+
+    def facts(
+        self, ref: str, *, folder: str | None, branch: str | None, sent_by: str | None, remote: str | None = None
+    ) -> Facts:
+        """What is known of where a running session runs, as the archive will know it."""
+        harness, sid = parse_session_ref(ref)
+        folder = normalize_workspace_path(folder) if folder and folder.strip() else None
+        here = self.git.of(Path(folder) if folder is not None else None)
+        return Facts(
+            ref=ref,
+            harness=harness,
+            external_id=sid,
+            sid=sid,
+            device=normalize_device(self.device),
+            sent_by=sent_by,
+            **where_it_ran(folder, remote=remote or here.git_remote, branch=branch, repository=here.repository),
+        )
 
 
 def _wire(row: LiveRow) -> dict[str, Any]:
@@ -69,15 +111,31 @@ class LiveDesk:
         self._lock = threading.Lock()
         self._folded: dict[str, tuple[LiveReading, SessionIndex]] = {}
 
-    def sessions(self, minutes: float = WINDOW_S / 60) -> dict[str, Any]:
-        """The payload of ``GET /api/v1/live``: every session whose log grew in the last ``minutes``."""
+    def sessions(self, minutes: float = WINDOW_S / 60, *, archive: Archive | None = None) -> dict[str, Any]:
+        """The payload of ``GET /api/v1/live``: every session whose log grew in the last ``minutes``, each with its
+        project, by all that the ``archive`` knows."""
         if not 0 < minutes <= WATCH_S / 60:
             raise ValueError(f"minutes must be between 1 and {WATCH_S / 60:.0f}, got {minutes:g}")
         rows = sorted(self.board.rows(minutes * 60), key=lambda r: (-r.since, r.session_id))
-        return {"live": True, "window_minutes": minutes, "sessions": [_wire(r) for r in rows]}
+        told = [_wire(r) for r in rows]
+        if archive is not None:
+            running = [
+                archive.facts(
+                    r.canonical_ref,
+                    folder=r.workspace_path,
+                    branch=r.branch,
+                    sent_by=parse_session_ref(r.parent_ref)[1] if r.parent_ref else None,
+                )
+                for r in rows
+            ]
+            places = archive.places(running)
+            for one, r in zip(told, rows, strict=True):
+                one |= {key: places[r.canonical_ref][key] for key in ("project", "git_remote")}
+        return {"live": True, "window_minutes": minutes, "sessions": told}
 
-    def conversation(self, session_id: str, **asked: Any) -> dict[str, Any] | None:
-        """The payload of ``GET /api/v1/conversations/{id}`` for a session as its log stands, or None."""
+    def conversation(self, session_id: str, *, archive: Archive | None = None, **asked: Any) -> dict[str, Any] | None:
+        """The payload of ``GET /api/v1/conversations/{id}`` for a session as its log stands, or None. Its project, and
+        the tags that people gave it or that, are the ``archive``'s to know."""
         with self._lock:
             reading = self.board.reading(session_id)
             if reading is None:
@@ -97,7 +155,17 @@ class LiveDesk:
             self._folded[session_id] = held
             while len(self._folded) > self._keep:
                 self._drop(next(iter(self._folded)))
-            return held[1].conversation(**asked, agents=lambda named: self._agents(session_id, named))
+            told = held[1].conversation(**asked, agents=lambda named: self._agents(session_id, named))
+            ran = held[1].ran_in()
+        if archive is not None:
+            here = archive.facts(**ran)
+            place = archive.places([here])[here.ref]
+            conversation = told["conversation"]
+            conversation |= {key: value for key, value in place.items() if key != "said_tags"}
+            off = {tag for tag, state in place["said_tags"].items() if state == "absent"}
+            conversation["project_tags"] = [tag for tag in place["project_tags"] if tag not in off]
+            conversation["tags"] = sorted({*conversation["tags"], *place["said_tags"], *place["project_tags"]} - off)
+        return told
 
     def _agents(self, session_id: str, named: set[str]) -> list[SentAgent]:
         """The agents a session sent out, as far as the logs being written say; and any its calls name, which may
@@ -117,4 +185,4 @@ class LiveDesk:
             held[1].close()
 
 
-__all__ = ["LiveDesk"]
+__all__ = ["Archive", "LiveDesk"]

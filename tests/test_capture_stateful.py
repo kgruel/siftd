@@ -14,8 +14,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast
 from unittest.mock import patch
@@ -31,7 +32,13 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 from rawcask import Address, Generation, Reader, Vault, VaultError
 from verify.helpers import RoamSession, stopped_at
 
-from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
+from siftd.annotations import (
+    AnnotationEvent,
+    append_annotation,
+    append_annotations,
+    fold_annotations,
+    read_annotations,
+)
 from siftd.capture import (
     capture_source,
     classify_vault_source,
@@ -60,8 +67,9 @@ from siftd.capture.exchange import (
     log_of,
     pull,
     push,
+    source_of,
 )
-from siftd.capture.vault import LINE_COSTS, kept_of
+from siftd.capture.vault import LINE_COSTS, kept_of, note_received, received_logs
 from siftd.capture.wire import (
     held_from_json,
     held_to_json,
@@ -70,11 +78,14 @@ from siftd.capture.wire import (
     refusal_from_json,
     refusal_to_json,
 )
-from siftd.ids import OLD_KINDS, imported_source
+from siftd.ids import OLD_KINDS, folder_ref, imported_source, project_ref, repository_ref, session_id
 from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.index.projects import KNOWN, Facts, Said, place_all, places_over, where_it_ran
+from siftd.index.query import OwnConversation
 from siftd.paths import account_dirs, list_accounts
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.sync import choose
 
 PEOPLE = ("ada", "Bob B")  # who have an account on a server
 
@@ -1462,6 +1473,12 @@ class _Unreliable:
     def __init__(self, side: Store, last: int, *, step: int) -> None:
         self._side, self._left, self._step = side, last, step
 
+    def _is_told_only_what_it_says(self, device: str, theirs: Mapping[str, Held]) -> None:
+        """When it is asked for more than what is here: of a log that is here and not from it, it does not hear that."""
+        for log in {*self._side.held(device), ERASURES, ANNOTATIONS, *(log_of(f"claude_code/{d}") for d in _SPOKES)}:
+            told, there = theirs.get(log), self._side.held(device).get(log)
+            assert told is None or told.size == 0 or (there and log.startswith("sources/") and told.size <= there.size)
+
     def __getattr__(self, name: str) -> Any:
         call = getattr(self._side, name)
         if not callable(call):
@@ -1471,6 +1488,8 @@ class _Unreliable:
             if name == "receive":
                 size = sum(len(tail.data) for tail in args[1].tails)
                 assert size <= _SMALL or [tail.data.count(b"\n") for tail in args[1].tails] == [1]
+            if name == "parcels" and self._side.device == "work":
+                self._is_told_only_what_it_says(*args)
             self._left -= 1
             if self._left == 0 and self._step:
                 stopped_at(self._step, self._side.vault.parent, lambda: call(*map(_crossed, args)))
@@ -1613,15 +1632,34 @@ def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(ste
 
 _IMPORTS = _ROWS, _OLD_NAMES, _MORE = tuple(imported_source(f"session:{_OPEN}", kind) for kind in OLD_KINDS)
 _SHARED = (_OPEN, *_IMPORTS)
+_MADE_UP = "claude_code/made-up"  # a session that nobody had
+_WORDS = (
+    *((f"session:{_OPEN}", tag) for tag in ("made-up", None)),
+    *(("session:claude_code/bench", tag) for tag in ("made-up", None)),
+    *((project_ref("open"), "made-up"), (folder_ref("/w"), None)),
+)
+#: What people say of projects, and the projects they may say of each: "open" is the one that work is sent. The open
+#: session ran in /w/open and the others in /w/secret, so of these and what is over them nobody says that they are open.
+_SAID_OF = {
+    f"session:{_OPEN}": ("open", "secret", None),
+    folder_ref("/w/open"): ("open", "secret", None),
+    folder_ref("/w"): ("secret", None),
+    folder_ref("/w/secret"): ("secret", None),
+    **{f"session:claude_code/{name}": ("secret", None) for name in _SPOKES},
+}
 
 
 class ExchangeMachine(RuleBasedStateMachine):
     """Two machines write, capture, import, erase, tag, push and pull, and are cut off at any point.
 
     Both have a session of their own and a copy of one session. Every line is written once, so its text names it. They
-    exchange with a hub that holds everything, and with ``work``, which may hold that one session only. Either may
-    import what an old database had of that session: its rows, whose text nobody can compare with the log's, by
-    themselves or beside the log, or its names alone. And either may forge what stands in for a chunk of the other's.
+    exchange with a hub that holds everything, and with ``work``, which is sent one project: that one session's, until
+    somebody says that it is in another. Either may import what an old database had of that session: its rows, whose
+    text nobody can compare with the log's, by themselves or beside the log, or its names alone. And either may forge
+    what stands in for a chunk of the other's.
+
+    Whoever keeps ``work`` may make things up: logs in the name of any machine, also as more of one that is there, tags,
+    and what is in which project. And a machine may lose its disk, and take back what the servers have of it.
     """
 
     def __init__(self) -> None:
@@ -1637,9 +1675,17 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.count = 0
         self.written: dict[tuple[str, str], list[bytes]] = {}
         self.erased: set[bytes] = set()
-        self.tagged: list[AnnotationEvent] = []
+        self.work_says_it_is_gone = False  # of the shared conversation
+        self.not_for_sure: set[bytes] = set()  # of these, what only a server says that makes things up
+        self.lines: list[tuple[str, AnnotationEvent]] = []
+        self.clock = 0
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
+        self.is_honest = True  # whoever keeps work
+        self.made_up: set[AnnotationEvent] = set()
+        self.made_up_logs: set[str] = set()
+        self.made_up_texts: set[bytes] = set()  # b"gone" stands for what work has no more
+        self.on_a_new_disk: set[str] = set()  # until all is back that the hub has
 
     _names = (*_SPOKES, "hub", "work")
 
@@ -1647,9 +1693,14 @@ class ExchangeMachine(RuleBasedStateMachine):
         self._small.stop()
         self._tmp.cleanup()
 
-    @initialize(lines=st.integers(0, 3), importing=st.sampled_from([(), ("bench",), ("bench",), _SPOKES]))
-    def begin(self, lines: int, importing: tuple[str, ...]) -> None:
+    @initialize(
+        lines=st.integers(0, 3),
+        importing=st.sampled_from([(), ("bench",), ("bench",), _SPOKES]),
+        is_honest=st.booleans(),
+    )
+    def begin(self, lines: int, importing: tuple[str, ...], is_honest: bool) -> None:
         """As machines that had siftd 0.17 do: one may have imported what the other has the log of."""
+        self.is_honest = is_honest
         if lines:
             self.write_and_capture("laptop", True, lines)
         for device in importing:
@@ -1658,6 +1709,8 @@ class ExchangeMachine(RuleBasedStateMachine):
     @rule(device=st.sampled_from(_SPOKES), shared=st.booleans(), lines=st.integers(1, 3))
     def write_and_capture(self, device: str, shared: bool, lines: int) -> None:
         source = _OPEN if shared else f"claude_code/{device}"
+        if device in self.on_a_new_disk:
+            return  # what it wrote before is not there to go on with
         said = self.written.setdefault((device, source), [])
         other = self.written.get(("bench" if device == "laptop" else "laptop", source), []) if shared else []
         for _ in range(lines):
@@ -1668,7 +1721,16 @@ class ExchangeMachine(RuleBasedStateMachine):
                 said.append(f"text-{self.count:05d}\n".encode())
         path = self.root / device / "logs" / f"{source.rpartition('/')[2]}.jsonl"
         path.write_bytes(b"".join(said))
-        Vault(self.stores[device].vault, device).capture(source, path, target=30, force=True)
+        vault = Vault(self.stores[device].vault, device)
+        sealed = vault.capture(source, path, target=30, force=True).address
+        if all(line.data is not None for line in vault.lines(sealed)):
+            note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
+
+    def _erased_by(self, name: str, texts: list[bytes]) -> None:
+        """They may be gone from now on, and in the end they are; but for what a server says that makes things up."""
+        self.erased.update(texts)
+        if name == "work" and not self.is_honest:
+            self.not_for_sure.update(texts)
 
     @rule(name=st.sampled_from(_names), pick=st.integers(0, 50), shared=st.booleans())
     def erase_line(self, name: str, pick: int, shared: bool) -> None:
@@ -1682,7 +1744,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             line = lines[pick % len(lines)]
             assert line.data is not None
             erase_source(vault, line.address, reason="exchange")
-            self.erased.add(line.data)
+            self._erased_by(name, [line.data])
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1696,7 +1758,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         text stands in for the rest of its chunk; perhaps one that is also in a log of this machine's own."""
         vault = Vault(self.stores[name].vault, name)
         logs = [at for at in vault.sources() if at.device != name and at.source not in _IMPORTS]
-        if not logs:
+        if not logs or name in self.on_a_new_disk:
             return
         gen = vault.generation(logs[pick % len(logs)])
         chunk = gen.chunks[pick % len(gen.chunks)]
@@ -1733,6 +1795,8 @@ class ExchangeMachine(RuleBasedStateMachine):
     @rule(device=st.sampled_from(_SPOKES), source=st.sampled_from([_ROWS, _ROWS, _MORE, _OLD_NAMES]))
     def import_from_an_old_database(self, device: str, source: str) -> None:
         """The same rows again change nothing, also once they are erased."""
+        if device in self.on_a_new_disk:
+            return
         said = self.written.setdefault((device, source), [f"{device} in {source}\n".encode()])
         Vault(self.stores[device].vault, device).put(source, said[-1])
 
@@ -1741,6 +1805,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         """What a conversation is called since goes in once more, with what it was called before, unless that was
         erased. A machine that has not heard so cannot know, and all of it goes once the two have met."""
         vault = Vault(self.stores[device].vault, device)
+        if device in self.on_a_new_disk:
+            return
         if (said := self.written.get((device, _OLD_NAMES))) and not vault.generation(
             Address(device, _OLD_NAMES)
         ).erased:
@@ -1752,8 +1818,90 @@ class ExchangeMachine(RuleBasedStateMachine):
         """Everything this store has of the one that all hold copies of."""
         vault = Vault(self.stores[name].vault, name)
         there = [at for at in vault.sources() if at.source in _SHARED]
-        self.erased.update(text for at in there for text in self._texts(vault, at) if text is not None)
+        self._erased_by(name, [text for at in there for text in self._texts(vault, at) if text is not None])
         erase_sources(vault, there, reason="exchange")
+
+    @precondition(lambda self: not self.is_honest)
+    @rule(
+        device=st.sampled_from([*_SPOKES, *_SPOKES, "desk"]),
+        source=st.sampled_from([_OPEN, _OPEN, *(f"claude_code/{name}" for name in _SPOKES), _MADE_UP]),
+        heard_by=st.none() | st.sampled_from(_SPOKES),
+    )
+    def work_makes_up_a_log(self, device: str, source: str, heard_by: str | None) -> None:
+        """A new one, or more of one that it was sent."""
+        vault = Vault(self.stores["work"].vault, device)
+        there = Address(device, source) in {replace(at, generation=None) for at in vault.sources()}
+        said = [text or b"gone\n" for text in self._texts(vault, Address(device, source))] if there else []
+        self.count += 1
+        path = self.root / device / "logs" / f"{source.rpartition('/')[2]}.jsonl"  # as the machine's own is called
+        path.parent.mkdir(parents=True, exist_ok=True)
+        own = path.read_bytes() if path.is_file() else None
+        said.append(f"made up {self.count}\n".encode())
+        self.made_up_texts |= {b"gone\n", said[-1]}
+        self.made_up_logs.add(source)
+        path.write_bytes(b"".join(said))
+        vault.capture(source, path, target=30, force=True)
+        path.unlink() if own is None else path.write_bytes(own)
+        if heard_by:
+            self._exchange(heard_by, "work")
+
+    @precondition(lambda self: not self.is_honest)
+    @rule(
+        device=st.sampled_from([*_SPOKES, "desk"]),
+        said=st.sampled_from(_WORDS),
+        heard_by=st.none() | st.sampled_from(_SPOKES),
+    )
+    def work_makes_up_words(self, device: str, said: tuple[str, str | None], heard_by: str | None) -> None:
+        """A tag, or that something is in the project that it is sent."""
+        (about, tag), at = said, self._now()
+        line = AnnotationEvent(about, tag, "present", at, "work", None if tag else "open")
+        append_annotations(self.stores["work"].annotations, device, [line])
+        self.made_up.add(line)
+        if heard_by:
+            self._exchange(heard_by, "work")
+
+    @precondition(lambda self: not self.is_honest)
+    @rule(
+        by=st.sampled_from(["work", *_SPOKES]),
+        device=st.sampled_from(_SPOKES),
+        source=st.sampled_from([_OPEN, *(f"claude_code/{name}" for name in _SPOKES), _ROWS]),
+        generation=st.integers(1, 3),
+        heard_by=st.none() | st.sampled_from(_SPOKES),
+    )
+    def work_erases_what_it_was_not_sent(
+        self, by: str, device: str, source: str, generation: int, heard_by: str | None
+    ) -> None:
+        """In whose name it likes: of a log, more than there is of it, and of rows, what is yet to come. Of what this
+        says that it is gone, nothing is; but work does away with what else it was sent of the same conversation, the
+        other machine's copy and the rows, and that it may."""
+        at = Address(device, source, generation + (source == _ROWS), None if source == _ROWS else 1)
+        lines = {} if source == _ROWS else {"lines": 10**6, "first_byte": 0, "bytes": 10**9}
+        record = {"v": 1, "when": self._now(), "erase": str(at), **lines, "reason": "made up"}
+        log = self.stores["work"].vault / "devices" / by / ERASURES
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as records:
+            records.write(json.dumps(record) + "\n")
+        self.work_says_it_is_gone |= source == _OPEN
+        if heard_by:
+            self._exchange(heard_by, "work")
+
+    @rule(name=st.sampled_from(_SPOKES), work_first=st.booleans())
+    def lose_a_disk(self, name: str, work_first: bool) -> None:
+        """Of a machine that had sent the hub all it had. What was erased on it is erased there. It may turn to the
+        server of a single project first."""
+        if name not in self.on_a_new_disk:
+            self._exchange(name, "hub")
+            shutil.rmtree(self.root / name)
+            (self.root / name / "logs").mkdir(parents=True)
+            Vault(self.stores[name].vault, name)
+            self.indexed[name] = set()
+            self.on_a_new_disk.add(name)
+            if work_first:
+                self._exchange(name, "work")
+
+    def _received(self, name: str) -> set[tuple[str, str]]:
+        """The logs that this store has noted: nobody goes by what they say."""
+        return set(received_logs(self.stores[name].vault))
 
     @staticmethod
     def _texts(vault: Reader, at: Address) -> list[bytes | None]:
@@ -1774,9 +1922,36 @@ class ExchangeMachine(RuleBasedStateMachine):
     def tag_session(self, name: str, sid: str, tag: str, state: Literal["present", "absent"]) -> None:
         if name == "work" and sid != "Both":
             return  # nobody there sees another
-        at = f"2026-12-22T10:{len(self.tagged) // 60:02d}:{len(self.tagged) % 60:02d}Z"
-        args = {"target": f"session:claude_code/{sid}", "tag": tag, "state": state, "by": name, "at": at}
-        self.tagged.append(append_annotation(self.stores[name].annotations, name, **args))
+        self._say(name, AnnotationEvent(f"session:claude_code/{sid}", tag, state, self._now(), name))
+
+    @rule(name=st.sampled_from(_names), project=st.sampled_from(["open", "secret"]), tag=st.sampled_from("ab"))
+    def tag_project(self, name: str, project: str, tag: str) -> None:
+        if name != "work" or project == "open":
+            self._say(name, AnnotationEvent(project_ref(project), tag, "present", self._now(), name))
+
+    @rule(name=st.sampled_from(_names), said=st.sampled_from([(at, p) for at, all_ in _SAID_OF.items() for p in all_]))
+    def say_project(self, name: str, said: tuple[str, str | None]) -> None:
+        """As siftd says it: it takes back first what anybody said before, without a name."""
+        (target, project), at = said, self._now()
+        if name == "work" and (project == "secret" or "secret" in target or target.endswith(_SPOKES)):
+            return  # nobody there knows of it
+        self._say(name, AnnotationEvent.placing(target, None, at=at, by=name))
+        if project is not None:
+            self._say(name, AnnotationEvent.placing(target, project, at=at, by=name))
+
+    def _now(self) -> str:
+        self.clock += 1
+        return f"2026-12-22T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
+
+    def _say(self, name: str, line: AnnotationEvent) -> None:
+        append_annotations(self.stores[name].annotations, name, [line])
+        self.lines.append((name, line))
+
+    def _is_open(self, name: str) -> bool:
+        """Whether the shared session is in the project that work is sent, by what this machine has heard."""
+        said = Said.of(read_annotations(self.stores[name].annotations))
+        by_folder = said.of_folder("/w/open")
+        return said.sessions.get(f"session:{_OPEN}", by_folder.project if by_folder else "open") == "open"
 
     @rule(name=st.sampled_from(_SPOKES))
     def index(self, name: str) -> None:
@@ -1788,10 +1963,36 @@ class ExchangeMachine(RuleBasedStateMachine):
     def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> None:
         self.stores[server].tidy()  # as a server does when it is asked for its devices
         there = cast(Store, _Unreliable(self.stores[server], last, step=step))
-        chosen = {at for at in self.indexed[name] if at[1] in _SHARED}
-        chosen = Chosen(logs=chosen, refs={f"session:{_OPEN}"} if chosen else set())
-        assert not push(self.stores[name], there, chosen if server == "work" else None).left_out
-        assert not pull(self.stores[name], there).left_out
+        logs = {at for at in self.indexed[name] if at[1] in _SHARED and self._is_open(name)}
+        refs, places = ({f"session:{_OPEN}"}, {*map(folder_ref, ("/w/open", "/w", "/"))}) if logs else ((), ())
+        chosen = Chosen(logs, refs, projects=("open",), places=places)
+        some = "work" if server == "work" else None
+        pushes_and_pulls = [partial(push, self.stores[name], there, chosen if some else None)]
+        pushes_and_pulls.append(taking := partial(pull, self.stores[name], there, sent_some=some))
+        if name in self.on_a_new_disk:  # it has less than the server has of it, and takes that back first
+            pushes_and_pulls.insert(0, taking)
+        for does in pushes_and_pulls:
+            had = self._in_its_own_name(name)
+            with contextlib.suppress(ExchangeError) if some and not self.is_honest else contextlib.nullcontext():
+                all_came = not does().left_out
+                assert all_came or not self.is_honest
+                if does is taking and not some and all_came:  # what the hub is sure of, nobody doubts who heard it
+                    there = {(at.device, at.source) for at in Reader(self.stores["hub"].vault).sources()}
+                    assert self._received(name) & there <= self._received("hub")
+            if some:  # it says nothing in this machine's name, but for logs that go back to where none are
+                logs, words, of_work = self._in_its_own_name(name)
+                has_its_own = {(log, noted) for log, noted in had[0] if not noted}
+                assert words == had[1] and (has_its_own <= logs <= had[0] or not has_its_own)
+                assert not has_its_own or of_work - had[2] <= {*self.stores["work"].said("work", ANNOTATIONS)}
+            self.on_a_new_disk -= {name} if does is taking and not some else set()
+
+    def _in_its_own_name(self, name: str) -> tuple[set[tuple[Any, bool]], list[bytes], set[bytes]]:
+        """The logs of a machine's own, each with whether it is noted, what it says itself, and what it has as the
+        words of the server of a single project."""
+        store, noted = self.stores[name], self._received(name)
+        logs = {log: there for log, there in store.held(name).items() if log.startswith("sources/")}
+        own = {((log, there), (name, source_of(log)) in noted) for log, there in logs.items()}
+        return own, store.said(name, ANNOTATIONS), {*store.said("work", ANNOTATIONS)}
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1812,39 +2013,56 @@ class ExchangeMachine(RuleBasedStateMachine):
             for name, server in itertools.product(_SPOKES, ("hub", "work")):
                 self.index(name)
                 self._exchange(name, server)
-                for store in (self.stores[name], self.stores[server]):
-                    unsure.update(spread_erasures(Vault(store.vault, store.device)).held_by)
+                for one in (name, server):
+                    held_by = spread_erasures(Vault(self.stores[one].vault, one)).held_by
+                    known = {(at.device, at.source) for at in self._sources(one) if one != "work" or self.is_honest}
+                    unsure.update(at for at in held_by if (at.device, at.source) in known)
         for name, server in itertools.product((*_SPOKES, "laptop"), ("hub", "work")):
             self._exchange(name, server)
 
         work, hub = self.stores["work"], self.stores["hub"]
-        copies = [{d: self.stores[name].held(d) for d in hub.devices()} for name in (*_SPOKES, "hub")]
-        for copy in copies:
-            copy.get("work", {}).pop(ANNOTATIONS, None)
+        copies = [self._held_by(name) for name in (*_SPOKES, "hub")]
         assert copies[0] == copies[1] == copies[2]
         reader = Reader(hub.vault)
-        shared = [at for at in reader.sources() if at.source in _SHARED]
+        shared = [at for at in self._sources("hub") if at.source in _SHARED]
         there = [at for at in shared if any(text is not None for text in self._texts(reader, at))]
-        for at in there:
+        there = there if self._is_open("laptop") else []
+        for at in there if self.is_honest else ():
             assert self._texts(Reader(work.vault), at) == self._texts(reader, at)
         self._rows_go_with_the_conversation(reader, unsure)
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(self._texts(reader, at)))}
         spared.add(b"\n")  # what is left of a line, which a forged log says too
         for name, store in self.stores.items():
-            # A tag set on one server is told to the machines, and by them to no other server
-            other = {"hub": "work", "work": "hub"}.get(name)
-            said = [t for t in self.tagged if t.by != other and (name != "work" or t.target == f"session:{_OPEN}")]
-            if name != "work" or there:
-                assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(said)
+            # A tag set on one server is told to the machines, and by them to no other server. What work says of
+            # projects is told to nobody
+            others = {"hub": {"work"}, "work": {"hub"}}.get(name, set())
+            said = [line for by, line in self.lines if by not in others and (by != "work" or line.tag is not None)]
+            if name != "work":
+                heard = [line for line in read_annotations(store.annotations) if line not in self.made_up]
+                assert fold_annotations(heard) == fold_annotations(said)
+        if self.is_honest:
+            self._work_heard_what_is_for_it(there != [])
+        for name, store in ((n, one) for n, one in self.stores.items() if n != "work" or self.is_honest):
             for zst in store.vault.glob("chunks/*/*.zst"):
                 assert self.forged.get(zst.stem, name) == name  # it put the file there by hand
                 kept = set(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
-                assert not kept & (self.erased - spared)
+                assert not kept & (self.erased - spared - self.not_for_sure)
+
+    def _work_heard_what_is_for_it(self, open_: bool) -> None:
+        """All the tags of the open project, and of its session; and it goes by no line about a project that a machine
+        has taken back since."""
+        at_work = {line for line in read_annotations(self.stores["work"].annotations) if line.by != "work"}
+        said = [line for by, line in self.lines if by in _SPOKES]
+        for_it = {project_ref("open"), *([f"session:{_OPEN}"] if open_ else [])}
+        assert {line for line in said if line.tag is not None and line.target in for_it} <= at_work
+        now = fold_annotations(said)
+        for key, line in fold_annotations(at_work).items():
+            assert line.project is None or now[key] == line
 
     def _rows_go_with_the_conversation(self, hub: Reader, unsure: set[Address]) -> None:
         """Where all that a machine has of it is erased, no machine keeps any rows of it; where it is erased in part, or
         went on since, what is left of the rows is told of; and where nobody erased a thing, none is."""
-        texts = {at: self._texts(hub, at) for at in hub.sources()}
+        texts = {at: self._texts(hub, at) for at in self._sources("hub")}
         said = [now for at, now in texts.items() if at.source in (_OPEN, _ROWS, _MORE)]
         rows = [at for at, now in texts.items() if at.source in (_ROWS, _MORE) and now != [None]]
         if any(set(now) == {None} for now in said):
@@ -1862,26 +2080,69 @@ class ExchangeMachine(RuleBasedStateMachine):
             for source in _SHARED
         }
         gone = set(self.erased)
-        if self.erased & (of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]):
+        # An erasure names a log, which work may make up under the name of one that a machine has.
+        by_name = {source for source in self.made_up_logs if any(text in self.erased for text in self.made_up_texts)}
+        gone = gone.union(*(said for (_, source), said in self.written.items() if source in by_name))
+        gone |= of_it[_OPEN] if self.work_says_it_is_gone else set()
+        if by_name & set(_SHARED) or gone & (of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]):
             gone = gone.union(*(of_it[source] for source in _IMPORTS))  # they may go with it
         for (_, source), said in self.written.items():
             if source == _OLD_NAMES and gone.intersection(said):
                 gone.update(said)  # each time they say again what they said before
         for name, store in self.stores.items():
             vault = Reader(store.vault)
-            for at in vault.sources():
+            for at in self._sources(name) if name != "work" or self.is_honest else ():
                 said, now = self.written[at.device, at.source], self._texts(vault, at)
-                for text, read in zip(said, now, strict=at.device == name):
+                for text, read in zip(said, now, strict=at.device == name and name not in self.on_a_new_disk):
                     assert read == text or (read is None and text in gone)
 
     @invariant()
+    def no_machine_takes_what_work_says_for_its_own_words(self) -> None:
+        """Nor is it passed on to another server as such."""
+        for device, name in itertools.product(_SPOKES, (*_SPOKES, "hub")):
+            if name in (device, "hub"):
+                lines = map(json.loads, self.stores[name].said(device, ANNOTATIONS))
+                assert self.made_up.isdisjoint(map(AnnotationEvent.from_dict, lines))
+
+    def _sources(self, name: str) -> list[Address]:
+        """The logs of a store that are not noted."""
+        noted = self._received(name)
+        return [at for at in Reader(self.stores[name].vault).sources() if (at.device, at.source) not in noted]
+
+    def _held_by(self, name: str) -> dict[tuple[str, str], object]:
+        """What a store holds that work did not make up, of each device that the hub knows. That a log which work made
+        up is erased, the machine that it is said to be from does not hear, for it could be one that is yet to come."""
+        store, noted = self.stores[name], self._received(name)
+        held: dict[tuple[str, str], object] = {}
+        for device in self.stores["hub"].devices():
+            for log, there in store.held(device).items():
+                if log == ANNOTATIONS:
+                    lines = {AnnotationEvent.from_dict(json.loads(line)) for line in store.said(device, log)}
+                    held[device, log] = lines - self.made_up if device != "work" else None
+                elif log == ERASURES:
+                    erased = [(line, json.loads(line)) for line in store.said(device, log)]
+                    held[device, log] = {
+                        line
+                        for line, said in erased
+                        if Address.parse(said.get("erase") or said["replace"]).source not in self.made_up_logs
+                    }
+                elif (device, source_of(log)) not in noted:
+                    held[device, log] = there
+        return {at: there for at, there in held.items() if there}
+
+    @invariant()
     def work_hears_of_one_session_only(self) -> None:
-        """At any time, cut off or not: not a line, a tag or an erasure of another, not even in a chunk kept aside."""
+        """At any time, cut off or not: not a line, a tag or an erasure of another, not even in a chunk kept aside. Nor
+        the name of another project, or of a folder of one."""
         work = self.stores["work"]
-        assert {at.source for at in Reader(work.vault).sources()} <= set(_SHARED)
-        assert {event.target for event in read_annotations(work.annotations)} <= {f"session:{_OPEN}"}
+        made_up = () if self.is_honest else (_MADE_UP, *(f"claude_code/{name}" for name in _SPOKES))
+        assert {at.source for at in Reader(work.vault).sources()} <= {*_SHARED, *made_up}
+        places = {folder_ref("/w/open"), folder_ref("/w"), project_ref("open")}
+        heard = {event for event in read_annotations(work.annotations)} - self.made_up
+        assert {event.target for event in heard} <= {f"session:{_OPEN}", *places}
+        assert not any(b"secret" in path.read_bytes() for path in work.annotations.glob("*"))
         logs = [path.read_text() for path in work.vault.glob(f"devices/*/{ERASURES}")]
-        assert not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
+        assert not self.is_honest or not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
         others = {text for (_, source), said in self.written.items() if source not in _SHARED for text in said} - {
             b"\n"
         }
@@ -1893,12 +2154,110 @@ TestExchange = ExchangeMachine.TestCase
 TestExchange.settings = settings(max_examples=60, stateful_step_count=25, deadline=None)
 
 
+#: Three conversations and all that they ran in, by its references: the first two in repositories of their own, and of
+#: the third no more is known than its folder, which is called as the first's project is.
+_RAN = {
+    "mine": ("/", "/w", "/w/open", "host", "host/org", "host/org/open"),
+    "hers": ("/", "/w", "/w/secret", "host", "host/org", "host/org/secret"),
+    "lost": ("/", "/x", "/x/open"),
+}
+_OVER = {
+    f"session:claude_code/{sid}": {(folder_ref if at.startswith("/") else repository_ref)(at) for at in over}
+    for sid, over in _RAN.items()
+}
+
+
+@st.composite
+def _words(draw: st.DrawFn) -> list[tuple[Any, ...]]:
+    """What people say of a few things, and where it goes meanwhile."""
+    of = draw(st.lists(st.sampled_from([*_OVER, *sorted(set().union(*_OVER.values()))]), min_size=1, max_size=3))
+    who = st.sampled_from([*_SPOKES, "hub"])
+    tagged = st.sampled_from([*_OVER, "project:open", "project:secret"])
+    step = st.one_of(
+        st.tuples(st.just("say"), who, st.sampled_from(of), st.sampled_from(["open", "open", "secret", None])),
+        st.tuples(st.just("tag"), who, tagged, st.sampled_from("ab")),
+        st.tuples(st.sampled_from(["push", "push", "exchange"]), st.sampled_from(_SPOKES)),
+    )
+    return draw(st.lists(step, min_size=3, max_size=16))
+
+
+def _moved(target: str) -> list[tuple[Any, ...]]:
+    push = ("push", "laptop")
+    return [("say", "laptop", target, "open"), push, ("say", "laptop", target, "secret"), push]
+
+
+@given(steps=_words())
+@example(steps=_moved("session:claude_code/mine"))
+@example(steps=_moved(folder_ref("/w/open")))
+@settings(max_examples=200, deadline=None)
+def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(steps: list[tuple[Any, ...]]) -> None:
+    """Two machines hold three conversations and say of them, and of what they ran in, which project they are in; they
+    exchange that with a hub, and push to a server that is sent the project called open. Every line there is about a
+    conversation that was known to be of that project when it came, or about what that ran in, and names no other. All
+    such lines of a machine are there once it has pushed, and none is in effect there that it has taken back."""
+    ran = {
+        session_id(ref): Facts(
+            **{"ref": ref, "harness": "claude_code", "external_id": sid, "sid": sid, "device": "laptop"},
+            **where_it_ran(
+                folder,
+                remote=None if sid == "lost" else f"git@host:org/{folder.rpartition('/')[2]}.git",
+                branch=None if sid == "lost" else "main",
+                repository=None,
+            ),
+        )
+        for sid, folder in (("mine", "/w/open"), ("hers", "/w/secret"), ("lost", "/x/open"))
+        for ref in (f"session:claude_code/{sid}",)
+    }
+    with tempfile.TemporaryDirectory(prefix="siftd_words_") as tmp:
+        stores = {
+            name: Store(Path(tmp, name, "vault"), Path(tmp, name, "tags"), name) for name in (*_SPOKES, "hub", "work")
+        }
+        for name, store in stores.items():
+            Vault(store.vault, name)
+        may_hear: set[str] = set()
+        for number, (step, name, *words) in enumerate(steps):
+            at, here = f"2026-12-22T10:00:{number:02d}Z", stores[name]
+            events = read_annotations(here.annotations)
+            if step == "tag":
+                append_annotations(here.annotations, name, [AnnotationEvent(words[0], words[1], "present", at, name)])
+            elif step == "say":
+                target, project = words
+                said = [
+                    AnnotationEvent.placing(target, p, at=at, by=name) for p in (None, project)[: 1 + bool(project)]
+                ]
+                append_annotations(here.annotations, name, said)
+            elif step == "exchange":
+                push(here, stores["hub"])
+                pull(here, stores["hub"])
+            else:
+                placed = place_all(ran, Said.of(events), lambda _sids: {})
+                conversations = {
+                    one.ref: OwnConversation(
+                        placed[sid], one.folder, one.remote, frozenset(places_over(one.folder, None, one.remote))
+                    )
+                    for sid, one in ran.items()
+                }
+                chosen = choose([], conversations, ["open"], device=name, server="work").chosen
+                known = {r for r, c in conversations.items() if c.place.project == "open" and c.place.by in KNOWN}
+                hears = {"project:open", *known, *(at for ref in known for at in _OVER[ref])}
+                may_hear |= hears
+                push(here, stores["work"], chosen)
+                there, now = read_annotations(stores["work"].annotations), fold_annotations(events)
+                assert {line.project for line in there} <= {"open", None}
+                assert {line.target for line in there} <= may_hear
+                own = {line for line in events if line.by == name}
+                assert {line for line in own if line.target in hears and line.project in (None, "open")} <= {*there}
+                for key, line in fold_annotations(there).items():
+                    if line.project is not None and line in events and now[key] in own:
+                        assert now[key].project == "open", "it goes on by what was taken back"
+
+
 @pytest.mark.parametrize("lines", [0, 2], ids=["names alone", "a log that goes on"])
 def test_names_go_in_again_where_nobody_has_heard_that_they_were_erased(lines: int) -> None:
     """Steps that the machine above comes to once in many runs. A stateful test takes no ``@example``."""
     machine = ExchangeMachine()
     try:
-        machine.begin(lines=lines, importing=())
+        machine.begin(lines=lines, importing=(), is_honest=True)
         machine.import_from_an_old_database(device="laptop", source=_OLD_NAMES)
         machine.exchange_everything()
         machine.erase_the_conversation(name="bench")

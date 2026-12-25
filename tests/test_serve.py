@@ -50,8 +50,13 @@ from verify.helpers import (  # noqa: E402
     seed_topic_vault,
 )
 
-from siftd.annotations import append_annotation  # noqa: E402
-from siftd.capture import capture_source, erase_source  # noqa: E402
+from siftd.annotations import (  # noqa: E402
+    AnnotationEvent,
+    append_annotation,
+    append_annotations,
+    read_annotations,
+)
+from siftd.capture import HostFacts, capture_source, erase_source  # noqa: E402
 from siftd.capture.exchange import (  # noqa: E402
     ANNOTATIONS,
     PARCEL_LOG_BYTES,
@@ -63,10 +68,11 @@ from siftd.capture.exchange import (  # noqa: E402
     Store,
     pull,
     push,
+    received_logs,
 )
 from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
-from siftd.ids import session_id, session_ref, workspace_id  # noqa: E402
+from siftd.ids import folder_ref, project_ref, session_id, session_ref, workspace_id  # noqa: E402
 from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
     IndexBusyError,
@@ -849,10 +855,21 @@ def test_live_routes_show_what_runs_where_the_server_reads_its_logs(
 
     with TestClient(app=create_app(**where, live=desk)) as client:  # No auth: everybody who can ask may read.
         (told,) = client.get("/api/v1/live").json()["sessions"]
-        assert (told["id"], told["project"]) == (row["id"], Path(row["workspace"]).name)
+        assert (told["id"], told["project"], told["git_remote"]) == (row["id"], "workspace", None)
+        # What is said of its folder holds as soon as it is said, before any index has the conversation.
+        at_once = {"at": "2026-12-20T10:00:00Z", "by": "ada"}
+        rule = AnnotationEvent.placing(folder_ref(str(Path(row["workspace"]).parent)), "kit", **at_once)
+        tags = [AnnotationEvent(project_ref("kit"), tag, "present", **at_once) for tag in ("spring", "team")]
+        ref = session_ref("claude_code", "test-session-1")
+        own = [AnnotationEvent(ref, "team", "absent", **at_once), AnnotationEvent(ref, "mine", "present", **at_once)]
+        append_annotations(tmp_path / "ann", "laptop", [rule, *tags, *own])
+        (told,) = client.get("/api/v1/live").json()["sessions"]
+        assert (told["id"], told["project"]) == (row["id"], "kit")
         assert client.get("/api/v1/live?minutes=0").status_code == 400
         opened = client.get(f"{at}?include_tool_content=true").json()["conversation"]
-        assert (opened["id"], opened["project"]) == (row["id"], told["project"])
+        assert (opened["id"], opened["project"], opened["project_by"]) == (row["id"], "kit", "place")
+        assert opened["project_from"] == {"folder": str(Path(row["workspace"]).parent)}
+        assert (opened["project_tags"], opened["tags"]) == (["spring"], ["mine", "spring"])
         call = next(b["tool_call_id"] for t in opened["turns"] for b in t["narrative"] if b["type"] == "tool_call")
         assert client.get(f"/api/v1/events/{call}").json()["kind"] == "tool_call"
         assert client.get("/api/v1/live/s_nosuchsession").status_code == 404
@@ -1569,29 +1586,94 @@ def test_a_machine_asks_what_answers_before_it_sends_anything(answer: tuple[int,
     assert asked == ["/api/v1/sync/status"]
 
 
+def _siftd_of(root: Path, machine: str, *argv: str) -> tuple[int, str, str]:
+    """Run siftd as one of several machines, each with a folder in ``root`` that ends with its name."""
+    out, err, at = io.StringIO(), io.StringIO(), root / machine
+    named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
+    named |= {"vectors": "vectors", "legacy-db": "siftd.db"}
+    paths = [f"--{flag}={at / name}" for flag, name in named.items()]
+    config = root / "config.toml"
+    args = [*paths, *([f"--config={config}"] if config.exists() else []), f"--device={at.name}", *argv]
+    return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+
+def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool) -> dict[str, Any]:
+    """Have the laptop capture a conversation that ran in ``folder``, and say what is in its log. Only with ``git`` does
+    anything say that this is a repository."""
+    log = root / "logs" / f"{sid}.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
+    said |= {"message": {"content": text}, **({"gitBranch": "main"} if git else {})}
+    log.write_text(json.dumps(said) + "\n")
+    assert _siftd_of(root, "laptop", "capture", "--path", str(log), "--force")[0] == 0
+    return said
+
+
+def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person says of one of two in a folder that it is another project's. Each is listed, counted and filtered by its
+    own, at once, in an index that follows and in one made anew; and a server for one of the projects gets that one. One
+    whose project is a guess is listed with it, and goes to nobody."""
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    siftd, ids = functools.partial(_siftd_of, tmp_path), {}
+
+    def capture(sid: str, folder: str, *, git: bool = True) -> None:
+        ids[session_id(session_ref("claude_code", sid))] = sid
+        _capture_one(tmp_path, sid, folder, f"WORDS-OF-{sid}", git=git)
+
+    def in_project(*argv: str) -> dict[str, str | None]:
+        rows = json.loads(siftd("laptop", "query", "-n", "0", "--set-aside", "--json", *argv)[1])["conversations"]
+        return {ids[row["id"]]: row["project"] for row in rows}
+
+    capture("one", "/code/api")
+    capture("two", "/code/api")
+    capture("maybe", "/gone/api", git=False)
+    ingest = "ingest", "--skip-capture", "--no-atlas"
+    assert siftd("laptop", *ingest)[0] == 0 and set(in_project().values()) == {"api"}
+    two = next(at for at, sid in ids.items() if sid == "two")
+    assert siftd("laptop", "project", "diary", two)[0] == 0
+    expected: dict[str, str | None] = {"one": "api", "two": "diary", "maybe": "api"}
+    for step in ((), ingest, ("rebuild", "--no-atlas")):
+        if step == ingest:  # it follows for what is new, by the same rule
+            capture("three", "/code/api")
+            expected["three"] = "api"
+        assert not step or siftd("laptop", *step)[0] == 0
+        assert in_project() == expected, step
+        for project in ("api", "diary"):
+            assert in_project("-p", project) == {sid: at for sid, at in expected.items() if at == project}, step
+            found = json.loads(siftd("laptop", "project", project, "--json")[1])["projects"]
+            assert [one["conversations"] for one in found] == [list(expected.values()).count(project)], step
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        for project, sent, guessed in (("diary", {"two"}, 0), ("api", {"one", "three"}, 1)):
+            token = _mint_jwt(f"for-{project}", scopes="siftd:write")
+            remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["{project}"]\n'
+            (tmp_path / "config.toml").write_text(f'{remote}[auth]\ntoken = "{token}"\n')
+            told = json.loads(siftd("laptop", "db", "push", "hub", "--json")[1])
+            assert (told["sessions"], len(told["held_back"]["guessed"])) == (len(sent), guessed)
+            there = Reader(account_dirs(tmp_path / "hub" / "accounts", f"for-{project}")[0])
+            text = b"".join(
+                line.data or b"" for at in there.sources() if "facts" not in at.source for line in there.lines(at)
+            )
+            assert {sid for sid in expected if f"WORDS-OF-{sid}".encode() in text} == sent
+
+
 def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The commands: a server meant to hold one project gets that, and nothing says there is another."""
+    """The commands: a server meant to hold one project gets that, and nothing says there is another. What is only
+    guessed to be of it waits until somebody says so, which a pull from that server cannot do."""
     config = tmp_path / "config.toml"
     config.touch()
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
 
-    def siftd(machine: str, *argv: str) -> tuple[int, str, str]:
-        out, err, root = io.StringIO(), io.StringIO(), tmp_path / machine
-        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
-        paths = [
-            f"--{flag}={root / name}" for flag, name in {**named, "vectors": "vectors", "legacy-db": "old"}.items()
-        ]
-        args = [*paths, f"--config={config}", f"--device={machine}", *argv]
-        return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
-
-    for project in ("api", "diary"):
-        log = tmp_path / "logs" / f"{project}-1.jsonl"
-        log.parent.mkdir(exist_ok=True)
-        said = {"type": "user", "uuid": "u1", "cwd": f"/code/{project}", "timestamp": "2026-12-20T10:00:00Z"}
-        log.write_text(json.dumps({**said, "message": {"content": f"about the {project}"}}) + "\n")
-        assert siftd("laptop", "capture", "--path", str(log), "--force")[0] == 0
+    siftd = functools.partial(_siftd_of, tmp_path)
+    ran_in = {"api-1": "/code/api", "diary-1": "/code/diary", "api-2": "/gone/api"}
+    guess = session_id(session_ref("claude_code", "api-2"))
+    for name, folder in ran_in.items():
+        said = _capture_one(tmp_path, name, folder, f"about the {Path(folder).name}", git=name != "api-2")
 
     with TestClient(app=app) as client:
         monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
@@ -1607,11 +1689,15 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         rc, out, err = siftd("laptop", "db", "push", "hub", "--dry-run")
         assert rc == 0 and "Would send 1 conversation" in out and "/code/api" in out and "diary" not in out
         assert "no project here is called 'apu'" in err
+        assert "Not to be sent, as it is a guess" in out and "    1 in /gone/api\n" in out
         assert not (tmp_path / "hub" / "accounts").exists()
 
-        rc, out, _err = siftd("laptop", "db", "push", "hub", "--json")
-        assert rc == 0 and (json.loads(out)["sessions"], json.loads(out)["held_back"]) == (1, 0)
-        assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
+        rc, out, err = siftd("laptop", "db", "push", "hub", "--json")
+        assert rc == 0 and json.loads(out)["sessions"] == 1
+        guessed = {"id": guess, "project": "api", "project_by": "folder", "folder": "/gone/api"}
+        assert json.loads(out)["held_back"] == {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": [guessed]}
+        rc, out, err = siftd("laptop", "db", "push", "hub")
+        assert out == "Nothing new for hub\n" and "1 conversation not sent, as the project of it is a guess" in err
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
         assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 conversation from hub")
@@ -1619,10 +1705,82 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
         assert [row["project"] for row in listed] == ["api"]
+        shown = json.loads(siftd("bench", "show", listed[0]["id"], "--json")[1])["conversation"]
+        assert shown["came_from"] == {"server": "hub", "device": "laptop"}
+        assert "- **Came from:** hub, which says it is laptop's" in siftd("bench", "show", listed[0]["id"], "--md")[1]
+        assert "came_from" not in json.loads(siftd("laptop", "show", listed[0]["id"], "--json")[1])["conversation"]
+
+        # What that server says of projects would have the diary sent to it. What the person says has the guess sent.
+        widening = AnnotationEvent.placing(folder_ref("/code"), "api", at="2026-12-21T10:00:00Z", by="ada")
+        append_annotations(tmp_path / "hub" / "accounts" / "ada" / "annotations", "Hub", [widening])
+        rc, out, _err = siftd("laptop", "db", "pull", "hub")
+        assert rc == 0 and "Not taken in: once it says which project something is in" in out
+        assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
+        assert siftd("laptop", "project", "api", guess)[0] == 0
+        rc, out, err = siftd("laptop", "db", "push", "hub")
+        assert out.startswith("Pushed 1 conversation to hub") and "is a guess" not in err
+        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 conversation from hub")
+        for machine in ("laptop", "bench"):
+            of_api = json.loads(siftd(machine, "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
+            assert len(of_api) == 2, machine
+        assert siftd("bench", "db", "backup", str(tmp_path / "backup"))[0] == 0  # which logs came from there is in it
+        came = received_logs(tmp_path / "backup" / "vault")
+        assert len(came) == 2 and came == received_logs(tmp_path / "bench" / "vault")
+        assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
+
+        # What that server says in the name of the laptop is not taken in there, and how much that is, is told
+        theirs, log = tmp_path / "hub" / "accounts" / "ada", tmp_path / "logs" / "api-1.jsonl"
+        tag = AnnotationEvent(session_ref("claude_code", "api-1"), "theirs", "present", "2026-12-21T10:00:00Z", "ada")
+        append_annotations(theirs / "annotations", "laptop", [tag])
+        longer = tmp_path / log.name
+        longer.write_text(log.read_text() + json.dumps(said | {"uuid": "u2", "message": {"content": "FORGED"}}) + "\n")
+        capture_source(Vault(theirs / "vault", "laptop"), claude_code.HARNESS, longer, force=True)
+        rc, out, _err = siftd("laptop", "db", "pull", "hub")
+        assert rc == 0 and "Not taken in: a tag in the name of this machine, which did not give it" in out
+        assert "Not taken in: what hub has more of 1 conversation than this machine. It is in the name of this" in out
+        told = json.loads(siftd("laptop", "db", "pull", "hub", "--json")[1])
+        assert (told["not_heard"], told["in_our_name"], told["not_theirs"], told["sessions"]) == (1, 1, 1, 0)
+        found = json.loads(siftd("laptop", "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
+        assert len(found) == 2 and not any("theirs" in row["tags"] for row in found)
+
+        # Of what it was sent it may erase, and each machine says what went from it. The laptop keeps its diary and
+        # what it has yet to capture; the bench has nothing but what that server says, and a new copy of the other
+        erase_source(Vault(theirs / "vault", "hub"), Address("laptop", "claude_code/api-2"), reason='by "ada": old')
+        with (theirs / "vault" / "devices" / "hub" / "erasures.jsonl").open("a") as records:
+            for at in ("claude_code/diary-1@1:1", "claude_code/api-1@1:3"):
+                made_up = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/{at}", "lines": 9**9}
+                made_up |= {"first_byte": 0, "bytes": 9**9, "reason": 'by "\x1b[2J": no\x1b\nsuch thing'}
+                records.write(json.dumps(made_up) + "\n")
+        old = "  claude_code/api-2 of laptop, erased by ada on hub: old\n"
+        no_such = '  claude_code/api-1 of laptop, erased on hub: by " [2J": no such thing\n'
+        refused = "  Not taken in: 2 erasures of what hub was not sent, or of what this machine has yet to capture\n"
+        for machine, left, told in (
+            ("laptop", {"api-1", "diary-1"}, f"1 conversation erased elsewhere, and now here too:\n{old}"),
+            ("bench", {"api-1"}, f"2 conversations erased elsewhere, and now here too:\n{old}{no_such}"),
+        ):
+            rc, out, err = siftd(machine, "db", "pull", "hub")
+            assert rc == 0 and told in out and (refused in out) == (machine == "laptop")
+            assert "erased elsewhere" not in siftd(machine, "db", "pull", "hub")[1]
+            listed = json.loads(siftd(machine, "query", "--set-aside", "--json")[1])["conversations"]
+            assert {row["id"] for row in listed} == {session_id(session_ref("claude_code", sid)) for sid in left}
+
+        # On a new disk the laptop has only that server's word for what is its own, and passes it on to nobody
+        rc, out, err = siftd("again/laptop", "db", "pull", "hub")
+        assert (rc, err) == (0, "") and "erased elsewhere" not in out
+        zoe = _mint_jwt("zoe", scopes="siftd:write")
+        home = f'[sync.remotes.home]\npath = "{client.base_url}"\npush = "everything"\n[auth]\ntoken = "{zoe}"\n'
+        config.write_text(home)
+        rc, out, err = siftd("again/laptop", "db", "push", "home")
+        assert (rc, out) == (0, "Nothing new for home\n")
+        assert "1 conversation not sent, as only hub says that it came from this machine" in err
+        assert siftd("laptop", "db", "push", "home")[0] == siftd("again/laptop", "db", "pull", "home")[0] == 0
+        assert "1 conversation not sent" in siftd("again/laptop", "db", "push", "home")[2]  # what hub made up
+        (made_up_there,) = received_logs(tmp_path / "again" / "laptop" / "vault")
+        assert made_up_there not in {(at.device, at.source) for at in Reader(tmp_path / "laptop" / "vault").sources()}
 
         # Where the disk with the vault is not mounted, what is pulled begins no other one
         vault = (tmp_path / "bench" / "vault").rename(tmp_path / "away")
-        rc, out, err = siftd("bench", "db", "pull", "hub")
+        rc, out, err = siftd("bench", "db", "pull", "home")
         assert (rc, out) == (1, "") and str(tmp_path / "bench" / "vault") in err
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
 
@@ -1636,12 +1794,9 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
     app, updates = _sync_server(hub, audience="siftd", updates=True)
 
     def siftd(machine: str, *argv: str) -> Any:
-        out, err, root = io.StringIO(), io.StringIO(), tmp_path / machine
-        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
-        named |= {"vectors": "vectors", "legacy-db": "siftd.db"}
-        args = [*(f"--{flag}={root / name}" for flag, name in named.items()), f"--config={config}", "--json"]
-        assert main([*args, f"--device={machine}", *argv], stdout=out, stderr=err) == 0, err.getvalue()
-        return json.loads(out.getvalue())
+        rc, out, err = _siftd_of(tmp_path, machine, "--json", *argv)
+        assert rc == 0, err
+        return json.loads(out)
 
     def listed(machine: str, project: str) -> list[dict[str, Any]]:
         rows = siftd(machine, "query", "-n", "0", "--set-aside")["conversations"]
@@ -1665,7 +1820,8 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert siftd("laptop", "db", "import")["conversations"] == 7
 
         sent = siftd("laptop", "db", "push", "hub")
-        assert (sent["sessions"], sent["held_back"], sent["mixed"]) == (4, 0, 0)
+        held_back = {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []}  # one is guessed to be in another
+        assert (sent["sessions"], sent["held_back"]) == (4, held_back)
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))
         assert siftd("bench", "db", "pull", "hub")["sessions"] == 4
@@ -1676,7 +1832,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         siftd("laptop", "ingest", "--skip-capture", "--no-atlas")
         assert [len(listed(m, "shared")) for m in ("laptop", "bench")] == [4, 4]
         sent = siftd("laptop", "db", "push", "hub")
-        assert (sent["sessions"], sent["held_back"]) == (1, 0)
+        assert (sent["sessions"], sent["held_back"]) == (1, held_back)
         assert siftd("laptop", "db", "push", "hub")["bytes"] == 0
 
         anyio.run(updates.updated)
@@ -1804,6 +1960,117 @@ def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_o
         assert not zanzibar(hub / "accounts" / "ada")
 
 
+def test_only_its_owner_says_which_project_a_conversation_is_in(tmp_path: Path) -> None:
+    """Two people hold a session of one name, which ran in one folder. What one says of it, of the folder, of the
+    address of its repository, or of the project's tags, holds for theirs at once, and leaves the other's as it was.
+    Nobody says it of somebody else's, an admin neither. It comes down to their machines with a pull."""
+    hub, user = tmp_path / "hub", "siftd:read siftd:write"
+    app, updates = _sync_server(hub, audience="siftd", admin_scopes=["siftd:admin"], updates=True)
+    stores = {}
+    for who in ("ada", "bob"):
+        stores[who] = Store(tmp_path / who / "vault", tmp_path / who / "tags", "laptop")
+        log = tmp_path / who / "both.jsonl"
+        log.parent.mkdir()
+        said = {"type": "user", "uuid": "u1", "cwd": "/w/api", "gitBranch": "main", "timestamp": "2026-12-20T10:00:00Z"}
+        log.write_text(json.dumps(said | {"message": {"content": "Hold the lock"}}) + "\n")
+        facts = HostFacts("git@example.com:me/api.git")
+        capture_source(Vault(stores[who].vault, "laptop"), claude_code.HARNESS, log, host_facts=facts, force=True)
+    ids = {who: session_id(session_ref("claude_code", "both"), account=who) for who in stores}
+
+    def by(sub: str, scopes: str = user) -> dict[str, dict[str, str]]:
+        return {"headers": {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes)}"}}
+
+    with TestClient(app=app) as client:
+        for who, store in stores.items():
+            push(store, _as(client, who))
+        anyio.run(updates.updated)
+
+        def there() -> dict[str, tuple[str, str]]:
+            rows = {who: client.get(f"/api/v1/conversations/{one}", **by("ada")).json() for who, one in ids.items()}
+            return {
+                who: (row["conversation"]["project"], row["conversation"]["project_by"]) for who, row in rows.items()
+            }
+
+        def say(what: str, who: str = "ada", scopes: str = user, **body: Any) -> httpx.Response:
+            return client.post(f"/api/v1/projects/{what}", json=body, **by(who, scopes))
+
+        before, api = _files(hub / "accounts"), ("api", "repository")
+        assert there() == {"ada": api, "bob": api}
+        may = {who: client.get("/api/v1/me", **by(*who)).json()["may"]["project"] for who in _CALLERS}
+        assert may == {who: "own" if who == ("ada", user) else "none" for who in _CALLERS}
+        for status, answer in (
+            (403, say("conversations", conversations=[ids["bob"]], project="mine")),
+            (403, say("conversations", conversations=[ids["ada"], ids["bob"]], project="mine")),
+            (403, say("conversations", "bob", f"{user} siftd:admin", conversations=[ids["ada"]], project="mine")),
+            *((403, say(*asked, "eve", "siftd:read", **body)) for asked, body in _SAID_OF_PROJECTS.items()),
+            *((403, say(*asked, "eve", "siftd:write", **body)) for asked, body in _SAID_OF_PROJECTS.items()),
+            (404, say("conversations", conversations=[ids["ada"], "s_nosuch"], project="mine")),
+            (400, say("conversations", conversations=[ids["ada"]])),
+            (400, say("conversations", conversations=[], project="mine")),
+            (400, say("conversations", conversations=ids["ada"], project="mine")),
+            (400, say("conversations", conversations=[ids["ada"]], project="a\nb")),
+            (400, say("places", project="mine")),
+            (400, say("places", folder="w", project="mine")),
+            (400, say("places", folder="/w", repository="example.com", project="mine")),
+            (400, say("places", repository="/srv/x", project="mine")),
+            (400, say("tags", project=None, tags=["a"])),
+            (400, say("tags", project="api", tags=["a"], action="rename")),
+            (400, client.post("/api/v1/projects/tags", content=b"[]", **by("ada"))),
+            (400, client.post("/api/v1/projects/tags", content=b"{", **by("ada"))),
+        ):
+            assert answer.status_code == status, answer.text
+        assert _files(hub / "accounts") == before
+
+        told, pushed = updates.count, say("conversations", conversations=[ids["ada"]], project="mine").json()
+        assert pushed == {
+            "project": "mine",
+            "changed": 1,
+            "moved": 1,
+            "conversations": [{"id": ids["ada"], "project": "mine", "project_by": "said"}],
+            "indexed": True,
+        }
+        assert updates.count == told + 1 and there() == {"ada": ("mine", "said"), "bob": api}
+        assert say("conversations", conversations=[ids["ada"]], project=None).json()["moved"] == 1
+        for place in ({"folder": "/w"}, {"repository": "https://example.com/me"}):
+            assert say("places", **place, project="work").json()["moved"] == 1
+            assert there() == {"ada": ("work", "place"), "bob": api}
+            assert say("places", **place, project=None).json()["moved"] == 1
+        assert say("tags", project="api", tags=["ours"]).json()["results"] == [
+            {"tag": "ours", "status": "applied", "count": 1}
+        ]
+        say("places", "bob", folder="/w/api", project="api")
+        api_said = ("api", "place")
+        listed = client.get("/api/v1/projects", **by("eve", "siftd:read")).json()
+        assert listed["without"] == 0 and [
+            (one["name"], one["conversations"], one["known"], one["tags"], one["rules"]) for one in listed["projects"]
+        ] == [
+            (
+                *("api", 2, {"place": 1, "repository": 1}),
+                *([{"tag": "ours", "owner": "ada"}], [{"folder": "/w/api", "owner": "bob"}]),
+            )
+        ]
+        hers = client.get("/api/v1/projects?owner=ada", **by("eve", "siftd:read")).json()["projects"]
+        assert [(one["conversations"], one["rules"]) for one in hers] == [(1, [])]
+
+        say("conversations", conversations=[ids["ada"]], project="mine")
+        pull(stores["ada"], _as(client, "ada"))
+        words = {line.project for line in read_annotations(stores["ada"].annotations) if line.tag is None}
+        assert words == {"mine", "work", None}
+        said = say("places", "cyd", folder="/w", project="cyd's").json()  # who has pushed nothing yet
+        anyio.run(updates.updated)
+        assert (said["changed"], said["moved"]) == (1, 0) and there() == {"ada": ("mine", "said"), "bob": api_said}
+        for who in ("ada", "bob", "cyd"):
+            lines = read_annotations(account_dirs(hub / "accounts", who)[1])
+            assert lines and {line.by for line in lines} == {who}
+
+
+_SAID_OF_PROJECTS = {
+    ("conversations",): {"conversations": ["s_nosuch"], "project": "mine"},
+    ("places",): {"folder": "/w", "project": "mine"},
+    ("tags",): {"project": "api", "tags": ["a"]},
+}
+
+
 def test_each_conversation_erased_from_one_log_is_heard_of(tmp_path: Path) -> None:
     """A session of Pi Roam and its agents are one log, and are erased from it one by one."""
     hub, ada = tmp_path / "hub", Store(tmp_path / "ada" / "vault", tmp_path / "ada" / "tags", "laptop")
@@ -1855,7 +2122,7 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     ctx = CallContext(idx, tmp_path / "vault", tmp_path / "tags", tmp_path / "vectors", legacy, device="hub")
     app = create_app(index_path=idx, vault_dir=ctx.vault_dir, accounts_dir=tmp_path / "accounts", legacy_db=legacy)
     with TestClient(app=app) as client:
-        assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any"}}
+        assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any", "project": "any"}}
         told = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={"agents": False})
         assert (told.status_code, told.json()["kind"]) == (409, "old_database")
         met = client.get(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase").json()

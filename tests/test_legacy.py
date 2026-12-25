@@ -1466,6 +1466,9 @@ def _rich_tables() -> OldTables:
                 columns = tuple(f"{name} {kind}" for name, kind in about)
                 tables[table] = columns, conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
     conv, day = tables["conversations"][1][0][0], "2026-06-01T10:00:00Z"
+    columns, places = tables["workspaces"]
+    at = columns.index("git_remote TEXT")
+    tables["workspaces"] = columns, [(*p[:at], "https://ada:hunter2@host/org/x", *p[at + 1 :]) for p in places]
     tables["conversation_owners"][1].append((conv, "bob", None, day))
     tables["ingested_files"][1].append(("if_1", "/logs/a.jsonl", "00", "h_cc", conv, day, None, 1.5, 7))
     tables["attributes"][1].append(("at_1", "conversation", conv, "title", "Vector search", None))
@@ -1569,7 +1572,7 @@ def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order:
     the same bytes, wherever its rows stand in the file. What only says its names says nothing of what is in it. Some
     of the file's conversations read by themselves are as they are among all. What a conversation was called at two
     times is joined to the ids and tags of both, and to the project of the later one, or of the earlier where that says
-    none."""
+    none. Only a password in a git remote is not read and not taken out."""
     with tempfile.TemporaryDirectory(prefix="siftd_old_rows_") as tmp:
         path, other = (_write_old(Path(tmp) / f"{n}.db", tables, order) for n in "ab")
         try:
@@ -1596,6 +1599,7 @@ def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order:
             parts = old.rows_of(sorted(a), names_only=True), old.rows_of(sorted(b), names_only=True)
             with open_old_database(_write_old(Path(tmp) / "c.db", _rich_tables(), order)) as later:
                 now, before = (one.rows_of(sorted(found), names_only=True) for one in (later, old))
+        assert "hunter2" not in repr(whole) and b"hunter2" not in b"".join([*kept.values(), *names.values(), together])
         assert {i: read_rows(rows) for i, rows in kept.items()} == {i: [s] for i, s in whole.items()}
         assert {s.legacy_id: s for s in read_rows(together)} == whole
 
@@ -1639,6 +1643,9 @@ def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order:
             columns, cells = _cells(path, table)
             taken = set().union(*(part[table][1] for part in every if table in part))
             assert all(part[table][0] == columns for part in every if table in part)
+            if "git_remote" in columns:
+                at = 2 * columns.index("git_remote")
+                taken, cells = ({(*row[:at], *row[at + 2 :]) for row in rows} for rows in (taken, cells))
             assert taken <= cells
             whose = {"id"} if table == "conversations" else {"conversation_id", "event_id", "target_id"}
             if table not in _SHARED and not whose.isdisjoint(columns):  # each row there is about one of them

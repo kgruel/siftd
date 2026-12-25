@@ -20,6 +20,7 @@ from faceplate import Remainder
 from rawcask import Address, Reader
 from rawcask.address import disk_name
 
+from siftd.annotations import lines_of_other_kinds
 from siftd.capture.vault import NotCaptured, find_erased_copies
 from siftd.config import WEB_CHATS, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
@@ -310,10 +311,13 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
         try:
             look_over(account or _OWN, dirs, server=server)
             found = [*_missing_parts(account, dirs.vault, index), *_erased_copies(account, dirs.vault)]
+            newer = lines_of_other_kinds(dirs.annotations) if dirs.annotations is not None else {}
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
             continue
         yield from found
+        if newer:
+            yield _of_a_newer_siftd(account, newer)
         if account is not None and index.accounts is not None and account not in index.accounts:
             note = f"nothing of {account} is in the index: `siftd ingest` takes it in, or says where a log is damaged"
             yield Remainder(kind="account-not-indexed", note=note)
@@ -343,6 +347,16 @@ def _missing_parts(account: str | None, vault_dir: Path | None, index: IndexStat
             f"{vault_dir / 'chunks'} from a backup, where the files have the same names"
         )
         yield Remainder(kind="chunk-missing", note=note, count=len(logs))
+
+
+def _of_a_newer_siftd(account: str | None, kinds: Mapping[str, int]) -> Remainder:
+    lines = sum(kinds.values())
+    what, they = ("1 line was", "it says") if lines == 1 else (f"{lines:,} lines were", "they say")
+    note = (
+        f"{f'{account}: ' if account else ''}{what} written among the tags by a newer siftd, of a kind that this one "
+        f"does not know ({', '.join(sorted(kinds))}): kept and passed on, but {they} nothing here"
+    )
+    return Remainder(kind="newer-siftd", note=note, count=lines)
 
 
 def _erased_copies(account: str | None, vault_dir: Path | None) -> Iterator[Remainder]:

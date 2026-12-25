@@ -1,4 +1,4 @@
-import { projectOf } from './columns.ts';
+import { placedIn, projectOf } from './columns.ts';
 import { gauss, hash32, mulberry32 } from './standin-atlas.ts';
 import { asked } from './standin-files.ts';
 
@@ -356,7 +356,7 @@ export function detailBody(c: DConv, q: URLSearchParams, ctx: DCtx): { status: n
     status: 200,
     body: {
       conversation: {
-        id: c.id, title: c.opening || c.agent_description || '', workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, tags: c.tags,
+        id: c.id, title: c.opening || c.agent_description || '', workspace: c.workspace, ...placedIn(c.workspace), model: c.model, started_at: c.started_at, tags: c.tags,
         total_tokens: c.tokens, cost: c.cost, turns, token_coverage: { responses, with_input: responses, with_output: responses, with_tokens: responses },
         total_input_tokens: input, total_output_tokens: output,
         ...(o.metrics ? { turn_metrics: plan.metrics } : {}),

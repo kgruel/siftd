@@ -46,14 +46,17 @@ from verify.helpers import (
     seed_topic_vault,
 )
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
-from siftd.capture.vault import spread_erasures
+from siftd.capture.vault import note_received, received_logs, spread_erasures
 from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
+    folder_ref,
     imported_ref,
     imported_source,
+    project_ref,
+    repository_ref,
     session_id,
     session_ref,
     session_with_agents,
@@ -76,7 +79,7 @@ from siftd.index.query import (
 )
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro, open_index_rw
-from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.paths import account_dirs
@@ -101,6 +104,12 @@ REMOTES = (
     None,
 )
 BRANCHES = ("main", "feat/inc", "fix/peer", None)
+PROJECTS = ("alpha", "beta", "delta", "one work", None)  # two that folders give by themselves; None takes one back
+# What lines about projects are about, besides conversations: folders and addresses, some inside others.
+PLACES = (
+    *map(folder_ref, ("/work", "/work/alpha", "/work/alpha/.claude", "/work/gamma/.worktrees/w2", "/home/ada", "/")),
+    *map(repository_ref, ("example", "example/org", "example/org/alpha-a", "example/org/beta")),
+)
 TAGS = (
     "bug",
     "perf",
@@ -150,6 +159,7 @@ _SIFTD_DATA_TABLES = (
     "event_content",
     "session_tags",
     "source_ledger",
+    "project_lines",
 )
 _SIFTD_TABLES = (*_SIFTD_DATA_TABLES, "index_meta")
 
@@ -1660,12 +1670,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
         """Whether the index has two echoes of each store, this machine's own before any other, and names all that are
         left. Copies of one count as one."""
         for name, store in self.stores.items():
-            vault = Reader(store.vault_dir)
-            by_sid: dict[str, set[tuple[Any, ...]]] = {}
+            vault, noted = Reader(store.vault_dir), received_logs(store.vault_dir)
+            by_sid: dict[tuple[bool, str], set[tuple[Any, ...]]] = {}  # with whether a server for some projects gave it
             for at in vault.sources(prefix="claude_code/echo-"):
                 if at.source.count("/") == 1 and not vault.generation(at).erased:
-                    by_sid.setdefault(at.source, set()).add((name, at.device, at.source, "repeats"))
-            own = [copies for copies in by_sid.values() if any(device == SERVER for _, device, *_ in copies)]
+                    one = (at.device, at.source) in noted, at.source
+                    by_sid.setdefault(one, set()).add((name, at.device, at.source, "repeats"))
+            own = [
+                there for (doubtful, _), there in by_sid.items() if not doubtful and SERVER in {d for _, d, *_ in there}
+            ]
             for some in (own, by_sid.values()):
                 if sum(copies <= repeats for copies in some) != max(0, len(some) - 2):
                     return False
@@ -1804,10 +1817,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @in_a_store(
-        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "erase_facts"]),
+        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "git_says_where", "erase_facts"]),
         pick=st.integers(0, 30),
         new_ws=st.sampled_from(WORKSPACES),
         new_remote=st.sampled_from(REMOTES),
+        new_repository=st.sampled_from([*WORKSPACES, "/work", "/home/ada", ""]),
         new_branch=st.sampled_from(BRANCHES),
         sync_now=st.sampled_from([True, False, False]),
     )
@@ -1817,6 +1831,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         pick: int,
         new_ws: str,
         new_remote: str | None,
+        new_repository: str,
         new_branch: str | None,
         sync_now: bool,
     ) -> None:
@@ -1861,6 +1876,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 extra_read_turn0=copy.extra_read_turn0,
                 turn0_end_sec=copy.turn0_end_sec,
             )
+        elif mode == "git_says_where":
+            vault, facts = Vault(self.here.vault_dir, copy.device), f"{copy.source}/facts.json"
+            with contextlib.suppress(VaultError):  # unless its facts are erased
+                doc = json.loads(vault.read(Address(copy.device, facts)))
+                doc["host_facts"]["repository"] = new_repository
+                vault.put(facts, json.dumps(doc).encode())
         else:
             vault = Vault(self.here.vault_dir, copy.device)
             erase_source(vault, Address(copy.device, f"{copy.source}/facts.json"), reason="oracle: erase facts")
@@ -2231,6 +2252,52 @@ class NukeIndexMachine(RuleBasedStateMachine):
         append_annotation(self.here.ann_dir, device, target=cref, tag=tag, state=state, by=f"u-{device}", at=at)
         self._finish_durable_change(sync_now)
 
+    @in_a_store(
+        lines=st.lists(
+            st.tuples(
+                st.integers(0, 30) | st.sampled_from(PLACES) | st.sampled_from(PROJECTS[:-1]).map(project_ref),
+                st.sampled_from(PROJECTS),
+                st.sampled_from([*TAGS, "team"]),
+                st.sampled_from(ANN_DEVICES),
+                st.sampled_from(["normal", "normal", "equal", "skewed_future"]),
+            ),
+            min_size=1,
+            max_size=3,
+        ),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def people_speak_of_projects(
+        self, lines: list[tuple[int | str, str | None, str, str, str]], sync_now: bool
+    ) -> None:
+        """That a conversation, a folder or an address is in a project, or a project is tagged; or not any more. On any
+        device, whose clock may be years ahead or stand still. Nothing is read again for it, and nothing made anew."""
+        for about, project, tag, device, clock in lines:
+            seq = self._bump_seq()
+            at = {"skewed_future": "2099-01-01T00:00:00.000000Z", "equal": "2025-06-15T12:00:00.000000Z"}.get(
+                clock, f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
+            )
+            target = about if isinstance(about, str) else self.known_refs[about % len(self.known_refs)]
+            if target.startswith("project:"):
+                state: Literal["present", "absent"] = "absent" if project is None else "present"
+                line = AnnotationEvent(target, tag, state, at, f"u-{device}")
+            else:
+                line = AnnotationEvent.placing(target, project, at=at, by=f"u-{device}")
+            append_annotations(self.here.ann_dir, device, [line])
+        self._finish_durable_change(sync_now, only_new=True)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        server=st.sampled_from(["work", "other", None]),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def log_came_from_a_server_for_some_projects(self, pick: int, server: str | None, sync_now: bool) -> None:
+        """A log is noted to have come from a server that is sent some projects only: it is no witness any more, and
+        comes after every other copy. Or a server that gets everything holds it too, and it is as good as captured."""
+        there = [(c.device, c.source) for s in self.here.vault_sessions.values() for c in s.copies.values()]
+        if there:
+            note_received(self.here.vault_dir, "laptop", {there[pick % len(there)]: server})
+            self._finish_durable_change(sync_now, only_new=self.legacy_db is None or server is None)
+
     @precondition(lambda self: self.index_path.is_file())
     @rule(
         action=st.sampled_from(["apply", "remove", "rename", "delete"]),
@@ -2521,6 +2588,45 @@ class NukeIndexMachine(RuleBasedStateMachine):
         refs = sorted({sess.canonical_ref for sess in self.stores[None].vault_sessions.values()})
         if not self._live_tag(device, action, own_ref=refs[target_idx % len(refs)], tags=[tag]).get("indexed"):
             self._finish_durable_change(sync_now)
+
+    @precondition(lambda self: self.index_path.is_file() and self.here.name not in self.broken)
+    @in_a_store(
+        picks=st.lists(st.integers(0, 30), max_size=3),
+        places=st.lists(st.sampled_from(PLACES), max_size=2),
+        project=st.sampled_from(PROJECTS),
+        tags=st.lists(st.sampled_from([*TAGS, "team"]), max_size=2),
+        off=st.booleans(),
+    )
+    def somebody_says_which_project(
+        self, picks: list[int], places: list[str], project: str | None, tags: list[str], off: bool
+    ) -> None:
+        """Of conversations and places of theirs, or what a project is tagged: the index has it at once, whole."""
+        rows = [row for row in list_conversations(self.index_path, n=0)["conversations"]]
+        rows = [row for row in rows if row.get("owner") == self.here.name]
+        who = {
+            "index_path": self.index_path,
+            "annotations_dir": self.stores[None].ann_dir,
+            "accounts_dir": self.accounts_dir,
+            "device": SERVER,
+            "actor": "u-hub",
+            "only_of": self.here.name,
+        }
+        if tags and project is not None:
+            told = tag_project(**who, project=project, tags=tags, action="remove" if off else "apply")
+            assert [one["tag"] for one in told["results"]] == list(dict.fromkeys(tags)) and told["indexed"]
+        ids = [rows[pick % len(rows)]["id"] for pick in picks if rows]
+        if ids or places:
+            told = say_project(**who, project=project, conversations=ids, places=places)
+            assert {one["id"] for one in told["conversations"]} == set(ids) and told["indexed"]
+            # Each takes back what was said before, in a line of its own: who is not told the project hears that.
+            lines = read_device_log(self.here.ann_dir / f"{SERVER}.jsonl")[-told["changed"] * (1 + bool(project)) :]
+            taken_back = {(line.target, line.at) for line in lines if line.project is None}
+            assert not told["changed"] or {(line.target, line.at) for line in lines} == taken_back
+            if project is not None:
+                assert {(one["project"], one["project_by"]) for one in told["conversations"]} <= {(project, "said")}
+            again = say_project(**who, project=project, conversations=ids, places=places)
+            assert (again["changed"], again["moved"]) == (0, 0)
+        self._after_live_tag("apply")
 
     def _logs(self) -> dict[Path, bytes]:
         folders = [self.stores[None].ann_dir, *self.accounts_dir.glob("*/annotations")]

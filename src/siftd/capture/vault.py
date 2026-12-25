@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import weakref
 from collections import Counter
@@ -43,10 +42,11 @@ from harnesslog import (
     zone,
 )
 from harnesslog.decoders import HARNESSES
-from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
+from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError, normalize_device
 from rawcask import Line as VaultLine
 from rawcask.address import disk_name
 
+from siftd.capture.host import Git, HostFacts
 from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
 from siftd.ids import (
     OLD_KINDS,
@@ -54,6 +54,7 @@ from siftd.ids import (
     OLD_NAMES,
     OLD_ROWS,
     canonical_sid,
+    clean_remote,
     imported_ref,
     imported_source,
     parse_session_ref,
@@ -77,6 +78,7 @@ MAX_FACTS = 1 << 22  # and of a facts.json, which is a page and the names of the
 #: What of :mod:`errno` says that this machine has run out of something. Then no file is at fault, and nobody's store.
 RAN_OUT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOSPC, errno.EDQUOT})
 ErasedPolicy = Literal["tombstone", "error"]
+_HOST_TEXTS = ("git_remote", "branch", "repository")
 _SPREAD_REASON = "erased in another copy"
 # What _resolve_source_name gives a second file of one name. The last group of a UUID looks like it and is none: two
 # sessions that differ only there are two logs.
@@ -113,15 +115,6 @@ def _up_to(limit: int, blocks: Iterable[bytes], what: Address) -> Iterator[bytes
         if size > limit:
             raise LogTooLarge(f"{what} holds more than the {in_bytes(limit)} that siftd reads of it")
         yield block
-
-
-@dataclass(frozen=True)
-class HostFacts:
-    """Capture-time host environment facts (outside ``harnesslog.Bundle.facts``)."""
-
-    git_remote: str | None = None
-    branch: str | None = None
-    tz: tzinfo | None = None
 
 
 @dataclass(frozen=True)
@@ -192,6 +185,55 @@ def classify_vault_source(source: str) -> ClassifiedSource | None:
         if side_rel:
             return ClassifiedSource("side", harness_seg, parent_source, side_rel)
     return None
+
+
+def primary_of(source: str) -> str:
+    """The source of the log that ``source`` is, or stands beside."""
+    layout = classify_vault_source(source)
+    return layout.parent_source if layout is not None else source
+
+
+#: Beside a device's erasures: the logs that this device was given by a server that is sent some projects only.
+RECEIVED = "received.jsonl"
+
+
+def _noted_in(vault_dir: Path | None) -> Iterator[tuple[Path, dict[tuple[str, str], str]]]:
+    for path in sorted(vault_dir.glob(f"devices/*/{RECEIVED}")) if vault_dir is not None else ():
+        last: dict[tuple[str, str], str | None] = {}
+        for noted in map(json.loads, path.read_bytes().split(b"\n")[:-1]):
+            last[noted["device"], noted["source"]] = noted["from"]
+        yield path, {at: server for at, server in last.items() if server is not None}
+
+
+def received_logs(vault_dir: Path | None) -> dict[tuple[str, str], str]:
+    """The logs, by device and source, that came here from a server that is sent some projects only, each with the name
+    of that server here. Whoever keeps such a server can write into these what they like. So none is pushed as this
+    machine's own, no server is sent more for what one says, and where another copy of a conversation is here, the
+    conversation is what that says."""
+    return {at: server for _, noted in _noted_in(vault_dir) for at, server in noted.items()}
+
+
+def note_received(vault_dir: Path, device: str, logs: Mapping[tuple[str, str], str | None]) -> None:
+    """Have ``device``, this machine, note from which server each of ``logs`` came; or with None that it is in no doubt
+    any more, as it was captured here, or a server that gets everything has it so. What is noted is not noted again."""
+    files = dict(_noted_in(vault_dir))
+    own = vault_dir / "devices" / normalize_device(device) / RECEIVED
+    for path in {own, *files}:
+        noted = files.get(path, {})
+        new = [
+            {"device": at[0], "source": at[1], "from": server}
+            for at, server in sorted(logs.items())
+            if noted.get(at) != server and (server is None or path == own)
+        ]
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a+b") as log:
+                fcntl.flock(log, fcntl.LOCK_EX)
+                log.seek(0)
+                log.truncate(log.read().rfind(b"\n") + 1)  # a line that was cut off is none
+                log.write(b"".join(json.dumps(line, separators=(",", ":")).encode() + b"\n" for line in new))
+                log.flush()
+                os.fsync(log.fileno())
 
 
 @dataclass(frozen=True)
@@ -340,25 +382,6 @@ def _canonical_json(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _git(workspace: Path, *args: str) -> str | None:
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(workspace), *args], capture_output=True, text=True, timeout=2.0, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return (res.stdout.strip() or None) if res.returncode == 0 else None
-
-
-def collect_host_facts(workspace: Path | None = None, *, tz: tzinfo | None = None) -> HostFacts:
-    """Collect host facts (``git_remote``, ``branch``, ``tz``) at capture time."""
-    if workspace is None or not workspace.is_dir():
-        return HostFacts(tz=tz)
-    return HostFacts(
-        _git(workspace, "remote", "get-url", "origin"), _git(workspace, "symbolic-ref", "--short", "HEAD"), tz
-    )
-
-
 def _side_inputs_for(harness: Harness, path: Path) -> dict[str, Path]:
     out = {role: Path(side_path) for role, side_path in harness.side_inputs(PurePath(path)).items()}
     if not harness.lines and harness.name == "opencode":
@@ -366,21 +389,6 @@ def _side_inputs_for(harness: Harness, path: Path) -> dict[str, Path]:
     elif not harness.lines and harness.name == "vscode":
         out.setdefault("workspace", path.parent.parent / "workspace.json")
     return out
-
-
-def _workspace_hint(harness: Harness, path: Path, cache: SideCache) -> Path | None:
-    candidate: Path | None = None
-    if harness.name == "aider":
-        candidate = path.parent
-    elif harness.name == "antigravity_cli":
-        ws = read_facts(harness, path, cache).get("workspace")
-        candidate = Path(ws) if isinstance(ws, str) and ws else None
-    elif harness.name == "vscode" and (ws_json := path.parent.parent / "workspace.json").is_file():
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            raw = json.loads(ws_json.read_text(encoding="utf-8"))
-            folder = raw.get("folder", "") if isinstance(raw, dict) else ""
-            candidate = Path(folder.removeprefix("file://")) if isinstance(folder, str) and folder else None
-    return candidate if candidate is not None and candidate.is_dir() else None
 
 
 def _capture_side_dir(
@@ -480,6 +488,8 @@ def _capture_named(
     source: str,
     *,
     host_facts: HostFacts | None,
+    git: Git,
+    tz: tzinfo | None,
     cache: SideCache | None,
     identity_path: str | None,
     target: int,
@@ -497,18 +507,52 @@ def _capture_named(
         return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass)
 
     side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, path), target=target)
-    hf = host_facts if host_facts is not None else (HostFacts(tz=local_tz()) if harness.local_time else HostFacts())
+    extracted = read_facts(harness, path, cache) if harness.lines else {}
+    hf, was_received = host_facts, received_logs(vault.root).get((vault.device, source)) is not None
+    if hf is None:
+        hf, asked = _host_facts_so_far(vault, source) if not was_received else (HostFacts(), False)
+        if not asked or primary_pass.reason not in ("unchanged", "held"):
+            lines = vault.lines(primary_pass.address) if harness.lines else ()
+            hf = git.of_log(harness, path, lines, extracted).and_before(hf)
+        hf = replace(hf, tz=tz or (local_tz() if harness.local_time else None))
     facts_doc = {
         "v": ENVELOPE_VERSION,
         "harness": harness.name,
         "source_path": os.path.abspath(path),
-        "harness_facts": read_facts(harness, path, cache) if harness.lines else {},
-        "host_facts": {"git_remote": hf.git_remote, "branch": hf.branch, "tz": zone(hf.tz)},
+        "harness_facts": extracted,
+        "host_facts": {
+            "git_remote": hf.git_remote,
+            "branch": hf.branch,
+            "tz": zone(hf.tz),
+            "repository": hf.repository,
+        },
         "identity_path": (identity_path or str(path.resolve())) if harness.local_time else identity_path,
         "side_manifest": side_manifest,
     }
     facts_pass = vault.put(f"{source}/facts.json", _canonical_json(facts_doc), target=target)
+    if was_received and not harness.journal and (not harness.lines or _begins_with(path, vault, primary_pass.address)):
+        note_received(vault.root, vault.device, {(vault.device, source): None})
     return CaptureResult(source, primary_pass.address, primary_pass, side_passes, facts_pass)
+
+
+def _begins_with(path: Path, vault: Vault, log: Address) -> bool:
+    """Whether a file begins with all that the vault has of it. A capture looks at the end of that, and what is before
+    it may be from a server."""
+    with path.open("rb") as file:
+        return all(line.data is not None and file.read(len(line.data)) == line.data for line in vault.lines(log))
+
+
+def _host_facts_so_far(vault: Vault, source: str) -> tuple[HostFacts, bool]:
+    """What is known already of where a log ran, and whether git was asked. Of a log that is erased it is not asked
+    again until that goes on."""
+    facts = Address(vault.device, f"{source}/facts.json")
+    try:
+        doc = json.loads(vault.read(facts))
+    except VaultError as exc:
+        if exc.code not in ("source-unknown", "erased"):
+            raise
+        return HostFacts(), exc.code == "erased"
+    return _read_host_facts(doc), "repository" in (doc.get("host_facts") or ())
 
 
 def capture_source(
@@ -524,7 +568,8 @@ def capture_source(
     idle_after: float = IDLE_AFTER,
     force: bool = False,
 ) -> CaptureResult:
-    """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``."""
+    """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``. What this machine
+    knows of where it ran is asked unless ``host_facts`` say it."""
     p = Path(path)
     source = (
         primary_source_name(harness, p, source_id=source_id)
@@ -537,6 +582,8 @@ def capture_source(
         p,
         source,
         host_facts=host_facts,
+        git=Git(),
+        tz=None,
         cache=cache,
         identity_path=identity_path,
         target=target,
@@ -568,9 +615,8 @@ def capture_all(
     is put with those ``failed``, if there is such a list, and keeps nobody from the others. What ails the vault or the
     machine does."""
     cache = SideCache()
-    hf_cache: dict[tuple[Path | None, tzinfo | None], HostFacts] = {}
+    git = Git()
     results: list[CaptureResult] = []
-    default_local_tz: tzinfo | None = None
 
     for harness in harnesses:
         harness_roots: list[Path] | None = None
@@ -578,17 +624,10 @@ def capture_all(
             harness_roots = list(roots[harness.name])
             if not harness_roots:
                 continue
-        effective_tz = tz
-        if effective_tz is None and harness.local_time:
-            default_local_tz = default_local_tz or local_tz()
-            effective_tz = default_local_tz
         discovered = sorted(discover(harness, harness_roots))
         base_counts = Counter(primary_source_name(harness, p) for p in discovered)
         for path in discovered:
             try:
-                ws = _workspace_hint(harness, path, cache)
-                if (ws, effective_tz) not in hf_cache:
-                    hf_cache[(ws, effective_tz)] = collect_host_facts(ws, tz=effective_tz)
                 source = _resolve_source_name(
                     vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1
                 )
@@ -597,7 +636,9 @@ def capture_all(
                     harness,
                     path,
                     source,
-                    host_facts=hf_cache[(ws, effective_tz)],
+                    host_facts=None,
+                    git=git,
+                    tz=tz,
                     cache=cache,
                     identity_path=None,
                     target=TARGET,
@@ -789,6 +830,16 @@ def _cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
     return frozenset(cut)
 
 
+def _read_host_facts(doc: Mapping[str, Any]) -> HostFacts:
+    """The host's facts in a ``facts.json``, which may be of another machine, or of a siftd that kept an address with
+    its credentials: these go no further."""
+    said = doc.get("host_facts")
+    if not isinstance(said, dict):
+        return HostFacts()
+    remote, branch, at = (text if isinstance(text := said.get(key), str) else None for key in _HOST_TEXTS)
+    return HostFacts(clean_remote(remote) if remote else None, branch, parse_zone(said.get("tz")), at)
+
+
 def _read_facts_envelope(
     vault: Reader, at: Address, *, erased_policy: ErasedPolicy
 ) -> tuple[dict[str, object], HostFacts, str | None, str | None, dict[str, dict[str, Any]] | None]:
@@ -800,15 +851,9 @@ def _read_facts_envelope(
             raise
         return {}, HostFacts(), None, None, None
 
-    hf_raw = doc.get("host_facts")
-    host_facts = (
-        HostFacts(hf_raw.get("git_remote"), hf_raw.get("branch"), parse_zone(hf_raw.get("tz")))
-        if isinstance(hf_raw, dict)
-        else HostFacts()
-    )
     return (
         doc["harness_facts"] if isinstance(doc.get("harness_facts"), dict) else {},
-        host_facts,
+        _read_host_facts(doc),
         doc["identity_path"] if isinstance(doc.get("identity_path"), str) else None,
         doc["source_path"] if isinstance(doc.get("source_path"), str) else None,
         doc["side_manifest"] if isinstance(doc.get("side_manifest"), dict) else None,
