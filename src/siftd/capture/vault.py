@@ -43,7 +43,7 @@ from harnesslog import (
     zone,
 )
 from harnesslog.decoders import HARNESSES
-from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
+from rawcask import TARGET, Address, Chunk, Erased, Generation, Pass, Reader, Span, Vault, VaultError
 from rawcask import Line as VaultLine
 from rawcask.address import disk_name
 
@@ -301,10 +301,9 @@ def settle_owed(vault_root: Path, device: str, *, tried: bool = True) -> None:
         for _, note in left:
             with contextlib.suppress(ValueError):  # cut off before anything else was done
                 sent |= {Address.parse(at): sha256 for at, sha256 in json.load(note).items()}
-        for path in waiting.glob("*.zst"):  # the text that was erased may be waiting there too
-            path.unlink(missing_ok=True)
         try:
-            Vault(vault_root, device).settle(gc=True, sent=sent)
+            (vault := Vault(vault_root, device)).settle(gc=True, sent=sent)
+            drop_erased_beside(vault)
         except (VaultError, OSError):
             for path, _ in left:
                 if not path.name.endswith(_TRIED):
@@ -312,6 +311,28 @@ def settle_owed(vault_root: Path, device: str, *, tried: bool = True) -> None:
         else:
             for path, _ in left:
                 path.unlink(missing_ok=True)
+
+
+def drop_erased_beside(vault: Reader) -> None:
+    """Do away with each chunk that waits beside ``vault`` and has in it what is erased there. Any other stays, or
+    whoever is about to send the log it is for would have to send it again. Of a chunk that no log here names nobody
+    can tell what is in it: its log says so when it comes, and until then it waits for no longer than it may."""
+    waiting = {path.stem: path for path in beside(vault.root).glob("*.zst")}
+    erasures = _read_erasures(vault) if waiting else _Erasures([], {})
+    for gen in erasures.generations:
+        for chunk in gen.chunks:
+            place = replace(gen.address, line=chunk.first_line or None)
+            named = waiting.keys() & {chunk.sha256, *erasures.stand_ins.get(place, ())}
+            if named and _erased_in(gen, chunk):
+                read = {each.first_line: each.sha256 for each in vault.read_from(gen.address)}
+                for sha in named - {read.get(chunk.first_line)}:
+                    waiting[sha].unlink(missing_ok=True)
+
+
+def _erased_in(gen: Generation, chunk: Chunk) -> int:
+    """How many bytes of ``chunk`` are erased."""
+    first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
+    return sum(max(0, min(end, start + n) - max(first, start)) for start, n in gen.erased)
 
 
 def encode_segment(name: str) -> str:
@@ -1170,8 +1191,7 @@ def parts_of(vault: Reader, gen: Generation) -> Iterator[str | None]:
     with _unless_altered():
         read = {chunk.first_line: chunk.sha256 for chunk in vault.read_from(gen.address)}
     for chunk in gen.chunks:
-        first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
-        if sum(max(0, min(end, start + n) - max(first, start)) for start, n in gen.erased) < chunk.bytes:
+        if _erased_in(gen, chunk) < chunk.bytes:
             yield read.get(chunk.first_line)
 
 

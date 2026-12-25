@@ -81,7 +81,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
-from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
+from siftd.capture.vault import LogTooLarge, NotCaptured, Owing, UnknownFormat
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.surface.ops import CallContext, update_index_of
@@ -1570,6 +1570,48 @@ def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
     monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 23)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
+
+
+@pytest.mark.parametrize("what", ["a log in the way", "a log that was faster", "an erasure", "a step that was stopped"])
+def test_what_others_do_clears_away_no_chunk_that_waits_but_an_erased_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Or one machine could have another send its chunks again for ever. What is refused is owed nothing."""
+    hub, waiting = _exchange_store(tmp_path, "hub", b"own\n"), tmp_path / "hub" / "vault-incoming"
+    laptop, bench = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "bench", b"SECRET\n")
+    secret = Address("bench", "claude_code/s")
+    if what != "a log that was faster":
+        push(bench, hub)
+    hub.stage((_packed(laptop) | _packed(bench)).items())
+    erased = _packed(bench).keys()
+    if what in ("a log in the way", "a log that was faster"):
+        erased, again = set(), _exchange_store(tmp_path / "again", "bench")  # rawcask would not have both in one vault
+        log = tmp_path / "below.jsonl"
+        log.write_bytes(b"two\n")
+        Vault(again.vault, "bench").capture(f"{secret.source}.jsonl/below", log, force=True)
+        (parcel,) = again.parcels("bench", {})
+        hub.stage(again.chunks(parcel.chunks))
+        note = Owing.note
+
+        def noted(owing: Owing, sent: Mapping[Address, str]) -> None:
+            assert what == "a log that was faster"
+            note(owing, sent)
+            monkeypatch.undo()
+            push(bench, hub)
+
+        monkeypatch.setattr(Owing, "note", noted)
+        with pytest.raises(ExchangeError, match="cannot be kept"):
+            hub.receive("bench", parcel)
+        assert not set(parcel.chunks) & {path.stem for path in (hub.vault / "chunks").rglob("*.zst")}
+    elif what == "an erasure":
+        erase_source(Vault(bench.vault, "bench"), secret)
+        push(bench, hub)
+    else:
+        erase_source(Vault(hub.vault, "hub"), secret)
+        (waiting / "left.owed").touch()
+        hub.tidy()
+    assert not list(waiting.glob("*.owed")) and _packed(laptop).keys() <= {path.stem for path in waiting.iterdir()}
+    assert not erased & _packed(hub).keys()
 
 
 def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:

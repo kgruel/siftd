@@ -49,6 +49,7 @@ from siftd.capture.vault import (
     Owing,
     beside,
     classify_vault_source,
+    drop_erased_beside,
     in_bytes,
     settle_owed,
     sync_lock,
@@ -641,11 +642,21 @@ class Store:
         other copies of the session follow when the index does (:func:`siftd.capture.vault.spread_erasures`).
         """
         paths = [(tail, self._paths(device, tail.log)) for tail in parcel.tails]
+        for tail, (path, *_) in paths:
+            if path.is_dir() or any(map(Path.is_file, path.parents)):
+                raise ExchangeError(f"{device}: {tail.log} cannot be kept beside the logs that are here")
         self._check(parcel)
         for tail, kept in paths:
             if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
                 raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
         settle_owed(self.vault, self.device, tried=False)  # this may come again because the first time was cut off
+        try:
+            return self._receive(device, parcel, paths)
+        except ExchangeError:
+            settle_owed(self.vault, self.device, tried=False)  # another exchange was faster, after this had begun
+            raise
+
+    def _receive(self, device: str, parcel: Parcel, paths: list[tuple[Tail, list[Path]]]) -> tuple[str, ...]:
         vault, sent = Vault(self.vault, self.device), _stand_ins_of(device, parcel)
         with Owing(self.vault) as owing:
             with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
@@ -664,10 +675,11 @@ class Store:
                     owing.note(sent)
                 taken = read_from.intersection(absent)  # no log here would be read from any other
                 news = self._take_in(taken, paths)
-            for waiting in self._staging.glob("*.zst") if ERASURES in news else map(self._staged, absent):
+            for waiting in map(self._staged, absent):
                 waiting.unlink(missing_ok=True)
             if ERASURES in news:
                 vault.settle(gc=True, sent=sent)
+                drop_erased_beside(vault)
             elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
                 (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
             ):
