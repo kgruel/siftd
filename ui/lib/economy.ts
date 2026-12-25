@@ -77,8 +77,6 @@ export interface Economy {
   /** Tokens in conversations with a known price. */
   pricedTokens: number;
   pricedReasoning: number;
-  /** pricedTokens / tokens; 0 with no tokens. */
-  pricedShare: number;
   unpriced: { conversations: number; tokens: number };
   /** Over priced conversations only; null when none is priced. */
   paid: number | null;
@@ -162,7 +160,6 @@ export function weigh(usages: readonly Usage[]): Economy {
     hitShare: input > 0 ? k.cacheRead / input : 0,
     pricedTokens,
     pricedReasoning,
-    pricedShare: tokens > 0 ? pricedTokens / tokens : 0,
     unpriced: { conversations: unpricedConversations, tokens: unpricedTokens },
     paid: anyPriced ? paid : null,
     dividend: anyPriced ? dividend : null,

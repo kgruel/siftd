@@ -21,13 +21,13 @@ import harnesslog
 from faceplate import Caller, Faces, Failure, Op
 from faceplate import call as faceplate_call
 from faceplate import cli as faceplate_cli
-from harnesslog.decoders import HARNESSES
+from harnesslog import Harness
 
 from siftd import __version__
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
-from siftd.config import as_port, given_device_name
+from siftd.config import as_port, given_device_name, harnesses
 from siftd.config import auth_config as load_auth_config
 from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
@@ -42,9 +42,10 @@ from siftd.peek import (
     list_live_sessions,
     read_live_session,
 )
+from siftd.surface import journal
 from siftd.surface.backup import in_backup
 from siftd.surface.mcp_server import run_mcp_stdio
-from siftd.surface.ops import CallContext, build_faces, default_call_context
+from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context
 from siftd.surface.outline import render_show
 from siftd.surface.render import (
     emit,
@@ -225,7 +226,9 @@ def _err(message: str, *, stderr: TextIO) -> None:
     stderr.flush()
 
 
-def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ansi: bool) -> int:
+def _run_peek(
+    ns: argparse.Namespace, there: tuple[Harness, ...], *, stdout: TextIO, stderr: TextIO, use_ansi: bool
+) -> int:
     if ns.last_response and ns.last_prompt:
         _err("--last-response and --last-prompt are mutually exclusive", stderr=stderr)
         return 2
@@ -236,27 +239,17 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
         _err("--limit and --exchanges must be >= 1", stderr=stderr)
         return 2
 
-    harnesses = None
-    if ns.harness:
-        harnesses = tuple(h for h in HARNESSES if h.name == ns.harness)
-        if not harnesses:
-            _err(
-                f"unknown harness {ns.harness!r}; expected one of: {', '.join(sorted(h.name for h in HARNESSES))}",
-                stderr=stderr,
-            )
-            return 2
-
     fmt, since_s = _output_format(ns), (None if ns.include_all else RECENT)
     if not ns.session_id and not ns.follow and not ns.last_response and not ns.last_prompt:
         sessions = list_live_sessions(
-            harnesses=harnesses, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
+            there, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
         )
         emit(sessions, fmt=fmt, stream=stdout, use_ansi=use_ansi)
         return 0
 
     if ns.session_id:
         try:
-            found = find_live_session(ns.session_id, harnesses=harnesses)
+            found = find_live_session(ns.session_id, there)
         except AmbiguousSessionError as exc:
             _err(str(exc), stderr=stderr)
             return 1
@@ -265,14 +258,12 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
             return 1
         harness, session = found
     else:
-        sessions = list_live_sessions(
-            harnesses=harnesses, limit=1, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
-        )
+        sessions = list_live_sessions(there, limit=1, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s)
         if not sessions:
             _err("no live sessions found", stderr=stderr)
             return 1
         session = sessions[0]
-        harness = next(h for h in HARNESSES if h.name == session.harness)
+        harness = next(h for h in there if h.name == session.harness)
 
     if ns.last_response or ns.last_prompt:
         _sess, turns = read_live_session(harness, session.path, target_session_id=session.session_id)
@@ -375,6 +366,7 @@ def _run_serve(
 ) -> int:
     import uvicorn
 
+    from siftd.peek.board import LiveBoard
     from siftd.serve.app import create_app
     from siftd.serve.auth import validate_auth_config
     from siftd.serve.origin import configured_hosts
@@ -456,7 +448,7 @@ def _run_serve(
             auth_config=auth_cfg,
             ui_dir=ui_dir,
             config_path=ctx.config_path,
-            live=LiveDesk() if live else None,
+            live=LiveDesk(LiveBoard(harnesses(ctx.config_path))) if live else None,
             refresher=Refresher(
                 _siftd(ctx, "ingest", "--skip-capture", "--no-survey"),  # who waits for it waits for no new survey
                 survey=_due_survey(ctx),
@@ -531,8 +523,10 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
-        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
-        out.flush()  # here, and not when Python ends, which could only complain
+        with journal.kept() if argv is None else contextlib.nullcontext():
+            code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
+        if not out.closed:  # as the MCP server leaves it
+            out.flush()  # here, and not when Python ends, which could only complain
         return code
     except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
         nowhere = os.open(os.devnull, os.O_WRONLY)
@@ -548,10 +542,18 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if not args_list:
         parser.print_help(out)
         return 0
+
+    def refused(why: str) -> int:
+        """The log says it too of what would have changed the archive: a timer's line may have no other reader."""
+        what = next((arg for arg in args_list if arg in ops_by_cmd or arg in cli_db.COMMANDS), None)
+        if what is not None and (what not in ops_by_cmd or changes_the_archive(ops_by_cmd[what])):
+            journal.not_begun(what, why)
+        return 2
+
     try:
         ns = parser.parse_args(args_list)
     except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 2
+        return refused("the command line is not one that this siftd knows") if exc.code else 0
     if not ns.command:
         parser.print_help(out)
         return 0
@@ -560,22 +562,25 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     config, makes_it = _opt_path(ns, "config_path"), ns.command == "config" and getattr(ns, "value", None) is not None
     if config is not None and not config.exists() and not makes_it:
         _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
-        return 2
-    if ns.command == "peek":
-        return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
+        return refused(f"there is no config at {config}")
     if ns.command in cli_install.COMMANDS:
         return cli_install.run(ns, stdout=out, stderr=err)
     try:
-        ctx = _context_from_args(ns)
+        if ns.command == "peek":
+            there = harnesses(config, name=ns.harness)
+        else:
+            ctx = _context_from_args(ns)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
-        return 2
+        return refused(f"{config or config_file()} cannot be read")
     except ValueError as exc:
         if ns.command != "config":
             _err(str(exc), stderr=err)
-            return 2
+            return refused("something in the config cannot be used")
         ns.device = "local"  # it needs none, and is what mends one that cannot be used
         ctx = _context_from_args(ns)
+    if ns.command == "peek":
+        return _run_peek(ns, there, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":
         return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)
     if ns.command == "db":
@@ -617,7 +622,13 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
         part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
         print_rendered(
-            render_show(answer.data["conversation"], part=part, full=ns.full, tools=raw.get("tools", False)),
+            render_show(
+                answer.data["conversation"],
+                part=part,
+                full=ns.full,
+                tools=raw.get("tools", False),
+                around=raw.get("around") or "",
+            ),
             stream=out,
             use_ansi=use_ansi,
         )

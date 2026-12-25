@@ -81,7 +81,7 @@ def _seed_harness_roots(tmp_path: Path) -> dict[str, list[Path]]:
 
 def test_list_live_sessions_discovers_real_harnesses_and_filters(tmp_path: Path) -> None:
     roots = _seed_harness_roots(tmp_path)
-    sessions = list_live_sessions(roots=roots, limit=20)
+    sessions = list_live_sessions(HARNESSES, roots=roots, limit=20)
     names = [s.harness for s in sessions]
     assert "claude_code" in names
     assert "codex_cli" in names
@@ -100,17 +100,17 @@ def test_list_live_sessions_discovers_real_harnesses_and_filters(tmp_path: Path)
         assert sess.turns >= 1
 
     # Limit works
-    assert len(list_live_sessions(roots=roots, limit=2)) == 2
-    assert list_live_sessions(roots=roots, limit=0) == []
+    assert len(list_live_sessions(HARNESSES, roots=roots, limit=2)) == 2
+    assert list_live_sessions(HARNESSES, roots=roots, limit=0) == []
 
     # Workspace & branch filters work
-    ws_filtered = list_live_sessions(roots=roots, workspace="/test/workspace")
+    ws_filtered = list_live_sessions(HARNESSES, roots=roots, workspace="/test/workspace")
     assert all(s.workspace_path and "/test/workspace" in s.workspace_path for s in ws_filtered)
-    br_filtered = list_live_sessions(roots=roots, branch="main")
+    br_filtered = list_live_sessions(HARNESSES, roots=roots, branch="main")
     assert len(br_filtered) >= 1 and all(s.branch == "main" for s in br_filtered)
 
     # Time window filter excludes older files
-    recent_only = list_live_sessions(roots=roots, since_seconds=250.0)
+    recent_only = list_live_sessions(HARNESSES, roots=roots, since_seconds=250.0)
     assert all(s.harness in ("claude_code", "codex_cli") for s in recent_only)
 
 
@@ -124,28 +124,28 @@ def test_find_live_session_exact_prefix_missing_and_ambiguous(tmp_path: Path) ->
     roots = {"claude_code": [tmp_path / ".claude" / "projects"]}
     harnesses = (HARNESS_BY_NAME["claude_code"],)
 
-    sessions = list_live_sessions(harnesses=harnesses, roots=roots)
+    sessions = list_live_sessions(harnesses, roots=roots)
     assert len(sessions) == 2
 
     # Exact match by session_id and canonical_ref
-    found = find_live_session(sessions[0].session_id, harnesses=harnesses, roots=roots)
+    found = find_live_session(sessions[0].session_id, harnesses, roots=roots)
     assert found is not None and found[1].session_id == sessions[0].session_id
-    found_ref = find_live_session(sessions[1].canonical_ref, harnesses=harnesses, roots=roots)
+    found_ref = find_live_session(sessions[1].canonical_ref, harnesses, roots=roots)
     assert found_ref is not None and found_ref[1].session_id == sessions[1].session_id
 
     # Unique prefix by stem
-    found_stem = find_live_session("alpha-111", harnesses=harnesses, roots=roots)
+    found_stem = find_live_session("alpha-111", harnesses, roots=roots)
     assert found_stem is not None and found_stem[1].path == f1
 
     # Ambiguous prefix raises AmbiguousSessionError
     with pytest.raises(AmbiguousSessionError) as exc_info:
-        find_live_session("alpha-", harnesses=harnesses, roots=roots)
+        find_live_session("alpha-", harnesses, roots=roots)
     assert exc_info.value.prefix == "alpha-"
     assert len(exc_info.value.matches) == 2
 
     # Missing or empty returns None
-    assert find_live_session("does-not-exist", harnesses=harnesses, roots=roots) is None
-    assert find_live_session("   ", harnesses=harnesses, roots=roots) is None
+    assert find_live_session("does-not-exist", harnesses, roots=roots) is None
+    assert find_live_session("   ", harnesses, roots=roots) is None
 
 
 def test_read_live_session_and_last_n(tmp_path: Path) -> None:
@@ -348,7 +348,7 @@ class _Clock:
 
 def _board(roots: dict[str, list[Path]], clock: _Clock) -> LiveBoard:
     """A board that looks whenever it is asked, and walks for new logs each time."""
-    return LiveBoard(roots=roots, clock=clock, pace=clock, look_every=0.0, walk_every=0.0)
+    return LiveBoard(HARNESSES, roots=roots, clock=clock, pace=clock, look_every=0.0, walk_every=0.0)
 
 
 def _write(path: Path, lines: Iterable[object], clock: _Clock, *, mode: str = "a", tail: str = "") -> None:
@@ -558,6 +558,11 @@ def test_board_sees_what_a_database_holds_only_in_the_log_beside_it(tmp_path: Pa
             clock.now += 2
             os.utime(roam.path.with_name("store.sqlite-wal"), (clock.now, clock.now))
             assert (_only(board).said, _only(board).state) == (said, "grew")
+    os.utime(roam.path, (clock.now, clock.now))
+    clock.now += 7 * 60
+    (log := roam.path.with_name("store.sqlite-wal")).write_bytes(b"")  # as SQLite leaves it for one who only reads
+    os.utime(log, (clock.now, clock.now))
+    assert _only(board).minutes == 7
 
 
 def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -> None:
@@ -603,7 +608,7 @@ def test_board_look_reads_only_what_changed_and_at_most_once_a_second(tmp_path: 
     clock, read = _Clock(), []
     for n in range(4):
         _write(tmp_path / "p" / f"s{n}.jsonl", [_asks("fix it")] * 50, clock)
-    board = LiveBoard(harnesses=(_counting(read),), roots={"claude_code": [tmp_path]}, clock=clock, pace=clock)
+    board = LiveBoard((_counting(read),), roots={"claude_code": [tmp_path]}, clock=clock, pace=clock)
     assert len(board.rows()) == 4 and read == [50] * 4
 
     clock.now += 1
@@ -631,7 +636,7 @@ def test_board_gives_two_askers_at_once_one_look(tmp_path: Path) -> None:
         assert go_on.wait(5)
         yield from counted.read(bundle)
 
-    board = LiveBoard(harnesses=(replace(counted, read=slow),), roots={"claude_code": [tmp_path]}, clock=clock)
+    board = LiveBoard((replace(counted, read=slow),), roots={"claude_code": [tmp_path]}, clock=clock)
     answers: list[tuple[LiveRow, ...]] = []
     askers = [threading.Thread(target=lambda: answers.append(board.rows())) for _ in range(2)]
     askers[0].start()

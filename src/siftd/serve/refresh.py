@@ -30,12 +30,14 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from importlib import metadata
 from typing import Any
 
+from siftd.surface import journal
+
 _log = logging.getLogger("siftd.serve")
 
-# The three things it runs, each by what the log says of it when it fails, and when it goes well after that.
-_CAPTURE = "this machine's logs were not taken in", "this machine's logs are taken in again"
-_UPDATE = "the index was not updated", "the index is updated again"
-_SURVEY = "the atlas was not surveyed", "the atlas is surveyed again"
+# The three things it runs: its name, what the log says of it when it fails, and when it goes well after that.
+_CAPTURE = "capture", "this machine's logs were not taken in", "this machine's logs are taken in again"
+_UPDATE = "ingest", "the index was not updated", "the index is updated again"
+_SURVEY = "survey", "the atlas was not surveyed", "the atlas is surveyed again"
 # The same trouble has another path at each try, where it is met by a file made for the time being.
 _PATH = re.compile(r"\S*/\S*")
 
@@ -74,7 +76,8 @@ class Refresher:
         self._again, self._limit, self._to_stop = again, limit, to_stop
         self._pushed, self._hurry, self._went_well = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
-        self._failing: dict[tuple[str, str], str] = {}  # what does not go well, and what was said of it
+        self._failing: dict[tuple[str, str, str], str] = {}  # what does not go well, and what was said of it
+        self._first = at_start or bool(every)
         if at_start and not every:
             self._pushed.set()
 
@@ -82,6 +85,12 @@ class Refresher:
     def failed(self) -> bool:
         """Whether the last update did, or the last capture, so that the index lacks what came in since."""
         return not self._failing.keys().isdisjoint((_UPDATE, _CAPTURE))
+
+    @property
+    def begins(self) -> bool:
+        """Whether it is about the first update since the server started. Where there is no index yet, or only one that
+        another siftd wrote, that makes one, for minutes where there is much to read."""
+        return self._first and not self.failed
 
     def pushed(self) -> None:
         """Something came in. To be called on the server's event loop."""
@@ -128,6 +137,7 @@ class Refresher:
                     if not done.done():
                         done.set_result(went_well)
             if went_well:
+                self._first = False
                 self._went_well.set()
             wait = None if went_well else min(2 * wait if wait else soonest, latest)
 
@@ -153,17 +163,22 @@ class Refresher:
         self._pushed.clear()
         self._hurry.clear()
 
-    async def _does(self, command: Sequence[str], what: tuple[str, str]) -> bool:
+    async def _does(self, command: Sequence[str], what: tuple[str, str, str]) -> bool:
         """Whether ``command`` went well; if not, the log says of ``what`` it does that it was not done, and why."""
-        not_done, again = what
+        name, not_done, again = what
+        could_not_say = None  # which it does itself, in siftd.log, unless it was killed or never ran
         try:
             returned, said = await self._run_command(command)
+            if returned < 0:
+                could_not_say = f"it was ended by {signal.Signals(-returned).name}"
         except OSError as exc:
-            returned, said = 1, str(exc)
+            returned, said, could_not_say = 1, str(exc), f"it did not start: {exc.strerror}"
         if returned:
             why = _PATH.sub("", said)
             if self._failing.get(what) != why:
                 _log.error("%s, and siftd goes on trying: %s", not_done, said.strip()[-500:])
+                if could_not_say:
+                    journal.not_begun(name, could_not_say)
             self._failing[what] = why
         elif self._failing.pop(what, None) is not None:
             _log.warning(again)

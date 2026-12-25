@@ -4,20 +4,25 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any, BinaryIO
 
 from litestar import Request, get, post, put
 from litestar.response import Response, Stream
+from rawcask import normalize_device
 
 from siftd.serve.auth import Access, owner_filter, require_write
+from siftd.surface import journal
 from siftd.surface.sync_desk import (
     MAX_PACKED,
     MAX_PARCEL,
     MAX_QUESTION,
     PROTOCOL,
     ExchangeError,
+    Moved,
     SyncDesk,
     refusal_to_json,
 )
@@ -35,6 +40,43 @@ class Turns:
 
     def of(self, account: str | None) -> asyncio.Semaphore:
         return self._of.setdefault(account, asyncio.Semaphore(2))
+
+
+class Incoming:
+    """What comes in of each push, for the log of what siftd did. A push is one request after the other, and nobody
+    says which is the last: it is over once nothing has come for ``quiet`` seconds."""
+
+    def __init__(self, index_path: Path, *, quiet: float = 15.0) -> None:
+        self._index_path, self._quiet = index_path, quiet
+        self._of: dict[str, tuple[journal.Run, Moved, asyncio.TimerHandle]] = {}
+
+    def came(self, account: str | None, device: str, moved: Moved) -> None:
+        """To be called on the server's event loop."""
+        what = f"receive from {normalize_device(device)}{journal.whose(account)}"
+        run, before, timer = self._of.get(what) or (journal.Run(what, self._index_path), Moved(), None)
+        if timer is not None:
+            timer.cancel()
+        moved += before
+        run.did({"sessions": moved.sessions, "erasures": moved.erasures, "size": moved.size})
+        self._of[what] = run, moved, asyncio.get_running_loop().call_later(self._quiet, self._over, what)
+
+    def refused(self, account: str | None, device: str, why: ExchangeError) -> None:
+        what = f"receive from {normalize_device(device)}{journal.whose(account)}"
+        journal.not_begun(what, journal.why(why), self._index_path)
+
+    def _over(self, what: str) -> None:
+        run, _, timer = self._of.pop(what)
+        timer.cancel()
+        run.write()
+
+    @contextlib.asynccontextmanager
+    async def running(self, _app: Any) -> AsyncIterator[None]:
+        """While the server runs: what has come by its end is said then."""
+        try:
+            yield
+        finally:
+            for what in list(self._of):
+                self._over(what)
 
 
 def refused(_request: Any, exc: Any) -> Response:
@@ -86,14 +128,19 @@ async def sync_lacking_route(request: Request, sync_desk: SyncDesk, turns: Turns
 
 @post("/api/v1/sync/devices/{name:str}", status_code=200, request_max_body_size=MAX_PARCEL)
 async def sync_receive_route(
-    request: Request, sync_desk: SyncDesk, turns: Turns, name: str, pushed: Callable[[], None]
+    request: Request, sync_desk: SyncDesk, turns: Turns, name: str, pushed: Callable[[], None], incoming: Incoming
 ) -> dict[str, Any]:
     account = owner_filter(request, Access.SYNC)
     require_write(request)
     async with turns.of(account):
-        answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
+        try:
+            answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
+        except ExchangeError as exc:
+            incoming.refused(account, name, exc)
+            raise
     if came_in:
         pushed()
+        incoming.came(account, name, came_in)
     return answer
 
 
