@@ -1223,6 +1223,7 @@ class OwnConversation:
     """A conversation of this machine's own index, for whoever sends some of them to a server."""
 
     place: Placed
+    title: str = ""
     folder: str | None = None
     remote: str | None = None
     ran_in: frozenset[str] = frozenset()  # the references of the folders and repositories that a rule may name
@@ -1267,11 +1268,13 @@ def captured_logs(
         facts = facts_of(conn, None, device=device)
         given_by = _given_by(received, state["sources"])
         places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
-        rows = conn.execute("SELECT id, source_device, source_ref FROM sessions WHERE owner IS NULL").fetchall()
+        rows = conn.execute("SELECT id, source_device, source_ref, title FROM sessions WHERE owner IS NULL").fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
+    titles = {str(row[0]): str(row[3]) for row in rows}
     placed = {
         one.ref: OwnConversation(
             places[sid],
+            titles[sid],
             one.folder,
             one.remote,
             _ran_in(one, places[sid]),
