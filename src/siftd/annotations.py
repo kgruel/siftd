@@ -6,6 +6,8 @@ Each device appends only to its own ``<device>.jsonl`` file, so copying the file
 Each line is compact canonical JSON, and says one of two things. That something has a tag, or not:
     {"at": "2026-12-09T12:00:00.000000Z", "by": "<actor>", "edge": "edge:tagged:<target>:<tag>",
      "state": "present" | "absent", "tag": "<tag>", "target": "session:<h>/<sid>" | "project:<name>"}
+One that was given another name has ``"was": "<the old one>"`` too: that is off since then, and the new one on. It is
+one line, so whatever cuts a rename off, each thing has the one tag or the other.
 Or which one project it is in:
     {"at": ..., "by": ..., "edge": "edge:placed:<target>", "project": "<name>", "state": "present",
      "target": "session:<h>/<sid>" | "folder:/home/ada/work" | "repository:github.com/acme"}
@@ -63,9 +65,14 @@ class AnnotationEvent:
     at: str  # UTC ISO-8601 instant ending in 'Z'
     by: str
     project: str | None = None
+    was: str | None = None  # the tag that this one took the place of
 
     def __post_init__(self) -> None:
         _ = self.edge
+        if self.was is not None:
+            annotation_edge_ref(self.target, self.was)
+            if self.tag in (None, self.was) or self.state != "present":
+                raise ValueError(f"a line says what the tag that is on now was: {self.was!r:.200}")
         if self.state not in _VALID_STATES:
             raise ValueError(f"invalid annotation state: {self.state!r}")
         if self.project is not None and (self.tag is not None or not is_project_name(self.project)):
@@ -81,6 +88,12 @@ class AnnotationEvent:
         """That ``target`` is in ``project``, or with None in none by what was said of it."""
         return cls(target, None, "absent" if project is None else "present", at, by, project)
 
+    def each(self) -> tuple[AnnotationEvent, ...]:
+        """What it says, of a tag at a time."""
+        if self.was is None:
+            return (self,)
+        return self, AnnotationEvent(self.target, self.was, "absent", self.at, self.by)
+
     @property
     def edge(self) -> str:
         """Canonical sln edge ref ``edge:tagged:<target>:<tag>``, or ``edge:placed:<target>``."""
@@ -93,6 +106,7 @@ class AnnotationEvent:
             "edge": self.edge,
             "target": self.target,
             **({"project": self.project} if self.tag is None else {"tag": self.tag}),
+            **({"was": self.was} if self.was is not None else {}),
             "state": self.state,
             "at": self.at,
             "by": self.by,
@@ -112,6 +126,9 @@ class AnnotationEvent:
             raise ValueError(f"malformed annotation record: {raw!r}")
         if ("project" in raw) == ("tag" in raw) or not (isinstance(what, str) or (what is None and "project" in raw)):
             raise ValueError(f"malformed annotation record: {raw!r}")
+        was = raw.get("was")
+        if "was" in raw and not isinstance(was, str):
+            raise ValueError(f"malformed annotation record: {raw!r}")
         if state == "present":
             lit_state: AnnotationState = "present"
         elif state == "absent":
@@ -119,7 +136,15 @@ class AnnotationEvent:
         else:
             raise ValueError(f"invalid annotation state: {state!r}")
         tag, project = (None, what) if "project" in raw else (what, None)
-        ev = cls(target=target, tag=tag, state=lit_state, at=at, by=by, project=project)
+        ev = cls(
+            target=target,
+            tag=tag,
+            state=lit_state,
+            at=at,
+            by=by,
+            project=project,
+            was=was if isinstance(was, str) else None,
+        )
         edge = raw.get("edge")
         if edge is not None and edge != ev.edge:
             raise ValueError(f"annotation edge {edge!r} does not match {ev.edge!r}")
@@ -193,7 +218,7 @@ def whole_lines(data: bytes) -> bytes:
 
 
 def append_annotations(annotations_dir: Path, device: str, events: Iterable[AnnotationEvent]) -> None:
-    """Append several, a line at a time and with one wait for the disk. Cut off, it leaves the first of them."""
+    """Append several with one wait for the disk. Cut off, it leaves the first of them, each whole."""
     annotations_dir.mkdir(parents=True, exist_ok=True)
     with device_log_path(annotations_dir, device).open("a+b") as log:
         fcntl.flock(log, fcntl.LOCK_EX)
@@ -202,9 +227,8 @@ def append_annotations(annotations_dir: Path, device: str, events: Iterable[Anno
             if log.read(1) != b"\n":
                 log.seek(0)
                 log.truncate(len(whole_lines(log.read())))
-        for event in events:
-            log.write(event.to_json_line())
-            log.flush()
+        log.write(b"".join(event.to_json_line() for event in events))
+        log.flush()
         os.fsync(log.fileno())
 
 
@@ -265,8 +289,9 @@ def read_annotations(
 
 
 def _event_rank(ev: AnnotationEvent) -> tuple[datetime, int, str, str]:
-    """Total order for LWW fold: later instant wins, then 'present' > 'absent', then actor, then the project's name."""
-    return (parse_utc_instant(ev.at), 1 if ev.state == "present" else 0, ev.by, ev.project or "")
+    """Total order for LWW fold: later instant wins, then 'present' > 'absent', then actor, then the name of the project
+    or of the tag that it was."""
+    return (parse_utc_instant(ev.at), 1 if ev.state == "present" else 0, ev.by, ev.project or ev.was or "")
 
 
 def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str | None], AnnotationEvent]:
@@ -276,7 +301,7 @@ def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str |
     of, under ``(target, None)``.
     """
     winners: dict[tuple[str, str | None], AnnotationEvent] = {}
-    for ev in events:
+    for ev in (said for line in events for said in line.each()):
         key = (ev.target, ev.tag)
         prev = winners.get(key)
         if prev is None or _event_rank(ev) > _event_rank(prev):

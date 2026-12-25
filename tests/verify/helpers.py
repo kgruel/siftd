@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import numpy as np
@@ -312,6 +312,12 @@ DAMAGES = (*STORE_DAMAGES, *LOG_DAMAGES)
 def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
     """Damage what an account with a captured log keeps, one of ``DAMAGES``; returns what mends it and nothing else."""
     return damage_store(*account_dirs(accounts, name), how)
+
+
+def vault_clock(now: Callable[[], float]) -> Any:
+    """Have every vault note the time that ``now`` gives, and not that of the machine: by it a copy that is older goes
+    with a conversation that is erased whole, and it counts seconds. To be started and stopped, or gone into."""
+    return patch.dict(cast(dict[str, Any], Vault.__init__.__kwdefaults__), now=now)
 
 
 def _rewrite(path: Path, *, add: bytes = b"", now: bytes | None = None) -> Callable[[], None]:

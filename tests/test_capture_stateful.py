@@ -31,7 +31,7 @@ from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Generation, Reader, Span, Vault, VaultError
-from verify.helpers import RoamSession, stopped_at
+from verify.helpers import RoamSession, stopped_at, vault_clock
 
 from siftd.annotations import (
     AnnotationEvent,
@@ -1686,7 +1686,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self._small = patch("siftd.capture.exchange.PARCEL_LOG_BYTES", _SMALL)
         self._small.start()
         self.now = 1_700_000_000.0
-        self._clock = patch.dict(cast(dict[str, Any], Vault.__init__.__kwdefaults__), now=lambda: self.now)
+        self._clock = vault_clock(lambda: self.now)
         self._clock.start()
         self.root = Path(self._tmp.name)
         self.stores = {name: Store(self.root / name / "vault", self.root / name / "tags", name) for name in self._names}

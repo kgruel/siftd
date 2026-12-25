@@ -20,7 +20,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -44,6 +44,7 @@ from verify.helpers import (
     damage_account,
     damage_store,
     seed_topic_vault,
+    vault_clock,
 )
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
@@ -312,6 +313,22 @@ def _cut_off(after: int) -> Iterator[None]:
         return put(self, *args, **kw)
 
     with patch.object(Vault, "put", until), contextlib.suppress(_CutOff):
+        yield
+
+
+@contextlib.contextmanager
+def _cut_off_lines(after: int, device: str) -> Iterator[None]:
+    """Whoever writes down more than so many lines of what people say is killed there. They are ``device``'s, which may
+    be another machine, that this one hears of."""
+    left = iter(range(after))
+
+    def until(folder: Path, _device: str, events: Iterable[AnnotationEvent]) -> None:
+        for one in events:
+            if next(left, None) is None:
+                raise _CutOff
+            append_annotations(folder, device, [one])
+
+    with patch("siftd.index.tagmut.append_annotations", until), contextlib.suppress(_CutOff):
         yield
 
 
@@ -687,12 +704,16 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.next_seq = 1
         self._room = patch("siftd.index.fingerprints.BESIDES", ROOM)
         self._room.start()
+        self.now = 1_750_000_000.0  # and a second later after every step
+        self._clock = vault_clock(lambda: self.now)
+        self._clock.start()
 
     def teardown(self) -> None:
         if self.other_build is not None:
             with contextlib.suppress(StoresGoneError):
                 self.other_build.go_on()
         self._room.stop()
+        self._clock.stop()
         for _store, mend in self.broken.values():
             mend()
         if self._prev_xdg_config is None:
@@ -1700,6 +1721,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         conversation that something was erased from there: siftd.db, or what was imported of it, may still say that. An
         import goes on, and does not say that siftd.db is not needed for what it cannot see. After that all is as it
         was."""
+        for store in self.stores.values():
+            if (store.vault_dir / "vault.json").is_file():
+                spread_erasures(Vault(store.vault_dir, SERVER))
         vault, erased_from = Reader(self.here.vault_dir), set()
         for log in self.here.vault_dir.glob("devices/*/erasures.jsonl"):
             records = [json.loads(line) for line in log.read_text().splitlines()]
@@ -1716,10 +1740,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
         elif of == "what was erased from":
             there = [at for at in there if (at.device, at.source) in cut]
         if not there:
+            self._finish_durable_change(True)
             return
-        for store in self.stores.values():
-            if (store.vault_dir / "vault.json").is_file():
-                spread_erasures(Vault(store.vault_dir, SERVER))
         self._ingest()
         said = said_of_everything(self.index_path)
         at = there[pick % len(there)]
@@ -2309,9 +2331,17 @@ class NukeIndexMachine(RuleBasedStateMachine):
         target_idx=st.integers(0, 30),
         device=st.sampled_from(ANN_DEVICES),
         tag=st.sampled_from(TAGS),
+        cut=st.sampled_from([None, 0, 1, 2]),
     )
     def mutate_live_tag(
-        self, action: str, target_idx: int, device: str, tag: str, *, prefer_tagged: bool = False
+        self,
+        action: str,
+        target_idx: int,
+        device: str,
+        tag: str,
+        *,
+        cut: int | None = None,
+        prefer_tagged: bool = False,
     ) -> None:
         rows = list_conversations(self.index_path, n=0)["conversations"]
         if not rows:
@@ -2327,10 +2357,31 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if not listed:
             return
         old_name = listed[target_idx % len(listed)]
-        if action == "rename":
-            self._live_tag(device, action, old_name=old_name, new_name=f"ren-{self._bump_seq()}")
+        named = {"old_name": old_name, "new_name": f"ren-{self._bump_seq()}"} if action == "rename" else {}
+        if cut is not None and self.synced:
+            self._cut_a_tag_change_off(cut, device, action, old_name, **(named or {"tag_name": old_name}))
         else:
-            self._live_tag(device, action, tag_name=old_name)
+            self._live_tag(device, action, **(named or {"tag_name": old_name}))
+
+    def _cut_a_tag_change_off(self, after: int, device: str, action: str, old: str, **what: str) -> None:
+        """Kill it after so many lines, on any machine, sync, and do it again here. Nothing is without a name in
+        between, and in the end each has the new one."""
+
+        def named() -> dict[str, set[str]]:
+            rows = list_conversations(self.index_path, n=0, visible=LIST_VISIBLE)["conversations"]
+            return {row["id"]: {old, what.get("new_name", "")} & set(row["tags"]) for row in rows}
+
+        had = {sid for sid, tags in named().items() if tags}
+        with _cut_off_lines(after, device):
+            self._live_tag(device, action, **what)
+        self._finish_durable_change(True)
+        between = named()
+        assert action == "delete" or all(between[sid] for sid in had)
+        if any(old in tags for tags in between.values()):
+            self._live_tag(device, action, **what)
+        done = named()
+        new = {what["new_name"]} if action == "rename" else set()
+        assert all(done.get(sid, new) == new for sid in had) and not any(old in tags for tags in done.values())
 
     def _import(self, *, dry_run: bool = False) -> OldImport:
         assert self.legacy_db is not None
@@ -2560,7 +2611,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         event(f"a conversation that was imported and erased goes on, and {then}")
 
     def _live_tag(self, device: str, action: str, **what: Any) -> dict[str, Any]:
-        """Tag as whoever asks, on a server always by the server, under its one name. It is refused over an account
+        """Tag as whoever asks, on the machine that has the index, under its one name. It is refused over an account
         whose tags cannot be read and that no ingest has left out yet, and then nobody's log has a word of it."""
         before = self._logs()
         try:
@@ -2568,7 +2619,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 index_path=self.index_path,
                 annotations_dir=self.stores[None].ann_dir,
                 accounts_dir=self.accounts_dir,
-                device=SERVER if self.accounts_dir.is_dir() else device,
+                device=SERVER,
                 actor=f"u-{device}",
                 action=action,
                 **what,
@@ -2845,6 +2896,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
             return {tuple(row) for row in told}
         finally:
             conn.close()
+
+    @invariant()
+    def a_second_passes(self) -> None:
+        self.now += 1
 
     @invariant()
     def incremental_index_equals_full_rebuild(self) -> None:

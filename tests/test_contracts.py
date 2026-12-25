@@ -461,6 +461,14 @@ _CONTESTED_EVENTS_ST = st.lists(
         **_CONTESTED_ST,
     )
     | st.builds(
+        AnnotationEvent,
+        target=_SESSIONS_ST,
+        tag=st.just("pin"),
+        state=st.just("present"),
+        was=st.sampled_from(["work:review", "draft"]),
+        **_CONTESTED_ST,
+    )
+    | st.builds(
         AnnotationEvent.placing,
         _SESSIONS_ST | st.just(folder_ref("/code")),
         st.sampled_from(["siftd", "notes", None]),
@@ -470,22 +478,24 @@ _CONTESTED_EVENTS_ST = st.lists(
 )
 
 
-@given(events=_CONTESTED_EVENTS_ST)
+@given(lines=_CONTESTED_EVENTS_ST)
 @settings(max_examples=150)
-def test_annotation_fold_keeps_the_latest_then_present_then_greatest_actor(events: list[AnnotationEvent]) -> None:
-    """Of each tag of a target, and of the one project it is in: there the greatest name wins what is left of a tie."""
+def test_annotation_fold_keeps_the_latest_then_present_then_greatest_actor(lines: list[AnnotationEvent]) -> None:
+    """Of each tag of a target, and of the one project it is in: there the greatest name wins what is left of a tie. One
+    that was renamed is as good as two lines, that the new one is there and the old one not."""
 
     def rank(ev: AnnotationEvent) -> tuple[datetime, bool, str, str]:
-        return parse_utc_instant(ev.at), ev.state == "present", ev.by, ev.project or ""
+        return parse_utc_instant(ev.at), ev.state == "present", ev.by, ev.project or ev.was or ""
 
+    events = lines + [AnnotationEvent(ev.target, ev.was, "absent", ev.at, ev.by) for ev in lines if ev.was is not None]
     keys = {(ev.target, ev.tag) for ev in events}
     winners = {k: max((ev for ev in events if (ev.target, ev.tag) == k), key=rank) for k in keys}
-    assert fold_annotations(events) == winners
+    assert fold_annotations(lines) == winners
     active: dict[str, dict[str, AnnotationEvent]] = {}
     for (target, tag), ev in winners.items():
         if ev.state == "present" and tag is not None and target.startswith("session:"):
             active.setdefault(target, {})[tag] = ev
-    assert effective_tags_by_session(events) == active
+    assert effective_tags_by_session(lines) == active
 
 
 _SPELLINGS = ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S.%fZ")
@@ -529,7 +539,13 @@ _PLACING_ST = st.builds(
     st.none() | _PROJECT_ST,
     **_SAID_ST,
 )
-_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST
+_RENAMED_ST = st.builds(
+    lambda tags, **said: AnnotationEvent(said["target"], tags[0], "present", said["at"], said["by"], was=tags[1]),
+    st.lists(_TAG_ST | _WORD_ST, min_size=2, max_size=2, unique=True),
+    target=_SESSION_ST | _PROJECT_ST.map(project_ref),
+    **_SAID_ST,
+)
+_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST | _RENAMED_ST
 _NON_STR_ST = st.none() | st.integers() | st.booleans() | st.lists(st.integers(), min_size=1)
 
 
@@ -543,6 +559,7 @@ def test_annotation_event_round_trips_through_its_canonical_json_line(ev: Annota
         what = {"edge": placement_edge_ref(ev.target), "project": None if ev.state == "absent" else ev.project}
     assert record == {
         **what,
+        **({"was": ev.was} if ev.was is not None else {}),
         "target": ev.target,
         "state": ev.state,
         "at": ev.at,
@@ -587,10 +604,14 @@ def test_annotation_record_rejects_each_malformed_field(ev: AnnotationEvent, fie
     other = {"project": "api"} if ev.tag is not None else {"tag": "pin"}
     with pytest.raises(ValueError):
         AnnotationEvent.from_dict({k: v for k, v in {**record, **other}.items() if k != "edge"})
-    if ev.tag is None:
+    if ev.tag is None or ev.was is not None:
         turned = {**record, "state": "absent" if ev.state == "present" else "present"}
         with pytest.raises(ValueError):
             AnnotationEvent.from_dict(turned)
+    # Only a tag that is on now had another name before, which is a tag too.
+    for was in (None, 7, "", "a b", ev.tag, *(["pin"] if ev.tag is None or ev.state == "absent" else [])):
+        with pytest.raises(ValueError):
+            AnnotationEvent.from_dict({**record, "was": was})
 
 
 @given(name=_PROJECT_ST | st.text(max_size=6), folder=_FOLDER_ST | st.text(alphabet="/.a ", max_size=8))
@@ -697,7 +718,7 @@ def test_annotations_round_trip_through_per_device_logs(
         root = Path(tmp) / "data" / "annotations"  # neither exists yet: the first append makes both
         by_device: dict[str, list[AnnotationEvent]] = {}
         for device, ev in writes:
-            if ev.tag is None:
+            if ev.tag is None or ev.was is not None:
                 append_annotations(root, device, [ev])
             else:
                 said = {"target": ev.target, "tag": ev.tag, "state": ev.state, "by": ev.by, "at": ev.at}
