@@ -98,6 +98,7 @@ PURE = frozenset(
         "siftd.index.tags",
         "siftd.keys",
         "siftd.pricing",
+        "siftd.progress",
         "siftd.serve.origin",
         "siftd.surface.current",
         "siftd.surface.outline",
@@ -119,6 +120,7 @@ SHELL = frozenset(
         "siftd.cli.config",
         "siftd.cli.db",
         "siftd.cli.install",
+        "siftd.cli.progress",
         "siftd.cli.project",
         "siftd.cli.tag",
         "siftd.config",
@@ -222,6 +224,7 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     ),
     "siftd.keys": ("tests/test_surface.py::test_config_writes_what_siftd_reads_and_nothing_else",),
     "siftd.pricing": ("tests/test_contracts.py::test_compute_cost_components_sum_to_total_and_unpriced_stays_none",),
+    "siftd.progress": ("tests/test_surface.py::test_no_more_is_said_to_be_done_than_is_done",),
     "siftd.serve.origin": ("tests/test_serve.py::test_a_page_of_another_site_neither_reads_nor_changes_anything",),
     "siftd.surface.current": (
         "tests/test_surface.py::test_the_current_conversation_is_the_inner_harness_s_or_nobody_s",
