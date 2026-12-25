@@ -26,7 +26,7 @@ dependencies = [
     "harnesslog>=0.4.0",
     "platmap>=0.3.0,<0.4",
     "rawcask>=0.3.0",
-    "painted>=0.15.0",
+    "painted>=0.15.0,<0.17",
     "tomlkit",
     "httpx",
     "mistune>=3.0",

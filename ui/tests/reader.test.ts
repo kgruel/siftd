@@ -358,6 +358,24 @@ test('the calls of one that was asked for by another name are kept by its own, a
   expect(log.slice(2)).toEqual(['/api/v1/conversations/c', '/api/v1/conversations/c1 calls']);
 });
 
+test('calls that come after their conversation was erased, or after its log grew, are laid for whoever waits and not kept', async () => {
+  for (const does of ['drop', 'forget'] as const) {
+    const gate = Promise.withResolvers<void>(), asked = Promise.withResolvers<void>(), log: string[] = [];
+    const { reader } = setup(1, { getJson: async (path: string) => {
+      log.push(path.replace(/\?.*/, ''));
+      if (path.includes('/events/')) return { tool_call: { tool_name: 'now', status: 'success' } } as any;
+      if (path.includes('anchor')) { asked.resolve(); await gate.promise; }
+      return { conversation: { id: 'c1', project: 'siftd', tags: [], turns: path.includes('anchor') ? rich(1, 0) : plain(1) } } as any;
+    } });
+    const laid = reader.transcript(['c1', 'calls', 0, 1, 0, '', '', '', 0]); await asked.promise;
+    if (does === 'drop') reader.drop(['c1']); else { reader.forget('c1'); await Bun.sleep(0); }
+    gate.resolve();
+    const call = (rich(1, 0)[0] as any).narrative.find((b: any) => b.type === 'tool_call').tool_call_id;
+    expect((await laid).turns.length).toBe(1);
+    expect([does, (await reader.callDetail([call, ''])).name, log.at(-1)]).toEqual([does, 'now', `/api/v1/events/${call}`]);
+  }
+});
+
 test('a conversation asked for by another of its names is known by its own once it comes, unless it was forgotten on its way', async () => {
   const gates: PromiseWithResolvers<void>[] = [], asked: string[] = [];
   const { reader } = setup(1, { getJson: async (path: string) => {

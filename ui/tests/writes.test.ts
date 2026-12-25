@@ -40,8 +40,8 @@ function siftd() {
     const { pathname, searchParams: q } = new URL(request.url);
     if (request.method === 'POST') {
       if (s.refuses) return Response.json({ error: 'not yours' }, { status: 403 });
-      const body = await request.json() as { action: string; tags: string[]; project: string };
-      if (pathname === '/api/v1/tag') { change('p', body.tags[0]!, body.action === 'apply'); if (holds.reply.shift()) await wait('reply'); return Response.json({ results: [{ status: 'applied' }] }); }
+      const body = await request.json() as { action: string; tags: string[]; project: string; entity_id: string };
+      if (pathname === '/api/v1/tag') { change(body.entity_id === 'q' ? 'q' : 'p', body.tags[0]!, body.action === 'apply'); if (holds.reply.shift()) await wait('reply'); return Response.json({ results: [{ status: 'applied' }] }); }
       move(body.project);
       return Response.json({ moved: 1 });
     }
@@ -50,6 +50,7 @@ function siftd() {
     if (pathname === '/api/v1/conversations/p' || pathname === '/api/v1/conversations/alias') {
       s.reads++;
       if (s.failing > 0) { s.failing--; return Response.json({ error: 'busy' }, { status: 503 }); }
+      if (!world.rows.has('p')) return Response.json({ error: 'not found' }, { status: 404 });
       const said = { id: 'p', project: world.project, tags: world.rows.get('p')!, project_tags: [PROJECTS[world.project]!].filter(Boolean), turns: [] };
       if (holds.conversation.shift()) await wait('conversation');
       return Response.json({ conversation: said });
@@ -311,8 +312,25 @@ else {
       expect((await reader.tag([said, 'read', 'apply'], none, none, none)).ok).toBe(true);
       expect([await tags('p'), await tags('alias'), rowTags()]).toEqual(Array(3).fill(['client', 'read', 'review']));
       const reads = s.reads;
-      s.world.rows.delete('p'); dropConversations(['p']); reader.drop(['p']); s.failing = 2;
+      s.world.rows.delete('p'); dropConversations(['p']); reader.drop(['p']);
       expect([await tags('p').catch(() => 'gone'), await tags('alias').catch(() => 'gone'), s.reads - reads]).toEqual(['gone', 'gone', 2]);
+    }
+  });
+
+  test.each(['a tag', 'an erasure', 'more of its log'])('one that is on its way by another name does not undo %s when it comes, by either name', async (what) => {
+    for (const known of [false, true]) for (const id of ['p', 'q']) {
+      const s = await anew(), tags = byAnyName(), { reader } = tags, is = (name: string) => tags(name).catch(() => ['gone']);
+      await pourNews(); if (known) await tags('p');
+      s.holds.conversation.push('head'); const before = is('alias'); await s.isHeld('conversation');
+      const reads = s.reads;
+      if (what === 'a tag') await reader.tag([id, 'read', 'apply'], none, none, none);
+      else if (what === 'an erasure') { s.world.rows.delete(id); dropConversations([id]); reader.drop([id]); }
+      else { if (id === 'p') s.change('p', 'seen', true); reader.forget(id); }
+      const after = is('alias'); s.first('conversation').go();
+      const now = id === 'q' ? ['client', 'review'] : { 'a tag': ['client', 'read', 'review'], 'an erasure': ['gone'], 'more of its log': ['client', 'review', 'seen'] }[what]!;
+      expect([known, id, await before, await after, await is('p'), await is('alias')]).toEqual([known, id, now, now, now, now]);
+      // What became of another is no reason to ask for it again.
+      if (id === 'q') expect(s.reads).toBe(reads);
     }
   });
 

@@ -146,7 +146,7 @@ The first `siftd ingest` captures the logs and makes the index from them and fro
 - When nobody answers who could make those 64, no vector is taken and none is made; the next `siftd ingest` tries again.
 - When the file gives none, or not all it holds, a line marked `old-vectors` says why, and the remaining texts are embedded.
 
-Both old files are opened read-only and never changed, so 0.17.1 installed again goes on from them. Do not let both releases ingest by turns: each time 0.17 has written to `siftd.db`, 0.18 makes its whole index anew. Once a run with `embed.backend` set has ended without saying that conversations cannot be found by meaning yet, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
+Both old files are opened read-only and never changed, so 0.17.2 installed again goes on from them. Do not let both releases ingest by turns: each time 0.17 has written to `siftd.db`, 0.18 makes its whole index anew. Once a run with `embed.backend` set has ended without saying that conversations cannot be found by meaning yet, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
 
 `siftd.db` is read whenever the index is made, for the conversations whose logs are gone, and those can be read, searched and tagged, but siftd cannot erase, push or pull them. To make them like any other, and to be able to put the file away, take them into the vault:
 

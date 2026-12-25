@@ -175,8 +175,11 @@ export function took(startedAt: string, completedAt: string): string {
 }
 
 export function makeReader(deps: Deps) {
-  /** A conversation as siftd answers it, `said` once it has, and what the list has heard of it since. */
-  interface Read { answer: Promise<any>; said?: any; since: (id: string) => Conversation | undefined }
+  /**
+   * A conversation as siftd answers it, `said` once it has, and what the list has heard of it since. Until it has come
+   * nobody knows whose another name is, so `overtaken` holds each that was erased, grew or was written to meanwhile.
+   */
+  interface Read { answer: Promise<any>; said?: any; since: (id: string) => Conversation | undefined; overtaken: Set<string> }
   const bases = new Map<string, Read>();
   const blocks = new Map<string, Promise<any[]>>();
   const calls = new Map<string, Remembered>();
@@ -192,7 +195,7 @@ export function makeReader(deps: Deps) {
   /** `before` is what it takes the place of: that stays where siftd does not answer. */
   const ask = (id: string, before?: Read): Read => {
     const asked = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`);
-    const mine: Read = { since: deps.rowSince(), answer: asked.then(({ conversation }) => {
+    const mine: Read = { since: deps.rowSince(), overtaken: new Set(), answer: asked.then(({ conversation }) => {
       mine.said = conversation;
       // Asked by another of its names, it is known by its own from here on, which the address is about to say. One that
       // was forgotten on its way is known by none.
@@ -211,7 +214,8 @@ export function makeReader(deps: Deps) {
   /**
    * What siftd says of a conversation: asked for once, however many want it, and again when it is outdated. That is looked
    * at when it has come, for a list may have come while it was on its way. By whichever name it was asked for, what goes by
-   * its own is what counts: this page's writes are in that one, and another may have asked for it anew.
+   * its own is what counts: this page's writes are in that one, and another may have asked for it anew. One that was
+   * overtaken is asked for by its own, so that happens to it once.
    */
   const base = async (id: string): Promise<any> => {
     for (let read = bases.get(id) ?? ask(id); ;) {
@@ -220,13 +224,15 @@ export function makeReader(deps: Deps) {
       if (!read.said) return said;
       const own = String(read.said.id ?? ''), now = bases.get(own);
       if (now && now !== read) read = now;
+      else if (read.overtaken.has(own)) read = ask(own);
       else if (outdated(read)) read = ask(own, read);
       else return said;
     }
   };
   const ownOf = (id: string): string => String(bases.get(id)?.said?.id ?? id);
+  const overtake = (own: string): void => { for (const read of bases.values()) if (!read.said) read.overtaken.add(own); };
   /** By every name it goes by. */
-  const forgetBase = (own: string): void => { for (const name of [...bases.keys()]) if (name === own || ownOf(name) === own) bases.delete(name); };
+  const forgetBase = (own: string): void => { overtake(own); for (const name of [...bases.keys()]) if (name === own || ownOf(name) === own) bases.delete(name); };
 
   const block = (id: string, start: number, total: number): Promise<any[]> => {
     const key = `${id}:${start}`;
@@ -237,6 +243,8 @@ export function makeReader(deps: Deps) {
         `/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&include_tool_content=true&anchor=at_turn&anchor_value=${start}&window_start=0&window_end=${end}`,
       ).then((r) => {
         const turns: any[] = Array.isArray(r.conversation?.turns) ? r.conversation.turns : [];
+        // One that was forgotten on its way answers whoever waits for it, and nothing of it is kept.
+        if (blocks.get(key) !== p) return turns;
         for (const turn of turns) for (const b of Array.isArray(turn?.narrative) ? turn.narrative : []) {
           if (b?.type === 'tool_call' && b.tool_call_id) {
             calls.set(String(b.tool_call_id), { name: String(b.name ?? 'tool'), status: String(b.status ?? ''), input: asText(b.input), result: asText(b.result), timestamp: '', completedAt: '', agent: asText(b.agent_id) });
@@ -277,7 +285,7 @@ export function makeReader(deps: Deps) {
     if (wanted.size > 0) {
       turns = plain.slice();
       await Promise.all([...wanted].map(async (start) => {
-        const rich = await block(ownOf(id), start, plain.length).catch(() => []);
+        const rich = await block(String(conv?.id ?? id), start, plain.length).catch(() => []);
         rich.forEach((turn, i) => { if (start + i < plain.length) turns[start + i] = turn; });
       }));
     }
@@ -385,6 +393,7 @@ export function makeReader(deps: Deps) {
       const on = action !== 'remove';
       const own = ownOf(id);
       deps.putTag(own, label, on);
+      overtake(own);
       // What was read of it, or is on its way, was asked for before: it takes this change and no other.
       void bases.get(own)?.answer.then((conv) => { if (conv) conv.tags = tagsWith(conv.tags ?? [], label, on); }, () => {});
       return { ok: true, error: '' };
