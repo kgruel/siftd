@@ -71,7 +71,7 @@ from verify.helpers import (
 from siftd.annotations import AnnotationEvent, append_annotation
 from siftd.capture import scan_vault_sources
 from siftd.capture import vault as capture_vault
-from siftd.capture.exchange import ANNOTATIONS, ExchangeError, Held, Parcel, Store, Tail, TooLarge, pull
+from siftd.capture.exchange import ANNOTATIONS, ERASURES, ExchangeError, Held, Parcel, Store, Tail, TooLarge, pull
 from siftd.capture.vault import in_bytes, note_received
 from siftd.capture.wire import MAX_HELD, MAX_PACKED, MAX_PARCEL, MAX_WORDS, PROTOCOL, held_to_json, parcel_to_json
 from siftd.cli import main as cli_main
@@ -731,10 +731,23 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(tmp_path: Path, mon
         ("type:flux", 3, 3, f"cap:bench/{odd}@1:3"),
         (UNNAMED, 2, 2, f"cap:bench/{odd}@1:4"),
     ]
+    peer = Store(tmp_path / "peer/vault", tmp_path / "peer/tags", "peer")
+    (peer.vault / "devices/peer").mkdir(parents=True)
+    false = {"v": 1, "when": "2026-05-03T10:00:00Z", "erase": f"cap:bench/{odd}@1:1", "reason": "", "lines": 1}
+    (peer.vault / "devices/peer" / ERASURES).write_text(json.dumps(false | {"first_byte": 0, "bytes": 1}) + "\n")
+    assert not pull(Store(ctx.vault_dir, ctx.annotations_dir, "laptop"), peer).erasures
+    refused = f"- an erasure in the name of peer gives other bytes for cap:bench/{odd}@1:1 than are here: left out"
+    assert [f["kind"] for f in json.loads(ask("--json"))["findings"]] == ["erasure-refused", "not-an-account"]
+    assert refused in ask()
+
     ctx.annotations_dir.mkdir(exist_ok=True)
     newer = {"edge": "edge:pinned:x:y", "target": "x:y", "at": "2026-05-03T10:00:00Z", "by": "marzipan"}
     (ctx.annotations_dir / "phone.jsonl").write_text(f"{json.dumps(newer)}\n" * 2)
-    assert [f["kind"] for f in json.loads(ask("--json"))["findings"]] == ["newer-siftd", "not-an-account"]
+    assert [f["kind"] for f in json.loads(ask("--json"))["findings"]] == [
+        "erasure-refused",
+        "newer-siftd",
+        "not-an-account",
+    ]
     assert (
         "2 lines were written among the tags by a newer siftd, of a kind that this one does not know (pinned)" in ask()
     )

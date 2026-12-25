@@ -24,8 +24,11 @@ from harnesslog import Bundle, Harness, Line, conversation_lines, records, said_
 from harnesslog.decoders import HARNESSES
 from harnesslog.records import Ignored, Session
 from rawcask import Address, Pass, Reader, Span, Vault, VaultError
+from rawcask.address import disk_name
 
 from siftd.ids import canonical_sid, session_ref
+
+_TO_SECOND = len("2026-12-24T10:00:00")
 
 _BLANK = b"\n"  # what stands in a journal begun anew for a line that was erased from the one before
 
@@ -79,7 +82,7 @@ def capture_journal(
         if not added:
             return Pass(at, "unchanged", 0, 0, 0, ())
         unnamed = (holes or bool(blank)) and bool(unnamed_lines(read_lines(vault, at)))
-        # Where nobody can tell what was erased, all goes that is said until the journal is begun anew: do not wait.
+        # Where nobody can tell what was erased, some goes of what is said until the journal is begun anew: do not wait.
         if not force and not unnamed and len(added) < target and time.time() - grew_at < idle_after:
             return Pass(at, "held", 0, 0, len(added), ())
         ended = last is not None and last.data is None
@@ -114,19 +117,39 @@ def _anew(
 
     They are a journal of all that the database says now, blank where it was erased from ``at``. It names what is blank
     as any capture does, so that comes back only when its row says something else. What is ``unnamed`` is not among what
-    still stands, and nobody can tell more of it. So all that does not stand is blank then: what was said since the last
-    capture goes with it.
+    still stands, nor is it a row that was written after the last capture, by a time of its own. All others are blank
+    then. So of what is new since that capture this loses the rows that have no time, which say how the work went on,
+    and what an older row says now.
     """
     assert harness.journal is not None
     whole = Bundle.of(harness, path, harness.journal(path, ())).lines  # none while the database is empty
     erased = set(said_again(read_lines(vault, at), whole))
     if unnamed:
         standing = {line.data for line in read_lines(vault, at)}
-        erased |= {line.n for line in whole[:-1] if line.data not in standing}
+        later = _written_after(_last_captured(vault, at), harness, path, whole)
+        erased |= {line.n for line in whole[:-1] if line.data not in standing and line.n not in later}
     names = naming_lines(harness, path, [line for line in whole if line.n in erased])
     if not whole or not (ended or unnamed or names):
         return None
     return [_BLANK if line.n in erased - names else line.data or b"" for line in whole]
+
+
+def _last_captured(vault: Reader, at: Address) -> str:
+    """When the vault noted something of the log at ``at`` last: all that is there was read from the database before."""
+    noted = vault.root / "devices" / at.device / "sources" / f"{disk_name(at.source)}.jsonl"
+    return json.loads(noted.read_bytes().split(b"\n")[-2])["when"]
+
+
+def _written_after(when: str, harness: Harness, path: PurePath, lines: tuple[Line, ...]) -> set[int]:
+    """Which of these rows are from a later second than ``when``. None, if one is a riddle to harnesslog."""
+    times: dict[int, str] = {}
+    try:
+        for _, rec, line in records(Bundle(harness, path, lines)):
+            if line is not None and (at := getattr(rec, "at", None)) is not None:
+                times[line.n] = min(at, times.get(line.n, at))
+    except Exception:
+        return set()
+    return {n for n, at in times.items() if at[:_TO_SECOND] > when[:_TO_SECOND]}
 
 
 def _erase_blank(vault: Vault, at: Address, blank: list[int]) -> None:
