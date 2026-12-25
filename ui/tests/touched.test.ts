@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { configure, conversationNow, corpusNow, dropConversations, seedCorpus, toConversation } from '../lib/corpus';
+import { conversationNow, corpusNow, dropConversations, seedCorpus, toConversation } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { filesOf } from '../lib/files';
 import { allRows } from '../lib/list';
 import { describe, parseFilter } from '../lib/filter';

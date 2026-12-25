@@ -1,123 +1,14 @@
 import type { Result } from '../app.contract.d.ts';
-import { ASIDE, asksAside, parseFilter, passes, splitDraft, taggedAside, type FilterSpec } from './filter';
+import { ASIDE, asksAside, parseFilter, passes, taggedAside, tokensOf, type FilterSpec, type Tokens } from './filter';
 import { askAtlas, atlasAnswer } from './atlas/filter';
 import { latestAtlas } from './atlas/data';
-import { liveIds, liveIdsNow } from './live';
+import { liveIds, liveIdsNow } from './board';
+import { Refusal, refused, send } from './http';
 import { ofFile, touching } from './touched';
-import { bearerFor, mend, settled } from './auth';
 import { decodeColumns, Unread, type Columns, type Conversation } from './columns';
 import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 
 export { calledOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
-
-let API = '';
-
-export function configure(api: string): void {
-  API = api;
-}
-
-/**
- * A refusal from siftd, with its status. A 401 that a refresh could not mend
- * carries `reason` `signin`, and a 403 `barred`: siftd knows who asks, and they
- * may not. An id that fits several conversations carries `several`, and which
- * they are. The view reads it as `failure(x).code`.
- */
-const NO_INDEX: Readonly<Record<string, string>> = { making_index: 'making', index_not_made: 'unmade', newer_index: 'behind' };
-
-export class Refusal extends Error {
-  readonly status: number;
-  readonly reason: string;
-  /** The first of the conversations an id fits, and how many there are; null for any other refusal. */
-  readonly several: { ids: string[]; total: number } | null;
-  /** siftd's own name for why, and of how many it speaks; '' and 0 where it gives none. */
-  readonly kind: string;
-  readonly total: number;
-  constructor(message: string, status: number, several: Refusal['several'] = null, kind = '', total = 0) {
-    super(message);
-    this.status = status;
-    this.kind = kind;
-    this.total = total;
-    this.several = several;
-    this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : several ? 'several' : NO_INDEX[kind] ?? '';
-  }
-}
-
-/** `no-store` unless `init` says otherwise: only the list is worth a browser's keeping (`LIST`). */
-function request(path: string, init: RequestInit = {}, bearer: string | null = null): Request {
-  return new Request(`${API}${path}`, {
-    cache: 'no-store',
-    ...init,
-    headers: bearer === null ? init.headers : { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${bearer}` },
-    mode: API === '' ? 'same-origin' : 'cors',
-    credentials: API === '' ? 'same-origin' : 'omit',
-    redirect: 'error',
-  });
-}
-
-/**
- * Every request to siftd goes out here: after any sign-in callback's code
- * exchange, with the token on a same-origin `/api/v1/` path (`lib/auth.ts`),
- * and asked once more, never twice, when a 401 was mended.
- */
-async function send(path: string, init: RequestInit, timeout: number): Promise<Response> {
-  await settled();
-  const sent = bearerFor(API, path);
-  const response = await fetch(request(path, init, sent), { exactTimeout: timeout });
-  if (response.status !== 401 || !(await mend(sent))) return response;
-  return await fetch(request(path, init, bearerFor(API, path)), { exactTimeout: timeout });
-}
-
-const where = (path: string) => path.split('?')[0];
-
-const refused = (status: number, path: string, said = '', several: Refusal['several'] = null, kind = '', total = 0) =>
-  new Refusal(status === 401 ? 'siftd asks you to sign in.' : said || `siftd answered ${status} for ${where(path)}`, status, several, kind, total);
-
-async function severalIn(response: Response): Promise<Refusal['several']> {
-  if (response.status !== 400) return null;
-  const said: any = await response.json().catch(() => null);
-  if (said?.kind !== 'ambiguous_prefix' || !Array.isArray(said.matched_ids) || said.matched_ids.length === 0) return null;
-  return { ids: said.matched_ids.map(String), total: Math.max(said.matched_ids.length, Number(said.total) || 0) };
-}
-
-const CORPUS_WAIT = 180_000;
-
-export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
-  const response = await send(path, {}, timeout);
-  if (!response.ok) throw refused(response.status, path, '', await severalIn(response));
-  return await response.json() as T;
-}
-
-/** A file siftd makes: its text, under the name the answer gives it. */
-export async function getFile(path: string): Promise<{ name: string; text: string }> {
-  const response = await send(path, {}, 120_000);
-  if (!response.ok) throw refused(response.status, path);
-  const named = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '');
-  if (!named) throw new Refusal('This siftd is older than its page, and has no file to give.', response.status);
-  return { name: decodeURIComponent(named[1]!), text: await response.text() };
-}
-
-/** A JSON POST. A refusal throws the server's own words when it sent any (`error`, or a 403's `detail`), with its `kind` and `total`. */
-export async function postJson<T>(path: string, body: unknown, timeout = 30_000): Promise<T> {
-  const response = await send(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }, timeout);
-  const text = await response.text();
-  if (!response.ok) {
-    let said = '', kind = '', total = 0;
-    try {
-      const reply = JSON.parse(text) as { error?: unknown; detail?: unknown; kind?: unknown; total?: unknown };
-      const words = reply?.error ?? reply?.detail;
-      if (typeof words === 'string') said = words;
-      if (typeof reply?.kind === 'string') kind = reply.kind;
-      total = Number(reply?.total) || 0;
-    } catch {   }
-    throw refused(response.status, path, said, null, kind, total);
-  }
-  return (text.trim() === '' ? null : JSON.parse(text)) as T;
-}
-
 
 const sent = new WeakMap<readonly Conversation[], ReadonlyMap<string, readonly string[]>>();
 
@@ -147,7 +38,7 @@ export const agentParents = (all: readonly Conversation[]): Set<string> => new S
  * Every conversation, as columns. The browser keeps the answer and asks again each time (`no-cache`): when
  * nothing was written to the index since, siftd says so in a few bytes and the kept answer stands.
  */
-const LIST = '/api/v1/conversations?shape=columns&n=0';
+const LIST = '/api/v1/conversations?shape=columns&n=0', LIST_WAIT = 180_000;
 
 /** The list as siftd answered it once. The page shows one of these, whole, until it takes the next. */
 interface Edition {
@@ -184,7 +75,7 @@ const edition = (list: Conversation[], tag: string, asked: number): Edition => {
 /** Reads the list, to wait until it is taken. One that a write has overtaken meanwhile is not kept. */
 async function readList(): Promise<void> {
   const since = writes, asked = ++asks;
-  const response = await send(LIST, { cache: 'no-cache' }, CORPUS_WAIT);
+  const response = await send(LIST, { cache: 'no-cache' }, LIST_WAIT);
   // It says so when there is no index to list from, and whether it is making one.
   if (!response.ok) throw refused(response.status, LIST, '', null, String((response.status === 503 ? await response.json().catch(() => null) : null)?.kind ?? ''));
   const tag = response.headers.get('etag') ?? '';
@@ -341,10 +232,6 @@ function forgetAnswers(): void {
 }
 
 
-/** A stack as the address writes it: tokens joined by `|`. */
-export const splitStack = (stack: string): string[] =>
-  stack === '' ? [] : stack.split('|').map((t) => t.trim()).filter((t) => t !== '');
-
 /** What the server said to one filter: the ids it found, and for a filter the list is ranked by, their order. */
 interface Answered { found: Set<string> | null; failed: boolean; near: Near | null; best: Near | null; resurveyed?: boolean }
 const ANSWERED: Answered = { found: null, failed: false, near: null, best: null };
@@ -378,16 +265,6 @@ function questionOf(spec: FilterSpec, token: string, typing: boolean, ranks: boo
   return { key: `text ${query}`, ask: async () => ({ ...ANSWERED, found: await matching(words) }) };
 }
 const hereOf = (q: Question): Answered | null => q.here?.() ?? answers.get(q.key) ?? null;
-
-/**
- * The filters that stand and those the draft would stand, as tokens. `committed` of them stand. The draft's last, at
- * `typing` (-1: there is no draft), is the one the hand is on; the ones before it are as they will stand.
- */
-export interface Tokens { tokens: string[]; committed: number; typing: number }
-export function tokensOf(stack: string, draft: string): Tokens {
-  const stood = splitStack(stack), tokens = [...stood, ...splitDraft(draft)];
-  return { tokens, committed: stood.length, typing: tokens.length > stood.length ? tokens.length - 1 : -1 };
-}
 
 interface Asked extends Tokens { stack: string; draft: string; specs: FilterSpec[]; ranks: number; questions: (Question | null)[] }
 

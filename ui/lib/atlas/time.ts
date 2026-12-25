@@ -4,10 +4,9 @@
 //
 // Days are counted as the viewer's calendar has them, from 1 January 1970 (lib/zone.ts `dayAt`). A span is `from` to
 // `to`, both in it; as a stretch it is `[from, to + 1)`, so Play can stand between two days.
-import { splitStack } from '../corpus';
 import { COLOURS } from '../field/palette';
 import { DRAFT, HELD, type Targets } from '../field/store';
-import { parseFilter } from '../filter';
+import { parseFilter, splitStack } from '../filter';
 import { toLocal } from '../zone';
 import { pointsOf, type AtlasData } from './data';
 import { UNPRICED, costSteps } from './sheet';

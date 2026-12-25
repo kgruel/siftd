@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { bearerFor, enter, leave, mend, signin, settled, useAuth, type PageAuth } from '../lib/auth';
-import { configure, getJson, postJson, Refusal } from '../lib/corpus';
+import { configure, getJson, postJson, Refusal } from '../lib/http';
 import { saved } from '../lib/reader';
 
 /** The page's sign-in (`/static/oidc.js`), as a stand-in: a token, a refresh that hands out the next one. */

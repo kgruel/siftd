@@ -1,7 +1,7 @@
 import { useAuth, type PageAuth } from '../lib/auth';
 import { expect, test } from 'bun:test';
 import { makeReader, took, inputText, outputText, type Deps } from '../lib/reader';
-import { Refusal } from '../lib/corpus';
+import { Refusal } from '../lib/http';
 import { longWhen } from '../lib/format';
 import type { Moment, Sought } from '../lib/search';
 import { conv } from './fixtures';

@@ -1,5 +1,6 @@
 import type { Sources } from '../app.contract.d.ts';
-import { agentsSent, corpusNow, findConversation, postJson, Refusal, renewCorpus, type Conversation } from './corpus';
+import { agentsSent, corpusNow, findConversation, renewCorpus, type Conversation } from './corpus';
+import { postJson, Refusal } from './http';
 import { conversationBase, renewReader } from './reader';
 import { addressOf } from './folders';
 import { knownBy } from './transcript';

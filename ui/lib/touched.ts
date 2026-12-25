@@ -6,7 +6,8 @@
 //
 // One answer holds all the list needs of a filter: which conversations, and what each did to the file. So the
 // rows say why they are here in the frame they are drawn, where a word's passages come after.
-import { getJson, type Conversation } from './corpus';
+import type { Conversation } from './columns';
+import { getJson } from './http';
 import { group } from './format';
 import type { FilterSpec } from './filter';
 import { questions } from './questions';

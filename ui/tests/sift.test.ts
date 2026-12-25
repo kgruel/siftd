@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import {
-  answerStack, configure, findConversation, loadCorpus, postJson, putTag, seedCorpus, sifted, toConversation, type Conversation,
-} from '../lib/corpus';
+import { answerStack, findConversation, loadCorpus, putTag, seedCorpus, sifted, toConversation, type Conversation } from '../lib/corpus';
+import { configure, postJson } from '../lib/http';
 import { allRows, foldChoices, listRows, threadsOf, OPEN_BELOW } from '../lib/list';
 import { plainPassage, toQuote } from '../lib/search';
 import { hintsFor, level, passages, pct, readDraft, sift } from '../lib/sift';

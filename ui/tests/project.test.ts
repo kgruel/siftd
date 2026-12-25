@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { makeProject, type Deps } from '../lib/project';
 import { addressOf } from '../lib/folders';
-import { configure, corpusNow, pourNews, Refusal, renewCorpus, seedCorpus } from '../lib/corpus';
+import { corpusNow, pourNews, renewCorpus, seedCorpus } from '../lib/corpus';
+import { configure, Refusal } from '../lib/http';
 import { encodeRows } from '../tools/columns';
 import { conv, wireRow } from './fixtures';
 

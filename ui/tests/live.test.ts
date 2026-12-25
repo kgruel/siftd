@@ -2,12 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Result } from '../app.contract.d.ts';
-import { Refusal, type Conversation, type Sifted } from '../lib/corpus';
+import type { Conversation, Sifted } from '../lib/corpus';
+import { Refusal } from '../lib/http';
 import { drawField } from '../lib/field';
 import { resetDraw } from '../lib/field/draw';
 import { S } from '../lib/field/sim';
 import { blankTargets, keepTargets } from '../lib/field/store';
-import { conversationOf, faceOf, makeLive, orderOf, placesOf, rootsOf, type Deps, type Wire } from '../lib/live';
+import { conversationOf, faceOf, makeLive, orderOf, placesOf, rootsOf, type Deps } from '../lib/live';
+import { makeBoard, type Wire } from '../lib/board';
 import { parseFilter, passes } from '../lib/filter';
 import { makeReader } from '../lib/reader';
 import { conv, shapeFields } from './fixtures';
@@ -24,7 +26,7 @@ const row = (over: Partial<Wire> & { id: string }): Wire => ({
 function server(corpus: Conversation[] = []) {
   const asked: string[] = [];
   const at = { sessions: [] as Wire[] | null, gone: false, all: corpus, archive: {} as Record<string, unknown>, logs: {} as Record<string, unknown> };
-  const deps: Deps = {
+  const deps: Omit<Deps, 'board'> = {
     async getJson<T>(path: string): Promise<T> {
       asked.push(path);
       if (at.gone) throw new TypeError('Failed to fetch');
@@ -42,7 +44,7 @@ function server(corpus: Conversation[] = []) {
       return { all: at.all, specs, found: specs.map((s) => (s.kind === 'text' ? new Set<string>() : null)) } as unknown as Sifted;
     },
   };
-  const live = makeLive(deps);
+  const live = makeLive({ ...deps, board: makeBoard((path) => deps.getJson(path)) });
   const { sifted } = deps;
   /** The App's three questions: the sift draws a list, the board is asked (a poll asks the same again), and the lane is, for that list. */
   const now = { seq: 0, room: 3, openId: '', hand: false, page: 'visible', met: '' };
@@ -401,4 +403,27 @@ test('a running row\'s project, model, turns, tokens, cost and nearness are the 
   const lane = columns(read('live.contract'), /if shared\n/, 'text l.since');
   expect(lane.map(([, width]) => width)).toEqual(list.map(([, width]) => width));
   expect(lane.map(([room]) => room)).toEqual([-1, -1, 1, 2, 2, 0, -1]);
+});
+
+test('the board is asked for once before the view does, and that answer is the first look\'s; whoever wants it before then waits for the same look', async () => {
+  let asks = 0;
+  const board = makeBoard(async () => ({ live: true, sessions: [row({ id: `s${++asks}` })] }));
+  board.lookEarly();
+  expect([asks, board.now()]).toEqual([1, null]);
+  await Promise.all([board.looked(), board.looked()]);
+  expect([asks, [...board.now()!.ids]]).toEqual([1, ['s1']]);
+  await board.look(); await board.looked();
+  expect([asks, [...board.now()!.ids], [...board.seen.keys()]]).toEqual([2, ['s2'], ['s1', 's2']]);
+});
+
+test('a siftd that has no board, or will not say, has nothing running; one that is out of reach leaves what it said last', async () => {
+  let answer = async (): Promise<unknown> => ({ live: true, sessions: [row({ id: 'a' })] });
+  const board = makeBoard(() => answer()), after = async (next: typeof answer) => { answer = next; await board.look(); return [board.off(), board.lost(), [...board.now()!.ids]]; };
+  await board.look();
+  const refuses = (status: number) => async () => { throw new Refusal('no', status); };
+  expect(await after(refuses(503))).toEqual([false, true, ['a']]);
+  expect(await after(async () => { throw new TypeError('offline'); })).toEqual([false, true, ['a']]);
+  expect(await after(async () => ({ live: true, sessions: [row({ id: 'b' })] }))).toEqual([false, false, ['b']]);
+  for (const status of [403, 404]) expect(await after(refuses(status))).toEqual([true, false, []]);
+  expect(await after(async () => ({ live: false }))).toEqual([true, false, []]);
 });

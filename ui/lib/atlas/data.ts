@@ -1,6 +1,6 @@
-import { getJson } from '../corpus';
+import { getJson } from '../http';
 import { group } from '../format';
-import { extentOf, type Extent } from './view';
+import { extentOf, toSheet, type Extent } from './view';
 import { sigmaOf } from './relief';
 import { dialOf, laidOf, turned, type Dial } from './dial';
 
@@ -57,8 +57,6 @@ export interface AtlasData {
   pull: number;
 }
 
-/** A coordinate on the wire (-1 to 1) in sheet units (0 to 1000), to a thousandth. */
-export const toSheet = (v: number): number => Math.round((v + 1) * 500 * 1000) / 1000;
 export const SHEET = 1000;
 
 const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);

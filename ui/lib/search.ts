@@ -1,5 +1,5 @@
-import { getJson, tokensOf } from './corpus';
-import { parseFilter, type FilterSpec } from './filter';
+import { getJson } from './http';
+import { parseFilter, type FilterSpec, tokensOf } from './filter';
 import { cleanOpening } from './opening';
 import { questions } from './questions';
 import { callsOn, forgetTouched, ofFile } from './touched';

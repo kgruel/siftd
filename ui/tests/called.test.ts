@@ -13,7 +13,8 @@ import { fieldLens } from '../lib/field/sources';
 import { blankTargets, keepTargets, resetTargets } from '../lib/field/store';
 import { swarmOf } from '../lib/lineage';
 import { allRows, toRow } from '../lib/list';
-import { makeLive, type Wire } from '../lib/live';
+import { makeBoard, type Wire } from '../lib/board';
+import { makeLive } from '../lib/live';
 import { makeReader } from '../lib/reader';
 import { inProject, parseFilter, passes } from '../lib/filter';
 import { folderSaid } from '../lib/folders';
@@ -87,8 +88,9 @@ const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = 
 /** The lane while these run and the first is open: its line there, and the reader's own word of it. */
 async function laneOf(running: readonly Conversation[]) {
   const nothing = { all: ALL, specs: [], found: [] } as unknown as Sifted;
+  const getJson = async () => ({ live: true, sessions: running.map(wire) }) as never;
   const live = makeLive({
-    getJson: async () => ({ live: true, sessions: running.map(wire) }) as never, findConversation: async (id) => ALL.find((c) => c.id === id),
+    board: makeBoard(getJson), getJson, findConversation: async (id) => ALL.find((c) => c.id === id),
     conversationNow: (id) => ALL.find((c) => c.id === id), sifted: async () => nothing,
   });
   const { open } = await live.lane([running[0]!.id, 'UTC', AT, 'visible', ''], none, none, none);

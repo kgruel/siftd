@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { agentParents, agentsSent, configure, corpusNow, loadCorpus, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { agentParents, agentsSent, corpusNow, loadCorpus, pourNews, seedCorpus, setAside, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { nearTo } from '../lib/search';
 import { answered, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
+import { lane, running } from '../lib/live';
 import { allRows } from '../lib/list';
 import { encodeRows } from '../tools/columns';
 import { conv } from './fixtures';
@@ -354,4 +356,24 @@ group('the filter of meaning asks the server once, when it is committed', () => 
     expect((await sifted('is:root', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['r1', 'p1']);
     expect((await sifted('has:error', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['p1']);
   });
+});
+
+// Last in this file: `what runs`, above, waits for the first answer there is.
+test('one look at the board is all it takes: the filter, the lane and what is never set aside go by that answer', async () => {
+  const none = undefined as never, wire = (id: string) => ({ id, title: id, harness: 'claude_code', workspace: '/w', project: 'siftd', model: 'm', state: 'working', minutes: 0, since: '', started_at: null, rev: '1', turns: 1, tokens: 1, running: 0, said: '' });
+  let sessions = [wire('a')], looks = 0;
+  globalThis.fetch = (async (request: Request) => { if (!request.url.endsWith('/api/v1/live')) throw new Error(request.url); looks++; return Response.json({ live: true, sessions }); }) as unknown as typeof fetch;
+  seedCorpus([conv({ id: 'a' }), conv({ id: 'b' }), conv({ id: 'w', tags: ['siftd:warmup'] })]);
+  const poll = () => lane(['', 'UTC', NOW, 'visible', ''], none, none, none);
+  const says = (stack: string) => {
+    const s = look(stack), lines = running([s.laneSeq, 3, 0, false], none, none, none) as Awaited<ReturnType<typeof running>>;
+    return [allRows(s.listSeq).map((r) => r.id).sort(), lines.lines.map((l) => l.id).sort()];
+  };
+  const noise = () => corpusNow()!.filter(setAside).map((c) => c.id);
+  await poll();
+  expect([says('is:live'), says(''), noise()]).toEqual([[['a'], ['a']], [['a', 'b'], ['a']], ['w']]);
+  sessions = [wire('b'), wire('w')];
+  await poll();
+  expect([says('is:live'), says(''), noise(), looks]).toEqual([[['b', 'w'], ['b', 'w']], [['a', 'b', 'w'], ['b', 'w']], [], 2]);
+  sessions = []; await poll();
 });

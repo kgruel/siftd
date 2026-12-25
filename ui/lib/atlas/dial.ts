@@ -1,9 +1,9 @@
 // The dial: one survey laid out at several pulls, how hard the conversations nearest one draw it against being kept
 // apart from all the others. Low is one even land, high is tight knots. The wire has a few stops; between two of them
 // everything stands on the way from the one to the other. No setting has other conversations, places or neighbours.
-import { extentOf } from './view';
+import { extentOf, toSheet } from './view';
 import { sigmaOf } from './relief';
-import { toSheet, type AtlasData } from './data';
+import type { AtlasData } from './data';
 
 /** A setting the survey was laid out at, and the share of a neighbourhood that is still one there (0 to 1). */
 export interface Stop { pull: number; kept: number }

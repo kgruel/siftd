@@ -398,6 +398,20 @@ export function splitDraft(draft: string): string[] {
   return tokens.map((token) => (isExact(parseFilter(token)) ? token : token.toLowerCase()));
 }
 
+/** A stack as the address writes it: tokens joined by `|`. */
+export const splitStack = (stack: string): string[] =>
+  stack === '' ? [] : stack.split('|').map((t) => t.trim()).filter((t) => t !== '');
+
+/**
+ * The filters that stand and those the draft would stand, as tokens. `committed` of them stand. The draft's last, at
+ * `typing` (-1: there is no draft), is the one the hand is on; the ones before it are as they will stand.
+ */
+export interface Tokens { tokens: string[]; committed: number; typing: number }
+export function tokensOf(stack: string, draft: string): Tokens {
+  const stood = splitStack(stack), tokens = [...stood, ...splitDraft(draft)];
+  return { tokens, committed: stood.length, typing: tokens.length > stood.length ? tokens.length - 1 : -1 };
+}
+
 const NOUN: Record<FilterSpec['kind'], string> = {
   text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'tag',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',

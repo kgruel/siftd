@@ -5,7 +5,8 @@
 // every step the rules below are looked at, not what the page's own bookkeeping would say. A trace that fails is named:
 // to play it alone, TRACE='open | read | tag +read | take' bun test tests/writes.test.ts
 import { afterEach, expect, test } from 'bun:test';
-import { configure, conversationNow, corpusNow, dropConversations, loadCorpus, pourNews, seedCorpus, sifted, takeEdition } from '../lib/corpus';
+import { conversationNow, corpusNow, dropConversations, loadCorpus, pourNews, seedCorpus, sifted, takeEdition } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { sayProject } from '../lib/project';
 import { dropReader, tag, transcript } from '../lib/reader';
 import { encodeRows } from '../tools/columns';

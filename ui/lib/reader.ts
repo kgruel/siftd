@@ -1,5 +1,6 @@
 import type { Sources } from '../app.contract.d.ts';
-import { calledOf, getFile, postJson, putTag, oreOf, Refusal, tagsSince, tagsWith, toConversation, type Conversation } from './corpus';
+import { calledOf, putTag, oreOf, tagsSince, tagsWith, toConversation, type Conversation } from './corpus';
+import { getFile, postJson, Refusal } from './http';
 import { inSight, toTranscript, turnsOpened, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { barredBy } from './auth';
 import { personSaid, whoSaid } from './people';
