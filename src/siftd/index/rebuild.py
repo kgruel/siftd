@@ -38,7 +38,7 @@ from rawcask import normalize_device
 from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.capture.vault import erasures_told, last_kept
 from siftd.config import device_name
-from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
+from siftd.ids import canonical_sid, imported_ref, session_id, session_ref, tag_from_old
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import (
@@ -551,13 +551,9 @@ def _read_legacy_session(
             account.old_remotes[cref] = min(remote, account.old_remotes.get(cref, remote))
         if ls.derived_tags:
             account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)
-    for lt in ls.user_tags:
-        if tag_name := lt.name.strip():
-            ts = safe_utc_z(lt.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
-            with contextlib.suppress(ValueError):
-                account.legacy_tags.append(
-                    AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy")
-                )
+    for tag in ls.user_tags:
+        at = safe_utc_z(tag.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
+        account.legacy_tags.append(AnnotationEvent(cref, tag_from_old(tag.name), "present", at, "legacy"))
     if is_taken:
         at = (None, str(legacy_db))
         stage.upsert(account, fold_old_conversation(ls, pricing, ref=cref, kind="legacy", at=at, account=account.name))

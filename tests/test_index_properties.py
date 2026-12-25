@@ -54,7 +54,17 @@ from verify.helpers import (
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
 from siftd.capture.exchange import Chosen, Store, pull, push
-from siftd.ids import account_folder, folder_ref, repository_ref, session_id, session_ref, workspace_id
+from siftd.ids import (
+    OLD_MORE,
+    OLD_ROWS,
+    account_folder,
+    folder_ref,
+    imported_source,
+    repository_ref,
+    session_id,
+    session_ref,
+    workspace_id,
+)
 from siftd.index import RebuildResult, rebuild_index, resolve_session_id, update_index
 from siftd.index.query import (
     AmbiguousPrefixError,
@@ -1554,11 +1564,17 @@ _STORES = {"vault", "annotations", "accounts"}
 
 
 def _is_lost_with_the_old_database(root: Path, name: str | None, old: Session) -> bool:
-    """Whether something is said in a row of the old database that no source in the vault of ``name`` holds, going by
-    the very words."""
+    """Whether something is said or counted in a row of the old database that no source in the vault of ``name`` holds,
+    going by the very words. Imported rows have every count; a log has them where it has the reply, or not at all."""
     vault = Reader(account_dirs(root / "accounts", name)[0] if name is not None else root / "vault")
-    whole = [at for at in vault.sources() if not vault.generation(at).erased]
-    kept = b"".join(block for at in whole for block in vault.blocks(at))
+    whole = {at: b"".join(vault.blocks(at)) for at in vault.sources() if not vault.generation(at).erased}
+    kept = b"".join(whole.values())
+    if old.counted and not any(
+        imported_source(old.ref, kind) == at.source for kind in (OLD_ROWS, OLD_MORE) for at in whole
+    ):
+        reply, count = old.texts(0)[1].encode(), b'"output_tokens": 10'
+        if not any(reply in held and count in held for held in whole.values()):
+            return True
     told = [text for turn in range(2) for text in old.texts(turn)]
     told += [json.dumps(value)[1:-1] for turn in range(2) for value in (old.tool(turn) or ("", {}))[1].values()]
     return any(text.encode() not in kept for text in told)

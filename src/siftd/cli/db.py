@@ -100,7 +100,8 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "read. What was imported already is not imported again: where an import was cut off, run `siftd ingest` "
             "and then import again. When the command says that siftd no longer needs siftd.db, delete the file or put "
             "it away; until you do, it still holds the text of conversations you erase. What siftd has no use for any "
-            "more stays in there: which searches were run, pins, and tags on folders and single exchanges."
+            "more stays in there: which searches were run, pins, tags on folders and single exchanges, and the ids "
+            "that 0.17 gave to single messages."
         ),
         parents=[shared],
     )

@@ -2173,9 +2173,11 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
 @pytest.mark.parametrize("action", ["rename", "delete"])
 def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: Path, action: str) -> None:
     """After any line, or in the middle of one, on this machine or on another that heard of it by then, and whether or
-    not the index has read of it since. Until then each has the old name or the new one."""
+    not the index has read of it since. Until then each has the old name or the new one, but for one that the old name
+    was taken off: it has neither, whatever its project is tagged."""
     vault, tags, index = Vault(tmp_path / "vault", "laptop"), tmp_path / "tags", tmp_path / "index.db"
-    ids = {name: session_id(session_ref("claude_code", name)) for name in ("api-1", "api-2", "web-1", "web-2")}
+    names = ("api-1", "api-2", "api-let-off", "web-1", "web-2")
+    ids = {name: session_id(session_ref("claude_code", name)) for name in names}
     for name in ids:
         asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": f"/w/{name[:3]}", "gitBranch": "x"}
         log = tmp_path / f"{name}.jsonl"
@@ -2186,7 +2188,10 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
     rebuild_index(**where, build_atlas=False)
     for name in ("web-1", "web-2"):
         apply_tag_mutation(**who, device="laptop", action="apply", entity_id=ids[name], tags=["old"])
+    apply_tag_mutation(**who, device="laptop", action="apply", entity_id=ids["api-2"], tags=["new"])
+    apply_tag_mutation(**who, device="laptop", action="remove", entity_id=ids["api-2"], tags=["new"])
     tag_project(**who, device="laptop", project="api", tags=["old"])
+    apply_tag_mutation(**who, device="laptop", action="remove", entity_id=ids["api-let-off"], tags=["old"])
     log, before, before_said = tags / "laptop.jsonl", index.read_bytes(), (tags / "laptop.jsonl").read_bytes()
     change: dict[str, Any] = {"action": "delete", "tag_name": "old"}
     if action == "rename":
@@ -2198,10 +2203,13 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
 
     apply_tag_mutation(**who, device="laptop", **change)
     done = named()
-    assert done == dict.fromkeys(ids.values(), {"new"} if action == "rename" else set())
+    assert done == {
+        one: {"new"} if action == "rename" and name != "api-let-off" else set() for name, one in ids.items()
+    }
     after = log.read_bytes()
     ends = [n + 1 for n in range(len(before_said) - 1, len(after)) if after[n : n + 1] == b"\n"]
-    assert len(ends) == 4  # the project has one line, and each of the others
+    # The project has one line, and each of the others; and a rename one for each that said something of either name
+    assert len(ends) == (6 if action == "rename" else 4)
     for cut, device, was_read in itertools.product(
         {*ends, *(end + 30 for end in ends[:-1])}, ("laptop", "bench"), (0, 1)
     ):
@@ -2210,7 +2218,9 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
         log.write_bytes(after[:cut])
         if was_read:
             update_index(**where, build_atlas=False)
-            assert all(len(one) == 1 for one in named().values()) or action == "delete"
+            assert action == "delete" or {one: len(has) for one, has in named().items()} == {
+                one: len(has) for one, has in done.items()
+            }
         if was_read and cut == ends[-1]:
             with pytest.raises(FileNotFoundError):  # nothing is left to do
                 apply_tag_mutation(**who, device=device, **change)
@@ -2218,6 +2228,11 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
             apply_tag_mutation(**who, device=device, **change)
         assert named() == done
         rebuild_index(**where, build_atlas=False)
+        assert named() == done
+
+    # It is let off for good, wherever it is
+    for project in ("web", None):
+        say_project(**who, device="laptop", project=project, conversations=[ids["api-let-off"]])
         assert named() == done
 
     # What came in since with the old name goes the same way. A tag that somebody set by itself is another.

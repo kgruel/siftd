@@ -2335,7 +2335,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         target_idx=st.integers(0, 30),
         device=st.sampled_from(ANN_DEVICES),
         tag=st.sampled_from(TAGS),
-        cut=st.sampled_from([None, 0, 1, 2]),
+        cut=st.sampled_from([None, 0, 1, 2, 3]),
     )
     def mutate_live_tag(
         self,
@@ -2352,6 +2352,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             return
         if action in ("apply", "remove"):
             pool = ([r for r in rows if r["tags"]] or rows) if (prefer_tagged or self._inc_state_dropped) else rows
+            pool = ([r for r in rows if tag in r["tags"]] or pool) if action == "remove" else pool
             row = pool[target_idx % len(pool)]
             sid = str(row["id"])
             self._live_tag(device, action, entity_id=sid, tags=[tag])
@@ -2361,31 +2362,39 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if not listed:
             return
         old_name = listed[target_idx % len(listed)]
-        named = {"old_name": old_name, "new_name": f"ren-{self._bump_seq()}"} if action == "rename" else {}
-        if cut is not None and self.synced:
-            self._cut_a_tag_change_off(cut, device, action, old_name, **(named or {"tag_name": old_name}))
+        named: dict[str, str] = {"tag_name": old_name}
+        if action == "rename":
+            with contextlib.closing(open_index_ro(self.index_path)) as conn:
+                in_use = conn.execute("SELECT tag FROM session_tags UNION SELECT tag FROM project_lines").fetchall()
+            new_name = f"ren-{self._bump_seq()}" if tag in {name for (name,) in in_use} else tag
+            named = {"old_name": old_name, "new_name": new_name}
+        if self.synced:
+            self._change_a_tag_everywhere(cut, device, action, old_name, **named)
         else:
-            self._live_tag(device, action, **(named or {"tag_name": old_name}))
+            self._live_tag(device, action, **named)
 
-    def _cut_a_tag_change_off(self, after: int, device: str, action: str, old: str, **what: str) -> None:
-        """Kill it after so many lines, on any machine, sync, and do it again here. Nothing is without a name in
-        between, and in the end each has the new one."""
+    def _change_a_tag_everywhere(self, cut: int | None, device: str, action: str, old: str, **what: str) -> None:
+        """Those have the new name in the end that had the old one, and nobody else. With ``cut``, kill it after so
+        many lines, on any machine, sync, and do it again here: nothing is without a name in between."""
 
         def named() -> dict[str, set[str]]:
             rows = list_conversations(self.index_path, n=0, visible=LIST_VISIBLE)["conversations"]
             return {row["id"]: {old, what.get("new_name", "")} & set(row["tags"]) for row in rows}
 
-        had = {sid for sid, tags in named().items() if tags}
-        with _cut_off_lines(after, device):
-            self._live_tag(device, action, **what)
-        self._finish_durable_change(True)
-        between = named()
-        assert action == "delete" or all(between[sid] for sid in had)
-        if any(old in tags for tags in between.values()):
+        def who(names: dict[str, set[str]]) -> set[str]:
+            return {sid for sid, tags in names.items() if tags}
+
+        had = who(named())
+        if cut is not None:
+            with _cut_off_lines(cut, device):
+                self._live_tag(device, action, **what)
+            self._finish_durable_change(True)
+            assert action == "delete" or who(between := named()) == had & between.keys()
+        if cut is None or any(old in tags for tags in named().values()):
             self._live_tag(device, action, **what)
         done = named()
-        new = {what["new_name"]} if action == "rename" else set()
-        assert all(done.get(sid, new) == new for sid in had) and not any(old in tags for tags in done.values())
+        assert who(done) == (had & done.keys() if action == "rename" else set())
+        assert not any(old in tags for tags in done.values())
 
     def _import(self, *, dry_run: bool = False) -> OldImport:
         assert self.legacy_db is not None

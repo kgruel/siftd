@@ -7,10 +7,10 @@ tags of both are written in the tag log, at the time they were set. So the index
 it did with it.
 
 A log may say less than ``siftd.db`` does: a harness cuts some, or writes them anew. So the two are compared, message by
-message (:func:`siftd.index._rules.said_only_in`), and where something is said in ``siftd.db`` alone, all its rows go in
-beside the log. The index still goes by the log, but nothing
-is lost with the file. Only what was erased stays behind there: where something was erased from a conversation, nobody
-can tell whether that is what the log lacks, and it is not to come back.
+message, by what each says (:func:`siftd.index._rules.said_only_in`) and what it used, and where something is in
+``siftd.db`` alone, all its rows go in beside the log. The index still goes by the log, but nothing is lost with the
+file, except what :mod:`siftd.legacy.rows` says it leaves there, and what was erased: where something was erased from a
+conversation, nobody can tell whether that is what the log lacks, and it is not to come back.
 
 siftd 0.17 may go on after an import, and call a conversation by another id, give it a tag of its own, or learn the git
 remote of its folder. The next import takes that in too, together with what the first one did.
@@ -33,9 +33,7 @@ from rawcask import Address, Reader, Vault, VaultError, normalize_device
 from siftd.annotations import append_annotations, device_log_path, read_device_log
 from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, imported_source
 from siftd.index import require_stores
-from siftd.index._rules import Saying
 from siftd.index.fingerprints import lacking_a_part, reading
-from siftd.index.folds import said_in
 from siftd.index.query import (
     OldShare,
     get_index_state,
@@ -44,7 +42,7 @@ from siftd.index.query import (
     shares_of_old_database,
 )
 from siftd.index.rebuild import StoreDirs, store_dirs
-from siftd.legacy.reader import read_legacy_db
+from siftd.legacy.reader import LegacySession, read_legacy_db
 from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
 from siftd.paths import list_accounts
 from siftd.progress import Step, each
@@ -229,18 +227,17 @@ def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, u
     still_more: set[str] = set()
 
     def before(ref: str) -> list[Address]:
-        """Where what was said in it is, as far as that was imported before."""
+        """Where all its rows are, if they were imported before."""
         sources = (imported_source(ref, kind) for kind in (OLD_ROWS, OLD_MORE))
         return [Address(vault.device, source) for source in sources if source in imported]
 
-    def said_before(ref: str) -> list[Saying]:
+    def had_before(ref: str) -> list[LegacySession]:
         if ref in plan.share.erased:
             return []
         with reading(plan.account, vault.root):
-            rows = [row for at in before(ref) for row in read_rows(vault.read(at))]
-        return [said for row in rows for said in said_in(row.conversation)]
+            return [row for at in before(ref) for row in read_rows(vault.read(at))]
 
-    for ref in only_in_old_database(ctx.index_path, copies, account=plan.account, besides=said_before):
+    for ref in only_in_old_database(ctx.index_path, copies, account=plan.account, besides=had_before):
         if ref in plan.share.erased:
             plan.erased.add(ref)
         elif before(ref):
