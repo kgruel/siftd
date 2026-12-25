@@ -14,12 +14,13 @@ from siftd.surface.projects import projects, say_project
 
 _AN_ID = re.compile(r"s_[a-z2-7]{24}")
 _DESCRIPTION = (
-    "Without more than a NAME, list the projects, or that one: how many conversations each has, by what they are known "
-    "to be in it, its tags, and the folders and repositories that are in it. With conversations, folders or "
-    "repositories, say that these are in the project NAME; it need not be there yet. A conversation is in one project "
-    "at most. What is said of it counts first, then the nearest folder over where it ran that something is said of, "
-    "then the address of its repository, and else its project is that repository. `siftd tag --project NAME TAG` "
-    "tags a project, and with it every conversation in it, also those that come later."
+    "With nothing named, list the projects, or with a NAME alone that one: how many conversations each has, by what "
+    "they are known to be in it, its tags, and the folders and repositories that are in it. With conversations, "
+    "folders or repositories, say that these are in the project NAME; it need not be there yet. A conversation is in "
+    "one project at most. What you say of it counts first, then the nearest folder over where it ran that you say "
+    "something of, then the address of its repository. Where you say nothing, its project is the one an agent said "
+    "over MCP, else its repository, and else a guess: the list says which. `siftd tag --project NAME TAG` tags a "
+    "project, and with it every conversation in it, also those that come later."
 )
 
 
@@ -54,7 +55,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--forget",
         action="store_true",
-        help="Take back what was said of these: each is in the project that it is in without that",
+        help="Take back what was said of these: each is then in the project that it would be in without that",
     )
 
 
