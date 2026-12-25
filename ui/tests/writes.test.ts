@@ -6,7 +6,7 @@
 // to play it alone, TRACE='open | read | tag +read | take' bun test tests/writes.test.ts
 import { afterEach, expect, test } from 'bun:test';
 import { conversationNow, corpusNow, dropConversations, findConversation, loadCorpus, oreOf, pourNews, putTag, rowSince, seedCorpus, sifted, takeEdition } from '../lib/corpus';
-import { configure, getJson } from '../lib/http';
+import { configure, getJson, postJson } from '../lib/http';
 import { sayProject } from '../lib/project';
 import { dropReader, makeReader, tag, transcript } from '../lib/reader';
 import { encodeRows } from '../tools/columns';
@@ -291,8 +291,8 @@ else {
   /** A reader of its own: the page's looks at the board for a name the list does not know, and that has one first answer in all these files. */
   const byAnyName = () => {
     const nowhere = async () => ({ moments: [], words: [], best: -1, all: true, near: false });
-    const reader = makeReader({ getJson, getFile: none, postJson: none, findConversation, putTag, rowSince, oreOf, soughtIn: nowhere, passageIn: nowhere });
-    return async (id: string) => ((await reader.base(id)).tags as string[]).slice().sort();
+    const reader = makeReader({ getJson, getFile: none, postJson, findConversation, putTag, rowSince, oreOf, soughtIn: nowhere, passageIn: nowhere });
+    return Object.assign(async (id: string) => ((await reader.base(id)).tags as string[]).slice().sort(), { reader });
   };
 
   test('two names of one conversation are read again once, whichever is asked for first', async () => {
@@ -301,6 +301,18 @@ else {
       await pourNews(); await tags('alias');
       s.move('home'); takeEdition((await pourNews()).newest);
       expect([await tags(names[0]!), await tags(names[1]!), await tags(names[0]!), s.reads]).toEqual([['house', 'review'], ['house', 'review'], ['house', 'review'], 2]);
+    }
+  });
+
+  test('what this page writes is there by every name, and what is erased is gone by every name', async () => {
+    for (const names of [['p', 'alias'], ['alias', 'p']]) for (const said of names) {
+      const s = await anew(), tags = byAnyName(), { reader } = tags;
+      await pourNews(); for (const name of names) await tags(name);
+      expect((await reader.tag([said, 'read', 'apply'], none, none, none)).ok).toBe(true);
+      expect([await tags('p'), await tags('alias'), rowTags()]).toEqual(Array(3).fill(['client', 'read', 'review']));
+      const reads = s.reads;
+      s.world.rows.delete('p'); dropConversations(['p']); reader.drop(['p']); s.failing = 2;
+      expect([await tags('p').catch(() => 'gone'), await tags('alias').catch(() => 'gone'), s.reads - reads]).toEqual(['gone', 'gone', 2]);
     }
   });
 

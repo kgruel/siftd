@@ -348,6 +348,16 @@ test('a tag of its project comes off this conversation, and is the project\'s ag
   expect([await worn(), written]).toEqual([[['mine', false, ''], ['client', true, 'from siftd']], [['c1', 'client', false], ['c1', 'client', true]]]);
 });
 
+test('the calls of one that was asked for by another name are kept by its own, and go with it', async () => {
+  const log: string[] = [];
+  const { reader } = setup(1, { getJson: async (path: string) => { log.push(path.replace(/\?.*anchor.*/, ' calls').replace(/\?.*/, '')); return { conversation: { id: 'c1', project: 'siftd', tags: [], turns: path.includes('anchor') ? rich(1, 0) : plain(1) } } as any; } });
+  const calls = async (id: string) => (await reader.transcript([id, 'calls', 0, 1, 0, '', '', '', 0])).turns.length;
+  await calls('c'); await calls('c1');
+  expect(log).toEqual(['/api/v1/conversations/c', '/api/v1/conversations/c1 calls']);
+  reader.drop(['c1']); await calls('c');
+  expect(log.slice(2)).toEqual(['/api/v1/conversations/c', '/api/v1/conversations/c1 calls']);
+});
+
 test('a conversation asked for by another of its names is known by its own once it comes, unless it was forgotten on its way', async () => {
   const gates: PromiseWithResolvers<void>[] = [], asked: string[] = [];
   const { reader } = setup(1, { getJson: async (path: string) => {

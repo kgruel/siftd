@@ -210,17 +210,23 @@ export function makeReader(deps: Deps) {
 
   /**
    * What siftd says of a conversation: asked for once, however many want it, and again when it is outdated. That is looked
-   * at when it has come, for a list may have come while it was on its way; and by its own name, under which another may
-   * have asked already.
+   * at when it has come, for a list may have come while it was on its way. By whichever name it was asked for, what goes by
+   * its own is what counts: this page's writes are in that one, and another may have asked for it anew.
    */
   const base = async (id: string): Promise<any> => {
     for (let read = bases.get(id) ?? ask(id); ;) {
       const said = await read.answer;
-      if (!outdated(read)) return said;
-      const own = String(read.said.id), now = bases.get(own);
-      read = now && now !== read ? now : ask(own, read);
+      // siftd did not answer, and this is what was read before.
+      if (!read.said) return said;
+      const own = String(read.said.id ?? ''), now = bases.get(own);
+      if (now && now !== read) read = now;
+      else if (outdated(read)) read = ask(own, read);
+      else return said;
     }
   };
+  const ownOf = (id: string): string => String(bases.get(id)?.said?.id ?? id);
+  /** By every name it goes by. */
+  const forgetBase = (own: string): void => { for (const name of [...bases.keys()]) if (name === own || ownOf(name) === own) bases.delete(name); };
 
   const block = (id: string, start: number, total: number): Promise<any[]> => {
     const key = `${id}:${start}`;
@@ -271,7 +277,7 @@ export function makeReader(deps: Deps) {
     if (wanted.size > 0) {
       turns = plain.slice();
       await Promise.all([...wanted].map(async (start) => {
-        const rich = await block(id, start, plain.length).catch(() => []);
+        const rich = await block(ownOf(id), start, plain.length).catch(() => []);
         rich.forEach((turn, i) => { if (start + i < plain.length) turns[start + i] = turn; });
       }));
     }
@@ -377,9 +383,10 @@ export function makeReader(deps: Deps) {
         return { ok: false, error: action === 'remove' ? 'That tag is not on this conversation.' : 'That tag could not be put on.' };
       }
       const on = action !== 'remove';
-      deps.putTag(id, label, on);
+      const own = ownOf(id);
+      deps.putTag(own, label, on);
       // What was read of it, or is on its way, was asked for before: it takes this change and no other.
-      void bases.get(id)?.answer.then((conv) => { if (conv) conv.tags = tagsWith(conv.tags ?? [], label, on); }, () => {});
+      void bases.get(own)?.answer.then((conv) => { if (conv) conv.tags = tagsWith(conv.tags ?? [], label, on); }, () => {});
       return { ok: true, error: '' };
     } catch (e) {
       if (e instanceof Refusal && e.status === 403) return { ok: false, error: barredBy('This sign-in does not permit tagging.', e.message) };
@@ -393,14 +400,14 @@ export function makeReader(deps: Deps) {
       const open = Math.max(0, (Array.isArray(conv?.turns) ? conv.turns.length : 0) - 1);
       for (const key of blocks.keys()) if (key.startsWith(`${id}:`) && Number(key.slice(id.length + 1)) + BLOCK > open) blocks.delete(key);
     }, () => {});
-    bases.delete(id);
+    forgetBase(id);
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
   /** They are erased: nothing that was read of them stays here. Whose a call was is not known, so all of those go. */
   const drop = (ids: readonly string[]): void => {
     for (const id of ids) {
-      bases.delete(id);
+      forgetBase(id);
       for (const key of blocks.keys()) if (key.startsWith(`${id}:`)) blocks.delete(key);
     }
     calls.clear();

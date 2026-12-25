@@ -467,7 +467,8 @@ conversations.
   why `./dev ui` unsets it before building.
 - **A link may name a conversation by another id than siftd does**: the beginning of it, one from before 0.18, or the
   one it has on its owner's machine. siftd answers with its own, `transcript` says which it was asked by (`asked`), and
-  the address takes siftd's (`named`, `app.contract`); everything else goes by that. An id that fits several is refused
+  the address takes siftd's (`named`, `app.contract`); everything else goes by that, and so does what the reader keeps of it, or an
+  erasure would leave it there by its other name (`forgetBase`, `lib/reader.ts`). An id that fits several is refused
   with which they are, and the page lists them (`fits`, `lib/reader.ts`).
 - **A list that was asked for before siftd took what this page wrote does not undo it.** One waits, or is on its way, for
   as long as three minutes. `lib/corpus.ts` counts the writes, whichever they are (`writes`): a read remembers the count of
