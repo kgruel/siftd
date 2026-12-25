@@ -2014,7 +2014,9 @@ def test_a_file_that_breaks_off_gives_what_was_read_before_it(archive: _Archive,
     """A page damaged where the sample does not look: what was taken before it stays, the rest is embedded."""
     filler = "a conversation since erased. " * 100  # a row to a page
     whole = _all_kept(archive)
-    rows = [whole[i // 10 % 10] if i % 10 == 0 else (f"{i} {filler}", bytes(64)) for i in range(640)]
+    # The first of each ten is the same text, which is all that the sample looks at.
+    rows = [whole[0] if i % 10 == 0 else (f"{i} {filler}", bytes(64)) for i in range(640)]
+    rows[1:4], rows[634:] = whole[1:4], whole[4:]
     old = _write_old_vectors(tmp_path / "embeddings.db", rows)
     raw = bytearray(old.read_bytes())
     page = raw.index(f"46 {filler}".encode()) // 4096 * 4096
