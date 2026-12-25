@@ -299,7 +299,8 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
             made = update_index(index_path=index, **where)
         rebuild_index(index_path=tmp_path / "full.db", **where)
         assert_indexes_equal(index, tmp_path / "full.db")
-        assert update_index(index_path=index, **where) == made  # Nothing changed: the same said again.
+        # Nothing changed: the same said again, and no log read for it
+        assert update_index(index_path=index, **where) == replace(made, logs_read=0)
         rows = list_conversations(index, visible=frozenset({"opening"}))["conversations"]
         return [r["title"] for r in rows], dict(made.not_indexed)
 

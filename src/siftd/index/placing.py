@@ -147,7 +147,15 @@ def tags_of_project(conn: sqlite3.Connection, account: str | None, project: str 
     return {str(tag) for (tag,) in rows}
 
 
-def told_of(place: Placed, ref: str, *, account: str | None) -> dict[str, Any]:
+def came_from(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
+    """Of a row of a copy that nobody but a server for some projects vouches for: that server, and whose it says the
+    copy is, as every answer with the conversation has it. Nothing of any other."""
+    if row["received"] is None:
+        return {}
+    return {"came_from": {"server": row["received"], "device": row["source_device"]}}
+
+
+def project_fields(place: Placed, ref: str, *, account: str | None) -> dict[str, Any]:
     """The project of the conversation ``ref`` as an answer has it: which, by what that is known, and from where, when
     that is not the conversation itself: a folder, a repository's address, or the conversation that sent this one."""
     told: dict[str, Any] = {"project": place.project, "project_by": place.by}

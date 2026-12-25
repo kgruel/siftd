@@ -201,7 +201,7 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
         res_s = search_index(
             idx, "sqlite btree schema", mode=mode, view="conversations", vectors_dir=vec_dir, embedder=embedder, n=5
         )
-        assert res_s["mode"] == "hybrid" and res_s["result_count"] >= 1
+        assert res_s["mode"] == ("semantic" if mode == "semantic" else "hybrid") and res_s["result_count"] >= 1
         top_det = get_conversation_detail(idx, res_s["results"][0]["conversation_id"])
         assert top_det is not None and top_det["conversation"]["workspace"] == "/work/db"
 
@@ -258,7 +258,7 @@ def test_embeddings_fastembed_real_model_rebuild_search_and_atlas(tmp_path: Path
             err.getvalue()
         )
         payload = json.loads(out.getvalue())
-        assert payload["mode"] == "hybrid" and payload["result_count"] >= 1
+        assert payload["mode"] == mode and payload["result_count"] >= 1
         assert payload["results"][0]["workspace"] == expected_ws
 
     atlas = get_atlas(idx_path)

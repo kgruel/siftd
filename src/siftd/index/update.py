@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import itertools
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -25,10 +26,10 @@ from typing import Any, Literal, cast
 
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
-from ftsvec.keys import chunk_key
 from rawcask import VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent
+from siftd.capture.vault import last_kept
 from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
@@ -39,6 +40,8 @@ from siftd.index._db import (
     IndexUnavailableError,
     StoresGoneError,
     is_sqlite_busy,
+    newer_index,
+    read_index_meta,
     ro_connection,
 )
 from siftd.index._query_stats import unread_logs
@@ -73,6 +76,7 @@ from siftd.index.changes import (
     split_source_key,
     with_retries_due,
 )
+from siftd.index.embedder import Making
 from siftd.index.fingerprints import (
     Log,
     UnreadableAccount,
@@ -97,11 +101,17 @@ from siftd.index.reading import LogReader
 from siftd.index.rebuild import (
     RebuildResult,
     StoreDirs,
+    and_before,
     count_not_recognized,
     desired_tags,
+    docs_without_vectors,
     finalize_meta_and_vectors,
+    meta_of,
+    refused_texts,
     store_dirs,
     tag_events,
+    take_over_vectors,
+    told_of_vectors,
     without_unreadable_accounts,
 )
 from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
@@ -250,7 +260,7 @@ def _read_index_meta_ro(
             ver = idx_schema.read_schema_version(ro)
             if ver is None:
                 return "unavailable", None
-            meta = {str(r["key"]): str(r["value"]) for r in ro.execute("SELECT key, value FROM index_meta")}
+            meta = read_index_meta(ro)
             return "ok", (ver, meta)
         finally:
             ro.close()
@@ -286,7 +296,7 @@ def require_stores(
         return
     try:
         with ro_connection(index_path, any_version=True) as conn:
-            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            meta = read_index_meta(conn)
             tagged = conn.execute(
                 "SELECT s.canonical_ref, t.tag, t.applied_at, t.applied_by FROM session_tags t "
                 "JOIN sessions s ON s.id = t.session_id WHERE t.source = 'user' AND s.owner IS NULL"
@@ -365,17 +375,21 @@ def _not_indexed(accounts: Iterable[_AccountUpdate]) -> dict[str, int]:
 
 def _fast_noop_result(
     index_path: Path,
-    meta: Mapping[str, str],
     accounts: Sequence[_AccountUpdate],
     left_out: Mapping[str, str],
     *,
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    making: Making | None,
     build_atlas: bool,
 ) -> RebuildResult | None:
     try:
         ro = idx_schema.open_index_ro(index_path)
         try:
+            ro.execute("BEGIN")  # Another run may finish meanwhile, and the counts are of one moment.
+            meta = {str(r["key"]): str(r["value"]) for r in ro.execute("SELECT key, value FROM index_meta")}
+            states = (parse_inc_states(meta) or {}).values()
+            not_indexed = count_unsaid(u for state in states for u in decode_unsaid(state["unsaid"]).values())
             existing_tags, desired = _read_existing_session_tags(ro), {}
             for account in accounts:
                 events = account.events()
@@ -400,7 +414,10 @@ def _fast_noop_result(
                     if meta.get(ATLAS_PROJECTS) != projects_digest(ro):
                         return None
                     row = ro.execute("SELECT status FROM atlas_cache WHERE key = 'default'").fetchone()
-                    atlas_status = str(row[0]) if row is not None else "no_index"
+                    if row is None:
+                        return None  # an index without its atlas lacks that
+                    atlas_status = str(row[0])
+            of_vectors = told_of_vectors(making, ro)
         finally:
             ro.close()
     except (sqlite3.DatabaseError, OSError, ValueError):
@@ -413,7 +430,8 @@ def _fast_noop_result(
         annotations_applied,
         chunks_with_vectors,
         atlas_status,
-        not_indexed=_not_indexed(accounts),
+        not_indexed=not_indexed,
+        **of_vectors,
         accounts_left_out=left_out,
         not_recognized=not_recognized,
         unread=unread,
@@ -533,7 +551,8 @@ def _plan_incremental_vault(
         }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
-        if any(logs[key].received is not None and not was_received(prev_info[key].fingerprint) for key in modified):
+        noted = (prev_info[key].fingerprint for key in modified if logs[key].received is not None)
+        if any(before and not was_received(before) for before in noted):  # one that could not be read has no "before"
             return None  # A copy in siftd.db goes before it now.
         if _staying_there(account, expansion.decoded) != _staying_there(account, prev_info):
             return None
@@ -579,13 +598,11 @@ def _existing_row_is_stale(row: sqlite3.Row, ref: str, plan: _IncPlan) -> bool:
     return existing_key in plan.changed_keys or existing_key in plan.removed_keys
 
 
-def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> int:
-    """Embed the changed sessions' new texts before the lock is taken; returns how many."""
-    if vectors_dir is None or embedder is None or not plan.to_upsert:
-        return 0
-    store = VectorStore(vectors_dir, embedder)
+def _make_for_plan(index_path: Path, making: Making, plan: _IncPlan) -> None:
+    """Have vectors made for the texts of the changed sessions, before the lock is taken."""
     winning_folded: list[FoldedSession] = [folded for _, folded in plan.to_upsert]
-    cached_shas: set[bytes] = set()
+    if not winning_folded:
+        return
     with contextlib.suppress(sqlite3.DatabaseError, OSError):
         ro = idx_schema.open_index_ro(index_path)
         try:
@@ -618,30 +635,29 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
                     ):
                         continue
                 winning_folded.append(folded)
-            if not winning_folded:
-                return 0
-            win_sids = [f.session_id for f in winning_folded]
-            cached_shas = {
-                bytes(r[0])
-                for r in ro.execute(
-                    "SELECT DISTINCT c.sha FROM searchidx_docs d "
-                    "JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ? "
-                    "JOIN searchidx_chunks c ON c.doc = d.ord "
-                    "WHERE d.doc IN (SELECT value FROM json_each(?))",
-                    (store.space, json.dumps(win_sids)),
-                )
-            }
         finally:
             ro.close()
-    texts = list(
-        dict.fromkeys(
-            ch.text for folded in winning_folded for ch in folded.search_chunks if chunk_key(ch.text) not in cached_shas
-        )
-    )
-    for i in range(0, len(texts), 64):
-        batch = texts[i : i + 64]
-        store.add(batch, embedder.embed(batch, "document"))
-    return len(texts)
+    making.make(ch.text for folded in winning_folded for ch in folded.search_chunks)
+
+
+def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None) -> bool:
+    """Have vectors made for what the index has none of, before the lock is taken; those that ``old_vectors``, the
+    ``embeddings.db`` of siftd 0.17, holds are taken from there. Whether there is something now for the index to take
+    in: also what an earlier run had made, before it was cut off."""
+    gained = False
+    with contextlib.closing(idx_schema.open_index_ro(index_path)) as ro:
+        docs = docs_without_vectors(ro, making.store.space, making.refused)
+        if docs and old_vectors is not None and old_vectors.is_file():
+            take_over_vectors(ro, making, old_vectors)
+        for some in itertools.batched(docs, 64):  # each read whole, so that nobody waits for this to write
+            said = ro.execute(
+                "SELECT doc, text FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))",
+                (json.dumps(some),),
+            ).fetchall()
+            making.make(text for _, text in said)
+            lacks = set(making.store.missing(text for _, text in said))
+            gained |= not {doc for doc, _ in said} <= {doc for doc, text in said if text in lacks}
+    return gained or making.newly_refused > 0  # which the index notes
 
 
 def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, ref: str) -> tuple[str, ...]:
@@ -1049,6 +1065,14 @@ def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -
     return bool(sids)
 
 
+def _give_vectors(conn: sqlite3.Connection, search_idx: SearchIndex, store: VectorStore | None) -> bool:
+    """Give the conversations the vectors that ``store`` has of them; whether one got some that had none."""
+    if store is None or not (waiting := len(docs_without_vectors(conn, store.space))):
+        return False
+    search_idx.embed_missing(store, max_texts=0)
+    return len(docs_without_vectors(conn, store.space)) < waiting
+
+
 def _apply_phase2_incremental(
     conn: sqlite3.Connection,
     *,
@@ -1059,9 +1083,11 @@ def _apply_phase2_incremental(
     index_path: Path,
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    making: Making | None,
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
+    vault_as_of: int,
 ) -> RebuildResult | None:
     search_idx = SearchIndex(conn)
     sessions_changed = False
@@ -1076,26 +1102,32 @@ def _apply_phase2_incremental(
 
     records = {inc_state_key(account.name): account.record for account in accounts}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
-    draw = build_atlas and vectors_dir is not None and embedder is not None
-    if draw and not sessions_changed:
+    store = VectorStore(vectors_dir, embedder) if vectors_dir is not None and embedder is not None else None
+    redraw = _give_vectors(conn, search_idx, store) or sessions_changed
+    if build_atlas and store is not None and not redraw:
         drawn_by = conn.execute("SELECT value FROM index_meta WHERE key = ?", (ATLAS_PROJECTS,)).fetchone()
-        draw = drawn_by is None or drawn_by[0] != projects_digest(conn)
-    prior_atlas = load_prior_atlas(conn) if draw else None
-    sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
-        finalize_meta_and_vectors(
-            conn,
-            search_idx,
-            db_id=db_id,
-            build_stamp=expected_stamp,
-            vectors_dir=vectors_dir,
-            embedder=embedder,
-            build_atlas=build_atlas,
-            prior_atlas=prior_atlas,
-            survey=False,  # everybody's index is held for this: `update_index` makes one that is due afterwards
-            update_atlas=draw,
-            extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
-        )
+        redraw = drawn_by is None or drawn_by[0] != projects_digest(conn)
+    prior_atlas = load_prior_atlas(conn) if build_atlas and redraw and store is not None else None
+    sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status = finalize_meta_and_vectors(
+        conn,
+        search_idx,
+        db_id=db_id,
+        build_stamp=expected_stamp,
+        vectors_dir=vectors_dir,
+        embedder=embedder,
+        build_atlas=build_atlas,
+        prior_atlas=prior_atlas,
+        survey=False,  # everybody's index is held for this: `update_index` makes one that is due afterwards
+        vault_as_of=vault_as_of,
+        update_atlas=redraw,
+        extra_meta=[
+            *((key, record) for key, record in records.items() if raw_states.get(key) != record),
+            *meta_of(making),
+        ],
     )
+    if sessions_changed and not build_atlas:
+        conn.execute("DELETE FROM atlas_cache")  # not of what there is now, and may draw on what was erased
+        conn.execute("DELETE FROM index_meta WHERE key = ?", (ATLAS_PROJECTS,))
     conn.commit()
     return RebuildResult(
         index_path,
@@ -1106,7 +1138,7 @@ def _apply_phase2_incremental(
         chunks_with_vectors,
         atlas_status,
         not_indexed=_not_indexed(accounts),
-        vectors_embedded=embedded_now,
+        **told_of_vectors(making, conn),
         accounts_left_out=left_out,
         not_recognized=count_not_recognized(conn),
         unread=unread_logs(conn),
@@ -1139,9 +1171,11 @@ def _commit_phase2_under_lock(
     raw_states: Mapping[str, str],
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    making: Making | None,
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
+    vault_as_of: int,
 ) -> RebuildResult | None:
     with idx_schema.index_write_lock(index_path):
         try:
@@ -1166,7 +1200,7 @@ def _commit_phase2_under_lock(
             ver_now = idx_schema.read_schema_version(conn)
             if ver_now != idx_schema.INDEX_SCHEMA_VERSION:
                 return None
-            meta_now = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            meta_now = read_index_meta(conn)
             if meta_now.get("fold_version") != str(FOLD_VERSION) or meta_now.get("build_stamp") != expected_stamp:
                 return None
             if raw_inc_states(meta_now) != raw_states:
@@ -1180,9 +1214,11 @@ def _commit_phase2_under_lock(
                 index_path=index_path,
                 vectors_dir=vectors_dir,
                 embedder=embedder,
+                making=making,
                 build_atlas=build_atlas,
                 db_id=db_id,
                 expected_stamp=expected_stamp,
+                vault_as_of=vault_as_of,
             )
             if result is None:
                 conn.rollback()
@@ -1250,6 +1286,7 @@ def update_index(
     legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
+    embed_new: bool = True,
     accounts_dir: Path | None = None,
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
@@ -1263,11 +1300,15 @@ def update_index(
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
     It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
-    Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`.
+    Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`. Nor does it
+    where a newer siftd made the index in its own form: :class:`NewerIndexError`.
 
     Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
     is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
     update that makes it.
+
+    Without ``embed_new`` no text is embedded: what is new is found by its words alone, until a run embeds what waits.
+    So it is where vectors cannot be had, and ``vectors_stopped`` says why. The index is nobody's while they are made.
 
     ``on_whole``: told, before a rebuild begins, why there is one where only this can say (:data:`WholeReason`).
 
@@ -1288,6 +1329,7 @@ def update_index(
             legacy_vectors=legacy_vectors,
             vectors_dir=vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             accounts_dir=accounts_dir,
             device=device,
             leave_out=left_out,
@@ -1311,7 +1353,6 @@ def update_index(
         accounts_dir=accounts_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,
-        build_atlas=build_atlas,
     )
 
     # Phase 0 (no lock): check schema, fold version, build stamp, and inc_state.
@@ -1331,7 +1372,7 @@ def update_index(
             else:
                 status0, loaded = _read_index_meta_ro(index_path)
     require_stores(
-        index_path,
+        stands_at or index_path,  # what a rebuild has staged may be from one that was put away since
         vault_dir=vault_dir,
         annotations_dir=annotations_dir,
         accounts_dir=accounts_as_named,
@@ -1347,6 +1388,8 @@ def update_index(
         or meta0.get("build_stamp") != expected_stamp
         or states is None
     ):
+        if newer := newer_index(meta0, expected_stamp):
+            raise newer
         if on_whole and ver0 == idx_schema.INDEX_SCHEMA_VERSION and meta0.get("fold_version") == str(FOLD_VERSION):
             with contextlib.suppress(ValueError, AttributeError):  # a stamp that cannot be read says nothing
                 if why := made_otherwise(meta0.get("build_stamp", ""), expected_stamp):
@@ -1357,6 +1400,7 @@ def update_index(
 
     # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
     # sources, pre-embed.
+    vault_as_of = last_kept(vault_dir)
     try:
         accounts = _open_accounts(
             states,
@@ -1370,33 +1414,45 @@ def update_index(
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
     db_id = hashlib.sha256(str((stands_at or index_path).resolve()).encode("utf-8")).hexdigest()
     leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
-    if (
+    making: Making | None = None
+    if embed_new and vectors_dir is not None and embedder is not None:
+        making = Making(VectorStore(vectors_dir, embedder), refused=refused_texts(meta0))
+    stands = (
         meta0.get("db_id") == db_id
         and not leaving
         and all(account.stands() and not account.new for account in accounts)
-    ):
+    )
+    if stands and not (making is not None and _make_what_waits(index_path, making, legacy_vectors)):
         noop = _fast_noop_result(
-            index_path, meta0, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
+            index_path,
+            accounts,
+            left_out,
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            making=making,
+            build_atlas=build_atlas,
         )
         if noop is not None:
             return _with_due_survey(noop)
 
-    if sum(account.to_read() for account in accounts) > MOST_IN_PLACE:
+    if (to_read := sum(account.to_read() for account in accounts)) > MOST_IN_PLACE:
         if on_whole:
             on_whole("many-logs")
         return _fallback()
     pricing = PricingTable(pricing_entries)
     del pricing_entries
-    pre_embedded = 0
     with idx_schema.run_folder(index_path) as folder, LogReader(folder) as reader:
         in_place = all(account.make_plan(reader, pricing, today=today) for account in accounts)
     if not in_place:
         for account in accounts:
             account.plan = None  # A rebuild is not to hold what was read as well.
         return _fallback()
-    for account in accounts:
-        assert account.plan is not None
-        pre_embedded += _pre_embed_chunks(index_path, vectors_dir, embedder, account.plan)
+    if making is not None:
+        if not stands:
+            _make_what_waits(index_path, making, legacy_vectors)
+        for account in accounts:
+            assert account.plan is not None
+            _make_for_plan(index_path, making, account.plan)
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
     try:
@@ -1408,13 +1464,16 @@ def update_index(
             raw_states=raw_inc_states(meta0),
             vectors_dir=vectors_dir,
             embedder=embedder,
+            making=making,
             build_atlas=build_atlas,
             db_id=db_id,
             expected_stamp=expected_stamp,
+            vault_as_of=vault_as_of,
         )
     except _MovedOn:
         if may_begin_anew:
             raise
         result = None
-    result = _with_due_survey(result) if result is not None else _fallback()
-    return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)
+    if result is None:
+        return and_before(_fallback(), making)
+    return _with_due_survey(replace(result, logs_read=to_read))

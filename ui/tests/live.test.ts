@@ -274,6 +274,14 @@ test('what waits for you: counted from when it came to wait, the least first, un
   // Before you came, a quarter of an hour is as long as it counts.
   later.at.sessions = [waits('b', 8, 15)];
   expect(await later.board()).toMatchObject({ waiting: 0, next: { id: 'b', title: 'Title b' } });
+  // siftd drops it at a quarter of an hour, and so may never have said 15. What came to wait since you came stays.
+  const last = server();
+  last.at.sessions = [waits('b', 14), row({ id: 'c' })];
+  await last.board();
+  last.at.sessions = [waits('b', 14), waits('c', -1)];
+  expect(await last.board()).toMatchObject({ waiting: 2 });
+  last.at.sessions = [];
+  expect(await last.board()).toMatchObject({ waiting: 1, next: { id: 'c' } });
 });
 
 describe('the reader of a running session', () => {

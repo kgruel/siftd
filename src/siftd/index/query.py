@@ -5,21 +5,21 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import sqlite3
-from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from ftsvec import Embedder, VectorStore, matches, parse_query, search
+from ftsvec import Embedder, EmbedderUnavailable, Hit, Role, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
-from siftd.capture.vault import erased_from, received_logs
+from siftd.capture.vault import erased_from, last_kept, received_logs
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
@@ -27,7 +27,11 @@ from siftd.index._db import (
     IndexBusyError,
     IndexUnavailableError,
     Kept,
+    NewerIndexError,
     file_identity,
+    leave_a_newer,
+    newer_index,
+    read_index_meta,
     resolve_event_row,
     resolve_session_row,
     ro_connection,
@@ -40,6 +44,7 @@ from siftd.index._query_detail import (
     build_event_detail,
     event_turns,
     find_moments,
+    told_of,
 )
 from siftd.index._query_stats import (
     UnreadLog,
@@ -52,7 +57,16 @@ from siftd.index._query_stats import (
     build_workspaces_list,
     unread_logs,
 )
-from siftd.index._rules import ASIDE_TAGS, parse_date_bound, said_only_in
+from siftd.index._rules import (
+    ASIDE_TAGS,
+    DERIVATIVE_TAG,
+    NO_MODEL,
+    Saying,
+    as_dict,
+    is_search_of_siftd,
+    parse_date_bound,
+    said_only_in,
+)
 from siftd.index.changes import (
     SourceEntry,
     decode_source_entry,
@@ -60,10 +74,13 @@ from siftd.index.changes import (
     parse_inc_state,
     parse_inc_states,
     source_fingerprints_from_state,
+    source_key,
     split_source_key,
 )
+from siftd.index.embedder import HOW_TO_SET_UP, EmbedderConfigError
 from siftd.index.fingerprints import (
     UnreadableAccount,
+    compute_build_stamp,
     fold_old_conversation,
     harness_versions,
     legacy_digest,
@@ -72,15 +89,15 @@ from siftd.index.fingerprints import (
 )
 from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
-from siftd.index.placing import facts_of, told_of, touched_by_each
+from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
 from siftd.index.projects import Facts, Placed, Said, place_all, places_over
-from siftd.index.rebuild import tag_events
+from siftd.index.rebuild import docs_without_vectors, refused_texts, tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
-from siftd.index.tags import legacy_tags_to_events
+from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
 from siftd.paths import account_dirs, pricing_override_file
-from siftd.pricing import PricingTable
+from siftd.pricing import PricingTable, load_pricing_reference
 
 __all__ = [
     "AmbiguousPrefixError",
@@ -115,15 +132,19 @@ def resolve_session_id(index_path: Path, ref_or_id: str) -> str | None:
 
 
 def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, Any]:
+    """What stands there, whoever made it. ``migration_pending``: an older siftd did, and the next ingest makes it anew.
+    ``made_with`` is there where a newer one did, and this one leaves it as it is."""
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
-    size_bytes, conversations, unread, migration_pending = 0, 0, 0, False
+    size_bytes, conversations, unread, migration_pending, newer = 0, 0, 0, False, None
     if index_path.is_file():
         size_bytes = index_path.stat().st_size
         with ro_connection(index_path, any_version=True) as conn:
-            migration_pending = read_schema_version(conn) != INDEX_SCHEMA_VERSION
+            other = read_schema_version(conn) != INDEX_SCHEMA_VERSION
+            newer = newer_index(read_index_meta(conn))
+            migration_pending = other and newer is None
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             conversations = int(row[0]) if row is not None else 0
-            if not migration_pending:
+            if not other:
                 row = conn.execute("SELECT COUNT(*) FROM source_ledger WHERE disposition = ?", (UNREAD,)).fetchone()
                 unread = int(row[0])
     return {
@@ -131,6 +152,7 @@ def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, An
         "status": "ok",
         "db_id": db_id,
         "migration_pending": migration_pending,
+        **({"made_with": newer.made_with} if newer else {}),
         **({"logs_left_out": unread} if unread else {}),
         **({"db_size_bytes": size_bytes, "conversations": conversations} if include_counts else {}),
     }
@@ -141,11 +163,73 @@ class IndexState:
     """Whether this siftd can answer from the index, whose files are in it, what harnesslog left out of them, and which
     of them are left out themselves."""
 
-    standing: Literal["current", "missing", "unreadable", "other-siftd", "other-harnesslog"]
+    standing: Literal["current", "missing", "unreadable", "newer", "other-siftd", "other-harnesslog"]
+    newer: NewerIndexError | None = None  # what to say of one that a newer siftd made
     accounts: frozenset[str | None] | None = None  # None where it does not say
     ledger: tuple[dict[str, Any], ...] = ()
     unread: tuple[UnreadLog, ...] = ()
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
+    unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
+    without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
+
+
+def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
+    """Each model and who served it, where a conversation has tokens of it and no cost. What a log gives no model
+    name for, or a harness wrote itself, needs no price."""
+    rows = conn.execute(
+        "SELECT model, provider, COUNT(*) AS conversations, SUM(input_tokens + output_tokens) AS tokens "
+        "FROM session_model_usage "
+        "WHERE cost IS NULL AND input_tokens + output_tokens > 0 AND model NOT IN ('unknown', ?) "
+        "GROUP BY model, provider ORDER BY tokens DESC, conversations DESC, model, provider",
+        (NO_MODEL,),
+    )
+    return tuple(dict(row) for row in rows)
+
+
+def own_stamp() -> str:
+    """The build stamp of an index that this siftd would make of no stores: what it is made with, and nothing else."""
+    nowhere: dict[str, Any] = dict.fromkeys(("vault_dir", "accounts_dir", "vectors_dir", "embedder"))
+    return compute_build_stamp(pricing_entries=load_pricing_reference(), legacy_watermark=None, **nowhere)
+
+
+def require_none_newer(index_path: Path) -> None:
+    """Raise :class:`NewerIndexError` where a newer siftd made the index, so that this one's next update leaves it."""
+    leave_a_newer(index_path, own_stamp())
+
+
+def logs_not_in(index_path: Path, vault_dir: Path, device: str) -> tuple[int, int]:
+    """How many logs of ``vault_dir`` the index does not have as they are there, and how many it leaves out because
+    they cannot be read. ``device`` is this machine's name.
+
+    An index that a newer siftd made has nothing that came since, whatever is captured: :class:`NewerIndexError`.
+    IndexUnavailableError when the index could not note what it was made from, and so cannot say.
+    Somebody waits for the answer, so each log is looked at, which takes a second for some thousands, only where the
+    vault was told of something since the index was made from it, or it was made from another.
+    """
+    with ro_connection(index_path) as conn:
+        meta = read_index_meta(conn)
+        unread = {source_key(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
+    if newer := newer_index(meta, own_stamp()):
+        raise newer
+    if _is_made_of(meta, vault_dir) and meta.get("vault_as_of") == str(last_kept(vault_dir)):
+        return 0, len(unread)
+    if (state := parse_inc_state(meta.get(inc_state_key(None)))) is None:
+        raise IndexUnavailableError(_UNNOTED)
+    noted = source_fingerprints_from_state(state["sources"])
+    there = scan_vault_fingerprints(vault_dir, device=device).fingerprints
+    return sum(noted.get(key) != now for key, now in there.items() if key not in unread), len(unread)
+
+
+def _is_made_of(meta: Mapping[str, str], vault_dir: Path) -> bool:
+    return json.loads(meta["build_stamp"])["vault_key"] == str(vault_dir.resolve())
+
+
+def is_made_of(index_path: Path, vault_dir: Path) -> bool:
+    """Whether this siftd's index stands there, with the logs of ``vault_dir`` as this machine's own."""
+    with contextlib.suppress(IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+        with ro_connection(index_path) as conn:
+            return _is_made_of(read_index_meta(conn), vault_dir)
+    return False
 
 
 def get_index_state(index_path: Path) -> IndexState:
@@ -154,20 +238,37 @@ def get_index_state(index_path: Path) -> IndexState:
         return IndexState("missing")
     try:
         with ro_connection(index_path, any_version=True) as conn:
-            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            meta = read_index_meta(conn)
+            if newer := newer_index(meta, own_stamp()):
+                return IndexState("newer", newer)
             if read_schema_version(conn) != INDEX_SCHEMA_VERSION or meta.get("fold_version") != str(FOLD_VERSION):
                 return IndexState("other-siftd")
             states = parse_inc_states(meta)
             read_alike = json.loads(meta["build_stamp"])["harness_versions"] == harness_versions()
             return IndexState(
                 "current" if read_alike else "other-harnesslog",
-                frozenset(states) if states is not None else None,
-                tuple(build_ledger(conn)),
-                unread_logs(conn),
-                int(meta["from_legacy"]),
+                accounts=frozenset(states) if states is not None else None,
+                ledger=tuple(build_ledger(conn)),
+                unread=unread_logs(conn),
+                from_old_database=int(meta["from_legacy"]),
+                unpriced=_unpriced_models(conn),
+                without_vectors=len(docs_without_vectors(conn, space, refused_texts(meta)))
+                if (space := meta.get("vectors_space"))
+                else 0,
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
+
+
+_HAS_A_TAG = (
+    "(EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = s.id AND st.tag GLOB ?) OR EXISTS "
+    "(SELECT 1 FROM session_tool_tags stt WHERE stt.session_id = s.id AND stt.tag GLOB ?))"
+)
+
+
+def _tag_pattern(tag: str) -> str:
+    """The GLOB pattern of ``tag`` to the letter, or of every tag that begins so where it ends in ":"."""
+    return re.sub(r"([*?[])", r"[\1]", tag) + ("*" if tag.endswith(":") else "")
 
 
 def _build_session_filters(
@@ -178,14 +279,17 @@ def _build_session_filters(
     workspace_id: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
 ) -> tuple[list[str], list[Any]]:
+    """The conditions a listed session meets. ``since`` and ``before`` go by when it began; with ``active``, by when
+    anything was said or done in it."""
     clauses: list[str] = []
     params: list[Any] = []
     if workspace:
@@ -205,19 +309,28 @@ def _build_session_filters(
         ("s.project = ?", project),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
-        ("s.started_at >= ?", parse_date_bound(since)),
-        ("s.started_at < ?", parse_date_bound(before)),
+        (
+            "COALESCE(s.ended_at, s.started_at) >= ?" if active else "s.started_at >= ?",
+            first := parse_date_bound(since),
+        ),
+        ("s.started_at < ?", last := parse_date_bound(before)),
     ):
         if val:
             clauses.append(sql)
             params.append(val)
-    if tag:
-        t_op, t_val = ("LIKE ?", f"{tag}%") if tag.endswith(":") else ("= ?", tag)
+    if active and first and last:
         clauses.append(
-            f"(EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = s.id AND st.tag {t_op}) OR EXISTS "
-            f"(SELECT 1 FROM session_tool_tags stt WHERE stt.session_id = s.id AND stt.tag {t_op}))"
+            "EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.id AND e.timestamp >= ? AND e.timestamp < ?)"
         )
-        params.extend((t_val, t_val))
+        params.extend((first, last))
+    for names, joined, none in (
+        (tags.any_of, " OR ", False),
+        (tags.all_of, " AND ", False),
+        (tags.none_of, " OR ", True),
+    ):
+        if names:
+            clauses.append(f"{'NOT ' if none else ''}({joined.join(_HAS_A_TAG for _ in names)})")
+            params.extend(pattern for name in names for pattern in (_tag_pattern(name),) * 2)
     for name, changed in ((file, False), (wrote, True)):
         if name:
             means, m_params = files_sql(name, wrote=changed)
@@ -243,8 +356,8 @@ _CATALOG = (
     "s.id, s.owner, s.workspace_id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, "
     "s.preamble, s.title, s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, "
     "s.error_count, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, "
-    "s.cache_write_1h, s.reasoning_tokens, s.project, e.cost, e.cost_uncached_input, e.cost_cache_read, "
-    "e.cost_cache_write, e.cost_output, e.cache_dividend"
+    "s.cache_write_1h, s.reasoning_tokens, s.project, s.received, s.source_device, e.cost, "
+    "e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, e.cache_dividend"
 )
 
 
@@ -258,13 +371,14 @@ def _list_conversations_conn(
     workspace_id: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
     search_q: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -283,13 +397,14 @@ def _list_conversations_conn(
         workspace_id=workspace_id,
         model=model,
         harness=harness,
-        tag=tag,
+        tags=tags,
         since=since,
         before=before,
         file=file,
         wrote=wrote,
         files_recorded=files_recorded,
         aside=aside,
+        active=active,
     )
     if search_q is not None and search_q.strip():
         if parse_query(search_q) is None or not (matched := matches(SearchIndex(conn), search_q)):
@@ -403,13 +518,14 @@ def _list_conversations_conn(
         sid, whose, workspace_id, workspace_path, model_name, started, prompts, responses, total,
         preamble, title, opening, harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
-        reasoning, project, cost, cost_uncached, cost_read, cost_write, cost_output,
+        reasoning, project, received, device, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
             "project": project,
+            **came_from({"received": received, "source_device": device}),
             "model": model_name,
             "started_at": started,
             "prompts": prompts,
@@ -443,9 +559,9 @@ def _list_conversations_conn(
                 item["agent_description"] = agent_description
             if sid in links_by_sid:
                 item["links"] = links_by_sid[sid]
+        if (timing or "ended" in visible) and ended is not None:
+            item["ended_at"] = ended
         if timing:
-            if ended is not None:
-                item["ended_at"] = ended
             if branch is not None:
                 item["branch"] = branch
             item["error_count"] = errors
@@ -480,13 +596,14 @@ def list_conversations(
     workspace_id: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
     search: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -503,13 +620,14 @@ def list_conversations(
                 workspace_id=workspace_id,
                 model=model,
                 harness=harness,
-                tag=tag,
+                tags=tags,
                 since=since,
                 before=before,
                 file=file,
                 wrote=wrote,
                 files_recorded=files_recorded,
                 aside=aside,
+                active=active,
                 search_q=search,
                 visible=visible,
                 omit=omit,
@@ -555,6 +673,14 @@ def get_event_detail(index_path: Path, event_id: str, *, neighbors: bool = False
         return build_event_detail(conn, row, neighbors=neighbors) if row is not None else None
 
 
+def turn_of_event(index_path: Path, event_id: str) -> tuple[str, int] | None:
+    """The conversation and the turn that an event is in, by its ID, the one it had with siftd 0.17, or the beginning of
+    either."""
+    with ro_connection(index_path) as conn:
+        row = resolve_event_row(conn, event_id)
+        return (str(row["session_id"]), int(row["turn"])) if row is not None else None
+
+
 def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
     if not marks:
         return text
@@ -564,6 +690,22 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
             parts.extend((text[pos:start], ">>>", text[start:end], "<<<"))
             pos = end
     return "".join([*parts, text[pos:]])
+
+
+def _spent_on_a_search(conn: sqlite3.Connection, turns: Collection[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Which of ``turns``, each a conversation and its turn, were spent on a search of siftd."""
+    calls: dict[tuple[str, int], list[tuple[str, dict[str, Any] | None]]] = {}
+    tagged = "SELECT 1 FROM session_tags st WHERE st.session_id = e.session_id AND st.tag = ?"
+    for r in conn.execute(
+        "SELECT e.session_id, e.turn, e.tool_name, "
+        "CASE WHEN e.tool_name IN ('shell.execute', 'skill.invoke') THEN e.tool_input END AS given "
+        "FROM json_each(?) t JOIN events e ON e.session_id = t.value ->> 0 AND e.turn = t.value ->> 1 "
+        f"WHERE e.kind = 'tool_call' AND EXISTS ({tagged})",
+        (json.dumps(sorted(turns)), DERIVATIVE_TAG),
+    ):
+        at = str(r["session_id"]), int(r["turn"])
+        calls.setdefault(at, []).append((str(r["tool_name"]), as_dict(r["given"])))
+    return {at for at, of_turn in calls.items() if is_search_of_siftd(of_turn)}
 
 
 SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits", "files", "wrote"})
@@ -628,6 +770,55 @@ def _search_named(index_path: Path, q: str, *, view: str, ids: Collection[str]) 
     }
 
 
+def _to_read(
+    conn: sqlite3.Connection,
+    index: SearchIndex,
+    q: str,
+    hits: Iterable[Hit],
+    turns: Mapping[str, int],
+    *,
+    loosened: bool,
+) -> list[tuple[Hit, dict[str, Any]]]:
+    """``hits`` in the order :func:`search_index` has them in for a reader, each with what sets it back."""
+    found = [(h, (h.doc, turns.get(h.anchor, -1))) for h in hits]
+    searches = _spent_on_a_search(conn, {at for _, at in found})
+    whole = matches(index, q, scope={h.doc for h, _ in found}) if loosened else frozenset()
+    said = [
+        (
+            h,
+            {
+                **({"searched_siftd": True} if at in searches else {}),
+                **({"all_words": h.doc in whole} if loosened else {}),
+            },
+        )
+        for h, at in found
+    ]
+    return sorted(said, key=lambda hit: ("searched_siftd" in hit[1], not hit[1].get("all_words", True)))
+
+
+class _Asked:
+    """An embedder that has had ``q`` embedded, before the index is read, and answers every question with that.
+
+    So whoever writes to the index waits for no slow answer. And where a search has no word to go by, ftsvec goes by the
+    vectors alone, over everything in scope, and has even a question without words embedded once (its ``DESIGN.md``,
+    "narrow", and ``docs/api.md``, "search"): one that asks for no word, with this embedder, is a search for ``q`` by
+    its meaning alone."""
+
+    def __init__(self, embedder: Embedder, q: str) -> None:
+        self.identity, self._answer = embedder.identity, embedder.embed([q], "query")
+
+    def embed(self, texts: Sequence[str], role: Role) -> Any:
+        return self._answer
+
+
+# Why a search went by the words alone though it can ask for the meaning.
+_NO_VECTORS = "no conversation is ready for search by meaning yet: `siftd ingest --embed` says why, or makes them so"
+_ANOTHER_LENGTH = (
+    "the model gives vectors of another length now than those in the index: set the model that made them, or delete "
+    "the folder of the vectors and run `siftd rebuild --embed`"
+)
+
+
 def search_index(
     index_path: Path,
     q: str,
@@ -641,7 +832,7 @@ def search_index(
     workspace: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
@@ -649,10 +840,20 @@ def search_index(
     log: bool = True,
     embedder: Embedder | None = None,
     ids: Collection[str] | None = None,
+    to_read: bool = False,
 ) -> dict[str, Any]:
     """Search the archive: its best ``n`` conversations (or chunks) that pass the filters; with ``view`` ``passages`` or
     ``hits``, inside the conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names
-    of the files it touched (see :func:`_search_names`)."""
+    of the files it touched (see :func:`_search_names`).
+
+    ``mode``: "fts" goes by the words of ``q``, "semantic" by its meaning (:class:`_AsksOnly`), "hybrid" by both, each
+    ranked by itself and then joined. "auto" finds by the words and puts what it found in order by the meaning, or by
+    the words where no meaning can be had; ``by_words_as`` says then why not, unless nothing was set up for it.
+
+    ``to_read`` is for whoever reads the answer as it is, as an agent does, and not on a page that asks further. What
+    was found in a turn that itself searched siftd (:func:`is_search_of_siftd`) comes behind everything else, so that it
+    is left out where there is enough else, and is marked ``searched_siftd``. Where the words were loosened, those that
+    say ``all_words`` come first. A result has the time it was said, ``said_at``, and under a prompt the ``reply``."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
@@ -663,17 +864,26 @@ def search_index(
     if view in ("files", "wrote"):
         return _search_names(index_path, q, view=view, n=n)
     store: VectorStore | None = None
-    fusion: Literal["narrow", "rrf"] = "narrow"
+    words, fusion = q, "rrf" if mode == "hybrid" else "narrow"
+    why: str | None = None
     if mode != "fts":
         if vectors_dir is not None and embedder is not None:
-            store, fusion = VectorStore(vectors_dir, embedder), ("rrf" if mode == "hybrid" else "narrow")
+            store = VectorStore(vectors_dir, embedder)
+            try:
+                if q.strip() and store.dir.exists() and index_path.is_file():  # else there is nothing to find with it
+                    store = VectorStore(vectors_dir, _Asked(embedder, q))
+                    words = "" if mode == "semantic" else q
+            except EmbedderConfigError as exc:
+                if mode != "auto":
+                    raise
+                store, why = None, str(exc)
+            except EmbedderUnavailable as exc:
+                if mode != "auto":
+                    raise IndexUnavailableError(f"search by meaning cannot be had now: {exc}") from None
+                store, why = None, str(exc)
         elif mode in ("hybrid", "semantic"):
             if embedder is None:
-                raise ValueError(
-                    f"mode {mode!r} requires configured embeddings; install 'uv sync --extra embed-local' "
-                    "(or 'pip install siftd[embed-local]'), run 'siftd config embed.backend --value fastembed', "
-                    "then run 'siftd rebuild'"
-                )
+                raise ValueError(f"mode {mode!r} requires configured embeddings. Set it up with {HOW_TO_SET_UP}")
             raise ValueError(f"mode {mode!r} requires a vectors directory")
 
     with ro_connection(index_path) as conn:
@@ -683,11 +893,12 @@ def search_index(
             workspace=workspace,
             model=model,
             harness=harness,
-            tag=tag,
+            tags=tags,
             since=since,
             before=before,
             file=file,
             wrote=wrote,
+            active=to_read,
         )
         scope = (
             {str(r[0]) for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)}", params)}
@@ -696,7 +907,7 @@ def search_index(
         )
         if not q or not q.strip():
             return {
-                "mode": "hybrid" if store is not None else "fts",
+                "mode": mode if mode != "auto" else "hybrid" if store is not None else "fts",
                 "view": view,
                 "n_skipped": 0,
                 "empty_reason": "empty query",
@@ -704,40 +915,56 @@ def search_index(
                 "results": [],
             }
         search_idx = SearchIndex(conn)
-        hits, rem = search(search_idx, q, n=n, scope=scope, store=store, fusion=fusion)
-        if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
-            if rem.reason == "embedder-unavailable":
-                raise IndexUnavailableError(
-                    "embedding model is unavailable; local weights may not be cached, run 'siftd rebuild'"
-                )
-            if rem.reason == "no-vectors":
-                has_chunks = (
-                    search_idx.present and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
-                )
-                if has_chunks:
-                    raise ValueError(
-                        f"mode {mode!r} requires built embeddings for the configured model; run 'siftd rebuild'"
-                    )
-        executed = "hybrid" if rem.engine == "hybrid" else "fts"
+        wanted = 2 * n if to_read else n
+        try:
+            hits, rem = search(search_idx, words, n=wanted, scope=scope, store=store, fusion=fusion)
+        except ValueError:
+            if store is None:
+                raise
+            if mode != "auto":
+                raise ValueError(f"mode {mode!r}: {_ANOTHER_LENGTH}") from None
+            why = _ANOTHER_LENGTH
+            hits, rem = search(search_idx, words, n=wanted, scope=scope, store=None, fusion=fusion)
+        if (
+            rem.reason == "no-vectors"
+            and search_idx.present
+            and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
+        ):
+            if mode != "auto":
+                raise ValueError(f"mode {mode!r}: {_NO_VECTORS}")
+            why = _NO_VECTORS
+        because = {"by_words_as": why} if why is not None else {}
+        executed = "semantic" if mode == "semantic" else "hybrid" if rem.engine == "hybrid" else "fts"
         if not hits:
             return {
                 "mode": executed,
                 "view": view,
+                **because,
                 "n_skipped": 0,
                 "empty_reason": "no matches",
                 "result_count": 0,
                 "results": [],
             }
+        turns = event_turns(conn, {h.anchor for h in hits})
+        best: list[tuple[Hit, dict[str, Any]]] = [(h, {}) for h in hits]
+        if to_read:
+            best = _to_read(conn, search_idx, q, hits, turns, loosened=rem.or_fallback and executed == "fts")[:n]
+            told = told_of(conn, {h.anchor for h, _ in best})
+            best = [(h, {**said, **told.get(h.anchor, {})}) for h, said in best]
         sess_meta = {
-            str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["project"]}
+            str(r["id"]): {
+                "started_at": r["started_at"],
+                "workspace": r["workspace_path"],
+                "project": r["project"],
+                **came_from(r),
+            }
             for r in conn.execute(
-                "SELECT id, started_at, workspace_path, project FROM sessions "
+                "SELECT id, started_at, workspace_path, project, received, source_device FROM sessions "
                 "WHERE id IN (SELECT value FROM json_each(?))",
-                (json.dumps(sorted({h.doc for h in hits})),),
+                (json.dumps(sorted({h.doc for h, _ in best})),),
             )
         }
         no_meta = dict.fromkeys(("started_at", "workspace", "project"))
-        turns = event_turns(conn, {h.anchor for h in hits})
         if view == "conversations":
             rows_out = [
                 {
@@ -749,8 +976,9 @@ def search_index(
                     "best_excerpt": _apply_marks(h.text, h.marks),
                     "event_id": h.anchor or None,
                     "turn": turns.get(h.anchor),
+                    **said,
                 }
-                for h in hits
+                for h, said in best
             ]
         else:
             rows_out = [
@@ -765,12 +993,14 @@ def search_index(
                     "turn_index": turns.get(h.anchor),
                     "display_label": "",
                     **({"event_id": h.anchor} if h.anchor else {}),
+                    **said,
                 }
-                for h in hits
+                for h, said in best
             ]
         return {
             "mode": executed,
             "view": view,
+            **because,
             "n_skipped": 0,
             "empty_reason": None,
             "result_count": len(rows_out),
@@ -877,7 +1107,7 @@ def places_of_running(
             place, one = places[sid], here.get(sid, one)
             said_tags = {tag: ev.state for (target, tag), ev in tagged.items() if tag and target == one.ref}
             told[one.ref] = {
-                **told_of(place, one.ref, account=None),
+                **project_fields(place, one.ref, account=None),
                 "git_remote": one.remote,
                 "project_tags": sorted(said.tags.get(place.project or "", ())),
                 "said_tags": said_tags,
@@ -1097,7 +1327,7 @@ def shares_of_old_database(
     """
     over = accounts_dir if accounts_dir is not None and accounts_dir.is_dir() else None
     with ro_connection(index_path) as conn:
-        meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+        meta = read_index_meta(conn)
         only_there: dict[str | None, set[str]] = {}
         for ref, owner in conn.execute("SELECT canonical_ref, owner FROM sessions WHERE source_kind = 'legacy'"):
             only_there.setdefault(owner, set()).add(ref)
@@ -1157,28 +1387,40 @@ def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], So
 
 
 def only_in_old_database(
-    index_path: Path, copies: Iterable[LegacySession], *, account: str | None
-) -> Iterator[tuple[str, Counter[str]]]:
-    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say something the
-    index does not: the reference, and the texts. That is so where a harness cut its log, or wrote it anew, before siftd
-    kept it."""
+    index_path: Path,
+    copies: Iterable[LegacySession],
+    *,
+    account: str | None,
+    besides: Callable[[str], Sequence[Saying]],
+) -> Iterator[str]:
+    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say something
+    that the index does not, nor what the vault has ``besides`` of the conversation: the reference of each. That is so
+    where a harness cut its log, or wrote it anew, before siftd kept it."""
     with ro_connection(index_path) as conn:
         for copy in copies:
             ref = session_ref(copy.harness, canonical_sid(copy.harness, copy.conversation.external_id))
-            kept = [
-                str(told)
-                for row in conn.execute(
-                    "SELECT e.tool_input, e.tool_result, c.content FROM events e "
-                    "LEFT JOIN event_content c ON c.event_id = e.id WHERE e.session_id = ?",
-                    (session_id(ref, account=account),),
-                )
-                for told in row
-                if told is not None
-            ]
-            if texts := said_only_in(said_in(copy.conversation), kept):
+            said, shown = [*said_in(copy.conversation)], _said_in_index(conn, session_id(ref, account=account))
+            if said_only_in(said, shown) and said_only_in(said, shown, besides(ref)):
                 old = fold_old_conversation(copy, _NO_PRICES, ref=ref, kind="legacy", at=(None, ""), account=account)
                 if not old.nothing_in:
-                    yield ref, texts
+                    yield ref
+
+
+def _said_in_index(conn: sqlite3.Connection, sess_id: str) -> list[Saying]:
+    """What the index says in a conversation, as :func:`siftd.index.folds.said_in` gives it for one that was read."""
+    blocks: dict[str, list[str]] = {}
+    for eid, content in conn.execute(
+        "SELECT c.event_id, c.content FROM event_content c JOIN events e ON e.id = c.event_id WHERE e.session_id = ?",
+        (sess_id,),
+    ):
+        blocks.setdefault(eid, []).append(content)
+    events = conn.execute(
+        "SELECT id, external_id, timestamp, kind, tool_input, tool_result FROM events WHERE session_id = ?", (sess_id,)
+    )
+    return [
+        Saying(name, at, kind == "prompt", (*blocks.get(eid, ()), *(told for told in tool if told is not None)))
+        for eid, name, at, kind, *tool in events
+    ]
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:

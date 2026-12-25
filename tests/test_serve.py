@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime
 import functools
+import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -32,10 +35,11 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
-from harnesslog.decoders import aider, claude_code, pi_roam  # noqa: E402
+from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
 from rawcask import Address, Reader, Vault  # noqa: E402
+from rawcask._zstd import compress as zstd_packed  # noqa: E402
 from rawcask._zstd import decompress as zstd_unpacked  # noqa: E402
 from verify.helpers import (  # noqa: E402
     ConceptStubEmbedder,
@@ -54,16 +58,19 @@ from siftd.annotations import (  # noqa: E402
 )
 from siftd.capture import HostFacts, capture_source, erase_source  # noqa: E402
 from siftd.capture.exchange import (  # noqa: E402
+    ANNOTATIONS,
     PARCEL_LOG_BYTES,
     Diverged,
     ExchangeError,
     Held,
     Moved,
+    Parcel,
     Store,
     pull,
     push,
     received_logs,
 )
+from siftd.capture.vault import note_received  # noqa: E402
 from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
 from siftd.ids import folder_ref, project_ref, session_id, session_ref, workspace_id  # noqa: E402
@@ -79,14 +86,16 @@ from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
 from siftd.index import update as idx_update  # noqa: E402
 from siftd.index.columns import encode_columns  # noqa: E402
-from siftd.paths import account_dirs  # noqa: E402
+from siftd.paths import account_dirs, log_file  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.serve.origin import configured_hosts, refusal  # noqa: E402
-from siftd.serve.refresh import Refresher  # noqa: E402
+from siftd.serve.refresh import Refresher, Replaced  # noqa: E402
+from siftd.surface import journal  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
+from siftd.surface.mcp_server import build_mcp_server  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
 from siftd.surface.projects import say_project_by_agent  # noqa: E402
 from siftd.surface.remote import ASKED_AT_ONCE, HttpSide, Remote, RemoteError  # noqa: E402
@@ -336,6 +345,10 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         with TestClient(app=upgraded) as after:
             assert "up" in after.get("/app.js", headers=held).text
         assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
+        assert client.get("/?in=siftd&t=19").status_code == 200, "a page's address says what the page likes"
+        for old, now in (("?view=search&id=01A&mode=trace", "/c/01A"), ("?id=//other.site", "/c/%2F%2Fother.site")):
+            r = client.get(f"/{old}", follow_redirects=False)
+            assert (r.status_code, r.headers["location"]) == (302, now), "a link into the page of 0.17"
 
         # The archive's 13 Sieve data routes
         assert (
@@ -415,6 +428,9 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert client.get("/api/v1/search?mode=bogus").status_code == 400
         assert client.get("/api/v1/search?view=bogus").status_code == 400
         assert client.get("/api/v1/workspaces?n=-5").status_code == 400
+        assert client.get("/api/v1/conversations?n=1&n=2").json() == {"error": "one 'n' at a time"}
+        asked = client.get("/api/v1/conversations?tag=a&tag=b&no_tag=c&all_tags=d")
+        assert asked.status_code == 200 and stub.calls[-1][1]["tags"] == (("a", "b"), ("d",), ("c",))
 
         # POST /api/v1/tag 400s
         assert (
@@ -577,7 +593,7 @@ def _running(root: Path) -> LiveDesk:
     log.parent.mkdir(parents=True)
     log.write_bytes((Path(__file__).parent / "fixtures" / "claude_code_minimal.jsonl").read_bytes())
     now = time.time()
-    return LiveDesk(LiveBoard(roots={"claude_code": [root / "logs"]}, clock=lambda: now))
+    return LiveDesk(LiveBoard(HARNESSES, roots={"claude_code": [root / "logs"]}, clock=lambda: now))
 
 
 def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_path: Path) -> None:
@@ -620,7 +636,11 @@ def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_pat
         for ask in reads:
             alice, stranger = (client.request(**ask, headers=who(sub, "siftd:read")) for sub in ("alice", "stranger"))
             assert (alice.status_code, alice.content) == (200, stranger.content), ask
-            assert client.request(**ask, params={"owner": "alice"}, headers=who("bob", "siftd:read")).is_success, ask
+        for ask in asks:
+            misspelt = client.request(**ask, params={"no_tags": "secret"}, headers=who("bob", "siftd:read siftd:write"))
+            assert misspelt.status_code == 400 and "no parameter 'no_tags' here" in misspelt.json()["error"], ask
+        for listed in ("/api/v1/conversations", "/api/v1/search?q=a"):
+            assert client.get(listed, params={"owner": "alice"}, headers=who("bob", "siftd:read")).is_success
     with served(read_scopes="everyone") as client:
         for ask in reads:
             assert client.request(**ask).status_code == 401, ask
@@ -743,25 +763,33 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
             assert client.get(f"/api/v1/conversations?{bad}", headers=alice).status_code == 400
 
 
-def test_an_index_of_another_version_is_unavailable_and_the_server_healthy(tmp_path: Path) -> None:
-    """The container stays up on it, and every other route says what to do."""
+@pytest.mark.parametrize("version", ["1", "99"], ids=["older", "newer"])
+def test_an_index_of_another_version_is_unavailable_and_the_server_healthy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    """The container stays up on it, and every other route says what to do: to make an older one anew, and to restart
+    the server for one that a newer siftd made, which the log says once and the health check too."""
     idx = tmp_path / "index.db"
     idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=tmp_path / "ann")
     conn = open_index_rw(idx, ensure_schema=False)
     try:
-        conn.execute("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'")
+        conn.execute("UPDATE index_meta SET value = ? WHERE key = 'schema_version'", (version,))
         conn.commit()
     finally:
         conn.close()
     with TestClient(app=create_app(index_path=idx, annotations_dir=tmp_path / "ann")) as client:
         health = client.get("/api/v1/health")
-        assert (health.status_code, health.json()["migration_pending"]) == (200, True)
+        newer = version == "99"
+        assert (health.status_code, health.json()["migration_pending"]) == (200, not newer)
+        assert health.json().get("restart", "").startswith("restart siftd serve") is newer
         refused = [
             client.get(f"/api/v1/{route}") for route in ("conversations", "conversations?shape=columns", "stats")
         ]
         refused.append(client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_1", "tags": ["pin"]}))
         for answer in refused:
-            assert answer.status_code == 503 and "run 'siftd ingest'" in answer.json()["error"]
+            assert answer.status_code == 503 and ("run 'siftd ingest'" in answer.json()["error"]) is not newer
+            assert ("restart siftd serve" in answer.json()["error"]) is newer
+    assert capsys.readouterr().err.count("restart siftd serve") == newer
 
 
 def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
@@ -802,7 +830,7 @@ def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
         for row in rows:
             name, text = saved(row["id"])
             assert text == export.fn(ids=(row["id"],), caller=Caller("test", ctx)).data["content"] + "\n"
-            assert "## Turn 1" in text and name.startswith(row["started_at"][:10]) and name.endswith(".md")
+            assert "## Turn 0" in text and name.startswith(row["started_at"][:10]) and name.endswith(".md")
 
         for title, workspace, name in (
             ("Mend the lock: a/b\n<v2>?", "/w/siftd", "2026-11-20 Mend the lock a b v2.md"),
@@ -1029,7 +1057,7 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
         r_tag = client.post("/api/v1/tag", json={"action": "apply", "entity_id": first_sid, "tags": ["wired"]})
         assert r_tag.status_code == 200 and (ann_dir / "cfg-host.jsonl").is_file()
 
-        r_fts = client.get("/api/v1/search?q=containers+orchestration&mode=fts&search_embedder=ignored")
+        r_fts = client.get("/api/v1/search?q=containers+orchestration&mode=fts")
         assert r_fts.status_code == 200 and r_fts.json()["mode"] == "fts" and r_fts.json()["result_count"] == 0
         assert stub_builds == []
 
@@ -1054,7 +1082,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     for resp in conc_responses:
         assert resp.status_code == 200
         body = resp.json()
-        assert body["mode"] == "hybrid" and body["result_count"] >= 1
+        ran = "semantic" if resp.request.url.params["mode"] == "semantic" else "hybrid"
+        assert body["mode"] == ran and body["result_count"] >= 1
         assert body["results"][0]["workspace"] == "/work/ops"
     assert stub_builds == [False]
 
@@ -1068,8 +1097,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     monkeypatch.setitem(sys.modules, "fastembed", None)
     for name, raw_toml, expected_status, expected_snippet in (
         ("fastembed", '[embed]\nbackend = "fastembed"\n', 400, "embed-local"),
-        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd rebuild"),
-        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "siftd rebuild"),
+        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd ingest --embed"),
+        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "weights missing"),
     ):
         cfg = tmp_path / f"{name}.toml"
         cfg.write_text(raw_toml, encoding="utf-8")
@@ -1192,6 +1221,40 @@ def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Pat
         assert _read(Store(*account_dirs(tmp_path / "hub" / "accounts", "bob"), "hub")) == _read(bob)
 
 
+def test_the_log_of_a_server_has_who_pushed_and_what_was_changed_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push is many requests and one line, with the account as its folder is called and no mail address. A tag that is
+    set there and an erasure are lines as the command line's are, and what somebody only reads is none."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    app, updates = _sync_server(tmp_path / "hub", audience="siftd", updates=True)
+    who = "Ada@example.org"
+    ada, other = _machine(tmp_path / "ada", "laptop", "zanzibar", "more"), tmp_path / "ada" / "other.jsonl"
+    other.write_text(json.dumps({"type": "user", "uuid": "u", "message": {"content": "zanzibar"}}) + "\n")
+    gone = capture_source(Vault(ada.vault, "laptop"), claude_code.HARNESS, other, force=True).address
+    erase_source(Vault(ada.vault, "laptop"), gone, reason="zanzibar")
+    user = {"Authorization": f"Bearer {_mint_jwt(who, scopes='siftd:read siftd:write')}"}
+    own = session_id(session_ref("claude_code", "both"), account=who)
+
+    with journal.kept(), TestClient(app=app) as client:
+        assert push(ada, _as(client, who)).sessions == 2 and push(ada, _as(client, who)) == Moved()
+        with pytest.raises(ExchangeError, match="writes under the name"):
+            _as(client, who).receive("hub", Parcel(()))
+        anyio.run(updates.updated)
+        change = {"action": "apply", "entity_id": own, "tags": ["zanzibar"]}
+        assert client.post("/api/v1/tag", json=change, headers=user).status_code == 200
+        assert client.get(f"/api/v1/conversations/{own}", headers=user).status_code == 200
+        assert client.post(f"/api/v1/conversations/{own}/erase", json={}, headers=user).json()["erased"] == [own]
+    told = log_file().read_text()
+    runs = {run.what: run for run in map(journal.Ran.read, told.splitlines()) if run and run.ended == "ok"}
+    assert set(runs) == {"receive from laptop of ^ada@", "tag", "erase"}
+    assert re.fullmatch(r"2 conversations, 1 erasure, [\d.]+ KiB", runs["receive from laptop of ^ada@"].said)
+    assert (runs["tag"].said, runs["erase"].said) == ("1 tag changed", "1 conversation erased")
+    (no,) = (run for run in map(journal.Ran.read, told.splitlines()) if run and run.ended == "failed")
+    assert no.what == "receive from hub of ^ada@" and no.said.startswith("this server writes under the name 'hub'")
+    assert len(told.splitlines()) == 4 and "zanzibar" not in told and "example" not in told
+
+
 def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("siftd.surface.remote.ASKED_AT_ONCE", 8)
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
@@ -1213,8 +1276,8 @@ def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeyp
         bench = _machine(tmp_path / "bench", "bench")
         shutil.copytree(new.vault, bench.vault)
         push(laptop, side)
-        ask = client.request
-        monkeypatch.setattr(client, "request", lambda how, url, **kw: (asked.append(url), ask(how, url, **kw))[1])
+        ask = client.stream
+        monkeypatch.setattr(client, "stream", lambda how, url, **kw: (asked.append(url), ask(how, url, **kw))[1])
         capture((f"s{n:02}" for n in range(30)), b"one\ntwo\nthree\n")
         assert pull(laptop, side) == Moved() and sum(url.endswith("/lacking") for url in asked) == 4
         asked.clear()
@@ -1336,8 +1399,9 @@ def test_who_may_push_and_what_a_server_refuses(tmp_path: Path) -> None:
 
         # A machine that started again under the name of an old one is told at the other end what it would be told here
         again = _machine(tmp_path / "again", "laptop", "something else")
+        assert [type(left.why) for left in push(again, _as(client, "ada")).left_out] == [Diverged]
         with pytest.raises(Diverged):
-            push(again, _as(client, "ada"))
+            pull(again, _as(client, "ada"))
         with pytest.raises(ExchangeError, match="damaged"):
             _as(client, "ada").stage([("0" * 64, b"junk")])
 
@@ -1348,10 +1412,10 @@ class _Counted(httpx.Client):
     def __init__(self, client: TestClient) -> None:
         self._sends, self.sent = client, list[tuple[str, int]]()
 
-    def request(self, method: str, url: Any, **said: Any) -> httpx.Response:
+    def stream(self, method: str, url: Any, **said: Any) -> contextlib.AbstractContextManager[httpx.Response]:
         built = httpx.Request(method, url, json=said.get("json"), content=said.get("content"))
         self.sent.append((str(url).rpartition("/")[2], len(built.read())))
-        return self._sends.request(method, url, **said)
+        return self._sends.stream(method, url, **said)
 
 
 def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_larger(tmp_path: Path) -> None:
@@ -1386,6 +1450,43 @@ def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_la
             assert most < 40 * PARCEL_LOG_BYTES or path.startswith("sync/chunks")
 
 
+def test_a_chunk_that_is_left_half_sent_is_given_up_and_a_slow_one_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each takes room that the others of its account need, for as long as it is on its way."""
+    monkeypatch.setattr("siftd.serve.sync_routes.SENT_WITHIN", 0.5)
+    monkeypatch.setattr("siftd.serve.sync_routes.AT_LEAST", 1000)
+    app, _pushes = _sync_server(tmp_path / "hub")
+    text = os.urandom(6000)
+    sha256, packed = hashlib.sha256(text).hexdigest(), zstd_packed(text)
+
+    async def answer_to(sent: int) -> int:
+        """The status, for one that sends so many pieces, one every tenth of a second, and then no more."""
+        pieces, status = itertools.batched(packed, 400), list[int]()
+
+        async def receive() -> dict[str, Any]:
+            nonlocal sent
+            await asyncio.sleep(0.1 if sent else 3600)
+            sent -= 1
+            piece = bytes(next(pieces, ()))
+            return {"type": "http.request", "body": piece, "more_body": bool(piece)}
+
+        async def send(message: Any) -> None:
+            status.extend([message["status"]] if message["type"] == "http.response.start" else [])
+
+        path = f"/api/v1/sync/chunks/{sha256}"
+        scope: Any = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "PUT", "path": path}
+        scope |= {"raw_path": path.encode(), "root_path": "", "scheme": "http", "query_string": b""}
+        scope |= {"headers": [(b"host", b"127.0.0.1")], "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
+        async with asyncio.timeout(60):
+            await app(scope, receive, send)
+        return status[0]
+
+    waiting = tmp_path / "hub" / "vault-incoming"
+    assert asyncio.run(answer_to(3)) == 400 and not list(waiting.iterdir())
+    assert asyncio.run(answer_to(1000)) == 204 and [path.stem for path in waiting.iterdir()] == [sha256]
+
+
 def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("siftd.capture.exchange.PARCEL_LOG_BYTES", 1000)
     app, _pushes = _sync_server(tmp_path / "hub")
@@ -1408,6 +1509,25 @@ def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkey
         for store in (bench, _machine(tmp_path / "new", "new")):
             assert pull(store, side).logs and pull(store, side) == Moved()
             assert store.held("laptop") == laptop.held("laptop") and _read(store) == _read(laptop)
+
+
+def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A log of tags that fills many parcels, and a chunk that is larger than nearly all are."""
+    monkeypatch.setattr("siftd.surface.remote.TARGET", 1 << 18)
+    app, _pushes = _sync_server(tmp_path / "hub")
+    hub, bench = Store(tmp_path / "hub/vault", tmp_path / "hub/tags", "hub"), _machine(tmp_path / "bench", "bench")
+    log = tmp_path / "s.jsonl"
+    log.write_bytes(b"".join(os.urandom(size).hex().encode() + b"\n" for size in (10, 1 << 19, 10, 1 << 19)))
+    Vault(hub.vault, "hub").capture("claude_code/large", log, target=1 << 18, force=True)
+    for n in range(45):  # each quote takes two bytes in the log, and four on its way
+        tag = f"{n}{'"' * 100_000}"
+        append_annotation(hub.annotations, "hub", target="session:claude_code/large", tag=tag, state="present", by="x")
+    with TestClient(app=app) as client:
+        asked = held_to_json({ANNOTATIONS: Held.of(b"")})
+        answered = len(client.post("/api/v1/sync/devices/hub/lacking", json=asked).content)
+        assert 2 * PARCEL_LOG_BYTES * 0.9 < answered <= MAX_PARCEL
+        pull(bench, _as(client, ""))
+    assert _read(bench) == _read(hub) and bench.held("hub") == hub.held("hub")
 
 
 @pytest.mark.parametrize("sign_in", [True, False])
@@ -1437,6 +1557,8 @@ def test_a_route_is_reached_by_one_spelling_of_its_path(tmp_path: Path, sign_in:
                 told = client.request(how, base + other)
                 assert told.status_code == 404 and (how == "HEAD" or "spelled" in told.text), (how, other)
             assert "spelled" not in client.request(how, base + path).text
+        nowhere = client.get("/api/v1/nowhere")
+        assert (nowhere.status_code, nowhere.json()) == (404, {"error": "there is no such address"})
 
 
 def test_a_server_without_sign_in_takes_a_push_into_its_own_store(tmp_path: Path) -> None:
@@ -1477,18 +1599,27 @@ def _siftd_of(root: Path, machine: str, *argv: str) -> tuple[int, str, str]:
     named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
     named |= {"vectors": "vectors", "legacy-db": "siftd.db"}
     paths = [f"--{flag}={at / name}" for flag, name in named.items()]
-    args = [*paths, f"--config={root / 'config.toml'}", f"--device={at.name}", *argv]
+    config = root / "config.toml"
+    args = [*paths, *([f"--config={config}"] if config.exists() else []), f"--device={at.name}", *argv]
     return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
 
 
-def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool) -> dict[str, Any]:
-    """Have the laptop capture a conversation that ran in ``folder``, and say what is in its log. Only with ``git`` does
-    anything say that this is a repository."""
+def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool, reply: str = "") -> dict[str, Any]:
+    """Have the laptop capture a conversation that ran in ``folder``, and say what is asked in its log. Only with
+    ``git`` does anything say that this is a repository."""
     log = root / "logs" / f"{sid}.jsonl"
     log.parent.mkdir(exist_ok=True)
     said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
     said |= {"message": {"content": text}, **({"gitBranch": "main"} if git else {})}
-    log.write_text(json.dumps(said) + "\n")
+    replied = {
+        "type": "assistant",
+        "uuid": "a1",
+        "parentUuid": "u1",
+        "cwd": folder,
+        "timestamp": "2026-12-20T10:00:05Z",
+    }
+    replied |= {"message": {"id": "m1", "model": "claude-opus-5", "content": [{"type": "text", "text": reply}]}}
+    log.write_text("".join(json.dumps(line) + "\n" for line in (said, *([replied] if reply else []))))
     assert _siftd_of(root, "laptop", "capture", "--path", str(log), "--force")[0] == 0
     return said
 
@@ -1554,12 +1685,63 @@ def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
         assert json.loads(siftd("laptop", "db", "push", "hub", "--json")[1])["sessions"] == 1
 
 
+def test_wherever_a_conversation_is_named_so_is_the_server_that_alone_vouches_for_it(tmp_path: Path) -> None:
+    """Its owner may never have said a word of it. A list, a hit, a turn: who reads one of them may see no other, over
+    the shell, the API or MCP."""
+    named = {name: session_id(session_ref("claude_code", name)) for name in ("own", "theirs")}
+    for name in named:
+        _capture_one(tmp_path, name, "/code/api", f"the launch, as {name} has it", git=True, reply="on the 9th")
+    note_received(tmp_path / "laptop" / "vault", "laptop", {("laptop", "claude_code/theirs"): "work"})
+    siftd = functools.partial(_siftd_of, tmp_path, "laptop")
+    assert siftd("ingest", "--skip-capture", "--no-atlas")[0] == 0
+    came = {"server": "work", "device": "laptop"}
+
+    def about(answer: Any) -> Iterator[tuple[str, Any]]:
+        """Each thing in ``answer`` that is a conversation or is of one, and where it says that came from."""
+        for part in answer if isinstance(answer, list) else answer.values() if isinstance(answer, dict) else ():
+            yield from about(part)
+        if isinstance(answer, dict) and (sid := answer.get("conversation_id", answer.get("id"))) in named.values():
+            name = next(name for name, known in named.items() if known == sid)
+            yield name, answer.get("came_from") or answer.get("conversation", {}).get("came_from")
+
+    at = {"index_path": tmp_path / "laptop" / "index.db", "annotations_dir": tmp_path / "laptop" / "tags"}
+    mcp = build_mcp_server(**at, vault_dir=tmp_path / "laptop" / "vault")
+
+    def over_mcp(tool: str, **given: Any) -> Any:
+        return cast(Any, anyio.run(mcp.call_tool, tool, given)).structuredContent
+
+    answers: dict[str, Any] = {}
+    with TestClient(app=create_app(**at)) as client:
+        for asked in ("conversations", "search?q=launch", "search?q=launch&view=chunks"):
+            answers[f"GET {asked}"] = client.get(f"/api/v1/{asked}").json()
+        turns = {name: client.get(f"/api/v1/conversations/{sid}").json() for name, sid in named.items()}
+        answers["GET conversations/ID"] = list(turns.values())
+        said = [turn["conversation"]["turns"][0]["prompt_id"] for turn in turns.values()]
+        answers["GET events/ID"] = [client.get(f"/api/v1/events/{one}").json() for one in said]
+    for argv in (("query",), ("search", "launch"), ("search", "launch", "--view", "chunks"), ("export",)):
+        answers[" ".join(argv)] = json.loads(siftd(*argv, "--json")[1])
+    answers["show"] = [json.loads(siftd("show", sid, "--json")[1]) for sid in named.values()]
+    answers["MCP list_conversations"] = over_mcp("list_conversations")
+    answers["MCP search"] = over_mcp("search", q="launch")
+    answers["MCP show"] = [over_mcp("show", id=sid) for sid in named.values()]
+    for asked, answer in answers.items():
+        found = list(about(answer))
+        assert ("own", None) in found and ("theirs", came) in found, asked
+        assert all(one in (("own", None), ("theirs", came)) for one in found), asked
+
+    for argv in (("query",), ("query", "--md"), ("search", "launch"), ("search", "launch", "--md")):
+        lines = [line for line in siftd(*argv)[1].splitlines() if "Read on" not in line]
+        by_name = {name: line for line in lines for name in named if named[name][:12] in line}
+        assert "from work" in by_name["theirs"] and "from work" not in by_name["own"], argv
+
+
 def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commands: a server meant to hold one project gets that, and nothing says there is another. What is only
     guessed to be of it waits until somebody says so, which a pull from that server cannot do."""
     config = tmp_path / "config.toml"
+    config.touch()
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
 
     siftd = functools.partial(_siftd_of, tmp_path)
@@ -1647,7 +1829,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
                 records.write(json.dumps(made_up) + "\n")
         old = "  claude_code/api-2 of laptop, erased by ada on hub: old\n"
         no_such = '  claude_code/api-1 of laptop, erased on hub: by " [2J": no such thing\n'
-        refused = "  Not taken in: 2 erasures of what hub was not sent, or of what this machine has yet to capture\n"
+        refused = "  Not taken in: 2 erasures of what hub was not sent\n"
         for machine, left, told in (
             ("laptop", {"api-1", "diary-1"}, f"1 conversation erased elsewhere, and now here too:\n{old}"),
             ("bench", {"api-1"}, f"2 conversations erased elsewhere, and now here too:\n{old}{no_such}"),
@@ -1677,6 +1859,66 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         rc, out, err = siftd("bench", "db", "pull", "home")
         assert (rc, out) == (1, "") and str(tmp_path / "bench" / "vault") in err
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
+
+
+@pytest.mark.parametrize("has_more", [False, True])
+def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_more: bool
+) -> None:
+    """And what it is told brings back what the server has of it, with nothing twice. Once it ``has_more`` of its log
+    than the server, that one alone is held back, each time, and what else is new goes."""
+    config, log = tmp_path / "config.toml", tmp_path / "s-1.jsonl"
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+
+    def siftd(*argv: str) -> tuple[int, str, str]:
+        out, err, root = io.StringIO(), io.StringIO(), tmp_path / "laptop"
+        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
+        paths = [
+            f"--{what}={root / name}" for what, name in {**named, "vectors": "vectors", "legacy-db": "old"}.items()
+        ]
+        args = [*paths, f"--config={config}", "--device=laptop", *argv]
+        return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+    def goes_on(turns: int) -> None:
+        said = {"type": "user", "cwd": "/code/api", "timestamp": "2026-12-20T10:00:00Z"}
+        asks = [{**said, "uuid": f"u{n}", "message": {"content": f"step {n}"}} for n in range(turns)]
+        log.write_text("".join(json.dumps(line) + "\n" for line in asks))
+        assert siftd("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        token = _mint_jwt("ada", scopes="siftd:write")
+        remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = "everything"\n[auth]\ntoken = "{token}"\n'
+        config.write_text(remote)
+        goes_on(1)
+        goes_on(2)
+        assert siftd("db", "push", "hub")[0] == 0
+        shutil.rmtree(tmp_path / "laptop")
+
+        goes_on(2)  # as `siftd serve` does by itself
+        what_to_do = f"move {tmp_path / 'laptop' / 'vault'} away and run `siftd rebuild`"
+        if has_more:
+            goes_on(3)
+            goes_on(4)
+            other = log.with_name("s-2.jsonl")
+            other.write_bytes(log.read_bytes())
+            assert siftd("capture", "--path", str(other), "--force", "--quiet") == (0, "", "")
+            for which, sent in ((["--dry-run"], 1), ([], 1), ([], 0)):
+                rc, out, err = siftd("db", "push", "hub", "--json", *which)
+                assert (rc, json.loads(out)["sessions"]) == (0, sent) and what_to_do in err
+                assert "1 log not sent, as hub has something else of it than this machine: claude_code/s-1. " in err
+        else:
+            rc, _out, err = siftd("db", "push", "hub")
+            assert rc == 1 and "Nothing was sent. `siftd db pull hub` brings" in err
+            rc, _out, err = siftd("db", "pull", "hub")
+            assert rc == 1 and what_to_do in err
+        (tmp_path / "laptop" / "vault").rename(tmp_path / "moved")
+        for command in (["rebuild", "--no-atlas"], ["db", "pull", "hub"], ["ingest", "--skip-capture", "--no-atlas"]):
+            assert siftd(*command, "--quiet") == (0, "", "")
+        goes_on(3)
+        assert siftd("db", "push", "hub")[0] == 0
+        rows = json.loads(siftd("query", "--set-aside", "--json")[1])["conversations"]
+        assert sorted(row["prompts"] for row in rows) == ([2, 4] if has_more else [2])
 
 
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(
@@ -1719,7 +1961,8 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))
         assert siftd("bench", "db", "pull", "hub")["sessions"] == 4
-        assert listed("bench", "shared") == before == listed("laptop", "shared")
+        came = {"came_from": {"server": "hub", "device": "laptop"}}
+        assert listed("bench", "shared") == [row | came for row in before] and listed("laptop", "shared") == before
 
         # The log of one turns up after all: it is what is listed, and neither it nor the rows are held back
         siftd("laptop", "capture", "--path", str(tmp_path / "logs" / "bob-shared.jsonl"), "--force")
@@ -1751,7 +1994,7 @@ class _Kept:
     """A client that outlives whoever closes it."""
 
     def __init__(self, client: httpx.Client) -> None:
-        self.request = client.request
+        self.stream = client.stream
 
     def close(self) -> None: ...
 
@@ -2116,6 +2359,66 @@ def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
         portal.call(_within, 60, scenario)
 
 
+def test_a_server_ends_for_another_siftd_once_that_one_stands_there_and_starts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """And for nothing less: not while it is still being put there, nor for one that does not know the command, which
+    the log says once. Where only the old one is gone, the new one may stand somewhere else."""
+    fine, not_so = ([sys.executable, "-c", f"import sys; sys.exit({rc})"] for rc in (0, 2))
+
+    async def ends(command: list[str], *looks: str | None) -> bool:
+        """Whether the server is ended when it finds this at its ``looks``, and the last of it from then on."""
+        over, looked = anyio.Event(), 0
+
+        def look() -> str | None:
+            nonlocal looked
+            looked += 1
+            if looked == len(looks) + 20:
+                over.set()
+            return looks[min(looked, len(looks)) - 1]
+
+        async with (replaced := Replaced(command, every=0.001, look=look, end=over.set)).running(None):
+            await over.wait()
+        assert replaced.by_another is (looked < len(looks) + 20)
+        return replaced.by_another
+
+    async def scenario() -> None:
+        for looks in (["old"], ["old", None, "ne", None, "old"], [None]):
+            assert not await ends(fine, *looks)
+        assert not caplog.records
+        for looks in (["old", None, "ne", "new"], ["old", None]):
+            assert await ends(fine, *looks)
+            assert "starts anew" in caplog.records.pop().getMessage()
+            for command in (not_so, ["/nowhere/siftd"]):
+                assert not await ends(command, *looks)
+                assert "restart siftd serve" in caplog.records.pop().getMessage() and not caplog.records
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+
+
+def test_what_cannot_say_itself_that_it_failed_the_server_says_in_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once, however often it is tried. One that fails by itself has its own line, which the server does not add to."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+
+    async def scenario() -> None:
+        killed = [sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"]
+        for command in (killed, ["/nowhere/siftd"], [sys.executable, "-c", "raise SystemExit(3)"]):
+            async with (refresher := Refresher(command, quiet=0.001)).running(None):
+                for _ in range(3):
+                    assert not await refresher.updated()
+
+    with journal.kept(), anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+    runs = [journal.Ran.read(line) for line in log_file().read_text().splitlines()]
+    assert [(run.what, run.ended, run.said) for run in runs if run] == [
+        ("ingest", "failed", "it was ended by SIGKILL"),
+        ("ingest", "failed", "it did not start: No such file or directory"),
+    ]
+
+
 def test_a_clock_takes_in_the_logs_of_this_machine_and_nobody_waits_for_it(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2217,14 +2520,20 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
         refresher = Refresher(failing, at_start=True, quiet=0.01, again=(0.05, 0.1))
         app = create_app(index_path=tmp_path / "index.db", refresher=refresher)
         health = functools.partial(TestClient(app=app).get, "/api/v1/health")
-        assert "update_failed" not in health().json()
+
+        def listed() -> tuple[int, str | None]:  # there is no index, and it says what becomes of that
+            answer = TestClient(app=app).get("/api/v1/conversations")
+            return answer.status_code, answer.json().get("kind")
+
+        assert "update_failed" not in health().json() and listed() == (503, "making_index")
         async with refresher.running(None):
             await until(3)
             assert (told := health().json())["update_failed"] is True and told["status"] == "ok"
+            assert listed() == (503, "index_not_made")
             mended.touch()
             while refresher.failed:
                 await anyio.sleep(0.02)
-        assert "update_failed" not in health().json()
+        assert "update_failed" not in health().json() and listed() == (503, None)
 
         # Whoever asks to be told waits for an update that began after they asked, however long pushes are waited for
         ran.unlink()

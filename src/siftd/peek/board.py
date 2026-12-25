@@ -51,7 +51,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from harnesslog import Assembler, AssemblyError, DecodeError, Follower, Harness, Line, SessionKey, SideCache, discover
-from harnesslog.decoders import HARNESSES
 from harnesslog.records import (
     Ignored,
     LineageRec,
@@ -580,18 +579,17 @@ class _Whole:
 def _signature(harness: Harness, path: Path) -> tuple[int, ...] | None:
     """What changes when a source is written or replaced: ``(mtime_ns, inode, size, ...)``, None when it is gone.
 
-    A harness whose source is a database (SQLite) commits to a write-ahead log beside it first.
+    A harness whose source is a database (SQLite) commits to a write-ahead log beside it first. An empty one says
+    nothing: SQLite makes it for whoever only reads.
     """
     try:
         st = path.stat()
     except OSError:
         return None
     if harness.journal or not harness.lines:
-        try:
-            wal = path.with_name(path.name + "-wal").stat()
-            return max(st.st_mtime_ns, wal.st_mtime_ns), st.st_ino, st.st_size, wal.st_size
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            if (wal := path.with_name(path.name + "-wal").stat()).st_size:
+                return max(st.st_mtime_ns, wal.st_mtime_ns), st.st_ino, st.st_size, wal.st_size
     return st.st_mtime_ns, st.st_ino, st.st_size
 
 
@@ -655,12 +653,13 @@ _Place = tuple[Harness, Path, str]
 
 
 class LiveBoard:
-    """The sessions whose logs grew lately. Safe to ask from several threads; nothing runs when nobody asks."""
+    """The sessions of ``harnesses`` (:func:`siftd.config.harnesses`) whose logs grew lately. Safe to ask from several
+    threads; nothing runs when nobody asks."""
 
     def __init__(
         self,
+        harnesses: Iterable[Harness],
         *,
-        harnesses: Iterable[Harness] = HARNESSES,
         roots: Mapping[str, Iterable[Path]] | None = None,
         clock: Callable[[], float] = time.time,
         pace: Callable[[], float] = time.monotonic,

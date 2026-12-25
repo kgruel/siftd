@@ -1,0 +1,69 @@
+# Who can make the vectors for search by meaning, besides fastembed on this machine: what is the same for everybody
+# about each, from its documentation, and tried against the real services by siftd 0.17. What differs from person to
+# person (which one, the key, the model) stands in config.toml under [embed].
+#
+# All of them, and every server for one's own models, answer POST {base_url}/embeddings with a list of texts in `input`,
+# as OpenAI's API does. So another one is a table here, or `custom` with embed.base_url and embed.model.
+#
+#   base_url           where it is; without one, embed.base_url has to say
+#   model              what it is asked for unless embed.model says; without one, embed.model has to say
+#   dimensions         how long the vectors of that model are
+#   dimensions_field   what the field is called that asks for shorter ones (embed.dimensions); else "dimensions"
+#   document, query    what a request says besides, for a text that is searched and for one that is searched for.
+#                      Where there is neither and `prefixes` is true, embed.document_prefix and embed.query_prefix go in
+#                      front of the text instead
+#   batch              how many texts one request takes. A request that is refused as too large is made again in halves
+#   needs_key          whether embed.api_key has to be set
+#
+# No request says `encoding_format`: everybody answers with numbers unless asked, and Voyage refuses "float".
+
+[voyage]
+base_url = "https://api.voyageai.com/v1"
+model = "voyage-4-lite"
+dimensions = 1024
+dimensions_field = "output_dimension"
+document = { input_type = "document" }
+query = { input_type = "query" }
+batch = 128
+needs_key = true
+
+[openai]
+base_url = "https://api.openai.com/v1"
+model = "text-embedding-3-small"
+dimensions = 1536
+batch = 512
+needs_key = true
+
+[gemini]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+model = "gemini-embedding-001"
+dimensions = 3072
+batch = 64
+needs_key = true
+
+[jina]
+base_url = "https://api.jina.ai/v1"
+model = "jina-embeddings-v3"
+dimensions = 1024
+document = { task = "retrieval.passage" }
+query = { task = "retrieval.query" }
+batch = 64
+needs_key = true
+
+[mistral]
+base_url = "https://api.mistral.ai/v1"
+model = "mistral-embed"
+dimensions = 1024
+dimensions_field = "output_dimension"
+batch = 64
+needs_key = true
+
+# On this machine, or another of one's own. Small batches: without a graphics card, 64 texts take a minute and more.
+[ollama]
+base_url = "http://localhost:11434/v1"
+prefixes = true
+batch = 16
+
+[custom]
+prefixes = true
+batch = 64

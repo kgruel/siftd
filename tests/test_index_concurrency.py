@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
@@ -13,12 +14,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
@@ -29,14 +31,16 @@ import pytest
 from faceplate import Unavailable
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from rawcask import Address, Vault, VaultError
 from test_index_oracle import assert_indexes_equal
-from verify.helpers import DeterministicHashEmbedder, HeldBuild, damage_account
+from verify.helpers import DeterministicHashEmbedder, HeldBuild, build_rich_v16_db, damage_account
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index import reading
+from siftd.index import FOLD_VERSION, NewerIndexError, reading
 from siftd.index import schema as idx_schema
 from siftd.index.query import (
     IndexBusyError,
@@ -44,6 +48,7 @@ from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
     get_health,
+    get_index_state,
     get_related,
     get_stats,
     get_stats_economy,
@@ -55,14 +60,23 @@ from siftd.index.query import (
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
+    NotAnIndexError,
     finalize_and_swap_index,
     open_index_ro,
     open_index_rw,
     read_schema_version,
+    refuse_early,
 )
 from siftd.index.tagmut import apply_tag_mutation, say_project
-from siftd.index.update import make_due_survey, update_index
-from siftd.legacy.reader import LegacySession
+from siftd.index.update import make_due_survey, require_stores, update_index
+from siftd.legacy.reader import (
+    LegacySession,
+    LegacyVectorsError,
+    open_legacy_vectors,
+    read_legacy_db,
+    read_legacy_watermark,
+)
+from siftd.legacy.rows import RowsError, open_old_database, still_in_old_database
 from siftd.paths import account_dirs, index_lock_path
 from siftd.surface.ops import translate_error
 
@@ -290,7 +304,7 @@ def test_a_tag_on_an_empty_conversation_that_changes_meanwhile_counts_at_the_nex
 
 
 @pytest.mark.parametrize("whole", [rebuild_index, update_index])
-@pytest.mark.parametrize("what", ["erased", "captured and erased", "an account that went"])
+@pytest.mark.parametrize("what", ["erased", "captured and erased", "an account that went", "siftd.db was put away"])
 def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_before_it(
     tmp_path: Path, whole: Callable[..., Any], what: str
 ) -> None:
@@ -298,7 +312,10 @@ def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_befo
     index of another version, and what it had read by then is older than what stands."""
     accounts, idx, oracle = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "oracle.db"
     own, ada = Vault(tmp_path / "vault", "laptop"), Vault(account_dirs(accounts, "ada")[0], "laptop")
-    where: dict[str, Any] = {"vault_dir": own.root, "accounts_dir": accounts, "build_atlas": False}
+    old = tmp_path / "siftd.db"
+    where: dict[str, Any] = {"vault_dir": own.root, "accounts_dir": accounts, "legacy_db": old, "build_atlas": False}
+    if what == "siftd.db was put away":
+        build_rich_v16_db(old)
 
     def capture(vault: Vault, sid: str) -> Address:
         log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, "Hold the lease", "2026-04-02T10:00:00Z")
@@ -320,6 +337,9 @@ def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_befo
     rebuild_index(index_path=idx, **where)
     if what == "an account that went":
         shutil.rmtree(ada.root.parent)
+    elif what == "siftd.db was put away":
+        old.unlink()
+        rebuild_index(index_path=idx, **where)
     else:
         erase_source(own, said[-1], reason="made up")
     update_index(index_path=idx, **where)
@@ -415,6 +435,43 @@ def test_an_index_that_nobody_can_bring_up_to_date_is_made_anew_and_after_three_
     assert rises == [1, 2, 3, 4, 5]
 
 
+def test_the_counts_of_an_answer_are_all_of_one_moment(tmp_path: Path) -> None:
+    """Another run takes in more, at each point in turn where this one opens the index. It has nothing to do itself, and
+    counts what was there before, or what is there after, and never some of either."""
+    idx, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"vault_dir": vault.root, "build_atlas": False}
+
+    def capture(n: int) -> None:
+        for sid, said in ((f"says-{n}", "Hold the lease"), (f"quiet-{n}", "<command-name>/clear</command-name>")):
+            log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, said, "2026-04-02T10:00:00Z")
+            if sid.startswith("quiet"):  # and nobody answers it, so nothing is in it
+                log.write_bytes(log.read_bytes().splitlines(keepends=True)[0])
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    capture(0)
+    rebuild_index(index_path=idx, **where)
+    points, there = 0, 1
+    while True:
+        opened: list[Path] = []
+
+        def meanwhile(path: Path, opened: list[Path] = opened, at: int = points) -> sqlite3.Connection:
+            opened.append(path)
+            if len(opened) == at + 1:
+                capture(there)
+                with patch("siftd.index.schema.open_index_ro", open_index_ro):
+                    update_index(index_path=idx, **where)
+            return open_index_ro(path)
+
+        with patch("siftd.index.schema.open_index_ro", side_effect=meanwhile):
+            told = update_index(index_path=idx, **where)
+        if len(opened) <= points:
+            break
+        counts = {told.sessions_indexed, told.from_vault, sum(told.not_indexed.values())}
+        assert counts in ({there}, {there + 1}), points
+        points, there = points + 1, there + 1
+    assert points >= 2
+
+
 @pytest.mark.parametrize("others", [1, 3], ids=["one other run", "others each time"])
 def test_an_update_that_another_run_was_faster_than_begins_anew(tmp_path: Path, others: int) -> None:
     """It changes what is left to change, and makes the whole index only where the others do not let it get that far."""
@@ -443,6 +500,49 @@ def test_an_update_that_another_run_was_faster_than_begins_anew(tmp_path: Path, 
         assert os.path.samestat(os.fstat(stood.fileno()), idx.stat()) is (others == 1)
     rebuild_index(index_path=oracle, **where)
     assert_indexes_equal(idx, oracle)
+
+
+@pytest.mark.parametrize("newer", ["fold", "prices", "logs"])
+@pytest.mark.parametrize("make", [update_index, rebuild_index])
+def test_an_index_that_a_newer_siftd_puts_there_meanwhile_is_not_replaced(
+    tmp_path: Path, make: Callable[..., Any], newer: str
+) -> None:
+    """Whether an update finds it when it is to write, or a rebuild after minutes. One with the same tables is read as
+    before; only one that has other things in them is not tagged."""
+    idx, vault, tags = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop"), tmp_path / "tags"
+    where: dict[str, Any] = {"index_path": idx, "vault_dir": vault.root, "annotations_dir": tags, "build_atlas": False}
+    log = _write_cc_session(tmp_path / "one.jsonl", "one", "Hold the lease", "2026-04-02T10:00:00Z")
+    capture_source(vault, claude_code.HARNESS, log, force=True)
+    rebuild_index(**where)
+    with contextlib.closing(open_index_ro(idx)) as conn:
+        stamp = json.loads(conn.execute("SELECT value FROM index_meta WHERE key = 'build_stamp'").fetchone()[0])
+    meta: dict[str, Any] = {"made_by": json.dumps({"siftd": "99.1", "harnesslog": "99.1"})}
+    if newer == "fold":
+        meta["fold_version"] = FOLD_VERSION + 1
+    else:
+        stamp |= {"pricing_digest": "others"} if newer == "prices" else {"harness_versions": {"ir": 99}}
+        meta["build_stamp"] = json.dumps(stamp)
+    log.write_bytes(log.read_bytes() + log.read_bytes().splitlines(keepends=True)[-1])
+    capture_source(vault, claude_code.HARNESS, log, force=True)
+    goes_on = idx_schema.index_write_lock
+
+    def meanwhile(path: Path) -> Any:
+        if path == idx:
+            _made_by_another(idx, **meta)
+        return goes_on(path)
+
+    with patch("siftd.index.schema.index_write_lock", side_effect=meanwhile):
+        with pytest.raises(NewerIndexError, match="newer harnesslog" if newer == "logs" else "newer siftd"):
+            make(**where)
+    for again in (update_index, rebuild_index):
+        with pytest.raises(NewerIndexError, match=r"99\.1, and this is"):
+            again(**where)
+    (row,) = list_conversations(idx)["conversations"]
+    tag: dict[str, Any] = {"index_path": idx, "annotations_dir": tags, "device": "d", "actor": "a", "tags": ["t"]}
+    with pytest.raises(NewerIndexError) if newer == "fold" else contextlib.nullcontext():
+        apply_tag_mutation(**tag, action="apply", entity_id=row["id"])
+    rebuild_index(**where, over_newer=True)
+    update_index(**where)
 
 
 @_MAKERS
@@ -650,22 +750,30 @@ def test_what_a_killed_run_leaves_is_cleared_away_and_what_a_live_one_has_is_not
     assert not list(tmp_path.iterdir())
 
 
+def _made_by_another(idx: Path, **meta: Any) -> None:
+    """Have the index say that another siftd made it."""
+    with contextlib.closing(open_index_rw(idx, ensure_schema=False)) as conn, conn:
+        conn.executemany("UPDATE index_meta SET value = ? WHERE key = ?", [(str(v), k) for k, v in meta.items()])
+
+
 @pytest.mark.parametrize("remake", [update_index, rebuild_index])
-@pytest.mark.parametrize("version", [1, INDEX_SCHEMA_VERSION + 1])
+@pytest.mark.parametrize("version", [1, INDEX_SCHEMA_VERSION + 1], ids=["older", "newer"])
 def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     tmp_path: Path, version: int, remake: Callable[..., Any]
 ) -> None:
-    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says it waits. A
-    tag by reference needs no index: it is kept, and stands in the one made anew."""
+    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says which it is. A
+    tag by reference needs no index: it is kept, and stands in the one made anew. An update makes an older one anew,
+    and only a rebuild that is told to a newer one."""
     vault_dir, ann_dir, _logs, idx, _sources = _seed_kill_corpus(tmp_path, count=3)
     sid = session_id(session_ref("claude_code", "kill-seed-00"))
     conn = open_index_rw(idx, ensure_schema=False)
     try:
         conn.execute("ALTER TABLE sessions DROP COLUMN title")
-        conn.execute("UPDATE index_meta SET value = ? WHERE key = 'schema_version'", (str(version),))
         conn.commit()
     finally:
         conn.close()
+    newer = version > INDEX_SCHEMA_VERSION
+    _made_by_another(idx, schema_version=version, made_by='{"siftd": "99.1"}')
 
     def tag() -> dict[str, object]:
         return apply_tag_mutation(
@@ -690,8 +798,10 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
         lambda: list_workspaces(idx),
     ]
     for ask in (*readers, tag):
-        with pytest.raises(IndexUnavailableError, match="another version of siftd; run 'siftd ingest'"):
+        with pytest.raises(NewerIndexError if newer else IndexUnavailableError) as refused:
             ask()
+        assert ("newer siftd (99.1, and this is" in str(refused.value)) is newer
+        assert ("run 'siftd ingest'" in str(refused.value)) is not newer
     assert not read_annotations(ann_dir)
     ref = session_ref("claude_code", "kill-seed-00")
     kept = apply_tag_mutation(
@@ -705,9 +815,16 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     )
     assert kept["indexed"] is False
     health = get_health(idx)
-    assert (health["migration_pending"], health["conversations"]) == (True, 3)
+    assert (health["migration_pending"], "made_with" in health, health["conversations"]) == (not newer, newer, 3)
 
-    remake(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    where: dict[str, Any] = {"index_path": idx, "vault_dir": vault_dir, "annotations_dir": ann_dir}
+    if newer:
+        stood = idx.read_bytes()
+        with pytest.raises(NewerIndexError):
+            remake(**where, build_atlas=False)
+        assert idx.read_bytes() == stood
+        remake = functools.partial(rebuild_index, over_newer=True)
+    remake(**where, build_atlas=False)
     for ask in (*readers, tag):
         ask()
     assert {"kept", "t"} <= {t["name"] for t in list_tags(idx)["tags"]}
@@ -1105,14 +1222,14 @@ def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path
 
 
 def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None:
-    """Corrupt non-SQLite ``index.db`` + leftover journal and missing ``index.db`` + orphan journal are safe."""
+    """An ``index.db`` whose header is gone + leftover journal and missing ``index.db`` + orphan journal are safe."""
     vault_dir, ann_dir, _logs_dir, oracle, _sources = _seed_kill_corpus(tmp_path, count=6)
     target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
 
-    # Case 1: corrupt non-SQLite index.db + leftover index.db-journal
+    # Case 1: index.db that SQLite takes for no database + leftover index.db-journal
     corrupt_idx = tmp_path / "corrupt_index.db"
     corrupt_journal = Path(f"{corrupt_idx}-journal")
-    corrupt_idx.write_bytes(b"not a sqlite database at all")
+    corrupt_idx.write_bytes(b"not a sqlite database at all".ljust(100) + oracle.read_bytes()[100:])
     corrupt_journal.write_bytes(b"stale journal bytes" * 64)
 
     with pytest.raises(IndexUnavailableError):
@@ -1129,7 +1246,7 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
     rebuild_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
     assert_indexes_equal(corrupt_idx, oracle, check_read_api=False)
 
-    corrupt_idx.write_bytes(b"corrupt again")
+    corrupt_idx.write_bytes(b"corrupt again".ljust(100) + oracle.read_bytes()[100:])
     corrupt_journal.write_bytes(b"stale journal bytes" * 64)
     update_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
     assert_indexes_equal(corrupt_idx, oracle, check_read_api=False)
@@ -1158,6 +1275,102 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
     orphan_journal.write_bytes(b"orphan journal bytes" * 64)
     update_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
     assert_indexes_equal(missing_idx, oracle, check_read_api=False)
+
+
+@dataclass(frozen=True)
+class _Whole:
+    where: dict[str, Any]  # what the index is made from
+    index: bytes
+    others: dict[str, bytes]
+
+    def __repr__(self) -> str:
+        return "what is whole"
+
+
+@pytest.fixture(scope="module")
+def _whole(tmp_path_factory: pytest.TempPathFactory) -> _Whole:
+    """An index, and two databases of 0.17: one whose conversations name an index's tables, and a small one."""
+    at = tmp_path_factory.mktemp("damage")
+    vault_dir, ann_dir, _logs, idx, _sources = _seed_kill_corpus(at, count=2)
+    build_rich_v16_db(old := at / "siftd.db")
+    with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+        said = json.dumps({"text": "CREATE TABLE index_meta, sessions and searchidx_meta (key TEXT PRIMARY KEY)"})
+        conn.execute("UPDATE event_content SET content = ?", (said,))
+    with contextlib.closing(sqlite3.connect(small := at / "embeddings.db")) as conn, conn:
+        conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.executemany("INSERT INTO index_meta VALUES (?, ?)", [("schema_version", "3"), ("model", "concept")])
+    where = {"vault_dir": vault_dir, "annotations_dir": ann_dir, "build_atlas": False}
+    return _Whole(where, idx.read_bytes(), {path.name: path.read_bytes() for path in (old, small)})
+
+
+@given(
+    at=st.integers(0, 200) | st.integers(0, 1 << 20),
+    length=st.sampled_from([1, 2, 16, 100, 4096, 40960]),
+    how=st.sampled_from(["zeroed", "garbled", "cut off there"]),
+    of=st.sampled_from(["index", "index", "siftd.db", "embeddings.db"]),
+)
+@settings(max_examples=100, deadline=None)
+def test_a_damaged_file_is_made_anew_when_it_is_known_for_an_index_and_else_left_as_it_is(
+    _whole: _Whole, at: int, length: int, how: str, of: str
+) -> None:
+    """Whatever is wrong with it. An index is known for one unless the damage is to the very pages that say which tables
+    it has; another database never is, also when what it holds is about an index."""
+    where, index = _whole.where, _whole.index
+    whole = index if (ours := of == "index") else _whole.others[of]
+    at %= len(whole)
+    spoilt = {"zeroed": bytes(length), "garbled": b"\xa5" * length}.get(how)
+    held = whole[:at] if spoilt is None else (whole[:at] + spoilt + whole[at + length :])[: len(whole)]
+    says_so = {
+        index.find(f"table{name}{name}".encode()) // 4096 for name in ("index_meta", "sessions", "searchidx_meta")
+    }
+    damaged = range(at // 4096, (at + length - 1 if spoilt is not None else len(whole)) // 4096 + 1)
+    with tempfile.TemporaryDirectory() as folder:
+        there = Path(folder) / "index.db"
+        there.write_bytes(held)
+        try:
+            rebuild_index(index_path=there, **where)
+        except NotAnIndexError as exc:
+            assert there.read_bytes() == held and str(there) in str(exc)
+            assert os.listdir(folder) == ["index.db"]
+            assert not ours or not {0, *says_so}.isdisjoint(damaged)
+        else:
+            assert ours or len(held) < 2  # SQLite takes a file of one byte for an empty one
+            assert_indexes_equal(there, Path(where["vault_dir"]).parent / "index.db", check_read_api=False)
+
+
+def _with_a_damaged_name(database: bytes, name: str) -> bytes:
+    """The database, with bytes that are no UTF-8 for the name of one of its indexes in the table that says what there
+    is. SQLite quotes them where it says that the file is damaged."""
+    assert (row := f"index{name}".encode()) in database
+    return database.replace(row, b"index" + b"\xa5" * len(name))
+
+
+@pytest.mark.parametrize("make", [rebuild_index, update_index])
+def test_an_index_with_a_name_that_nobody_can_read_is_a_damaged_one(
+    _whole: _Whole, tmp_path: Path, make: Callable[..., Any]
+) -> None:
+    (there := tmp_path / "index.db").write_bytes(held := _with_a_damaged_name(_whole.index, "idx_events_legacy"))
+    assert get_index_state(there).standing == "unreadable"
+    with pytest.raises(IndexUnavailableError, match="unreadable"):
+        list_conversations(there)
+    require_stores(there, vault_dir=tmp_path / "nowhere")
+    refuse_early(there)
+    assert there.read_bytes() == held
+    make(index_path=there, **_whole.where)
+    assert_indexes_equal(there, _whole.where["vault_dir"].parent / "index.db", check_read_api=False)
+
+
+def test_an_old_database_with_a_name_that_nobody_can_read_is_a_damaged_one(_whole: _Whole, tmp_path: Path) -> None:
+    held = _with_a_damaged_name(_whole.others["siftd.db"], "idx_events_parent")
+    (old := tmp_path / "siftd.db").write_bytes(held)
+    assert (said := read_legacy_watermark(old)) is not None and said.status == "unreadable"
+    assert still_in_old_database(old, ["one"]) == {"one"}
+    with pytest.raises(sqlite3.DatabaseError):
+        list(read_legacy_db(old))
+    with pytest.raises(RowsError), open_old_database(old):
+        pass
+    with pytest.raises(LegacyVectorsError), open_legacy_vectors(old):
+        pass
 
 
 def test_update_index_maps_busy_to_index_busy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

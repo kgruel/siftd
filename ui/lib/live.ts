@@ -177,10 +177,12 @@ export const FRESH = 15;
 /**
  * What waits after a look, from what waited before it and the rows as they were and are. A wait is known by
  * when it began, so a session that answered and ended its turn again between two looks waits anew. One that is
- * not on the board has not grown since it was: it waits still.
+ * not on the board has not grown since it was: it waits still. siftd takes it off after a quarter of an hour, and
+ * so may never say that it is that old: it is, once it is gone.
  */
 export function waitsAfter(before: ReadonlyMap<string, Wait>, was: ReadonlyMap<string, Wire>, rows: readonly Wire[], met: ReadonlyMap<string, string>): Map<string, Wait> {
-  const out = new Map(before);
+  const here = new Set(rows.map((row) => row.id));
+  const out = new Map([...before].map(([id, w]) => [id, here.has(id) ? w : { ...w, minutes: Math.max(w.minutes, FRESH) }]));
   for (const row of rows) {
     if (faceOf(row) !== 'turn') { out.delete(row.id); continue; }
     const old = before.get(row.id), prior = was.get(row.id);

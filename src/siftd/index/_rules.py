@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
+import operator
 import re
-from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from itertools import islice
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from typing import Any, Literal, NamedTuple
 
@@ -87,6 +90,10 @@ _GEMINI_GA_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra
 _GEMINI_TOOLS_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra)-preview-customtools$")
 
 
+# The model Claude Code names where it answers itself: an API error, an expired login. No model wrote that.
+NO_MODEL = "<synthetic>"
+
+
 def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
     """Return ``(canonical_name, creator)`` for a raw model identifier."""
     if not raw_name or not (name := raw_name.strip()):
@@ -147,9 +154,13 @@ AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RUL
     DERIVATIVE_TAG,
     *ASIDE_TAGS,
 }
-_SIFTD_MCP_READ_TOOLS = frozenset(
-    p + t for p in ("mcp__siftd__", "siftd_") for t in ("search", "list_conversations", "show")
+_SIFTD_MCP = ("mcp__siftd__", "siftd_")  # before the name of a tool, as one harness and another write it
+_SIFTD_IN_SHELL = re.compile(
+    r"\bsiftd(?:\s+-[^\s;|&]+(?:\s+[^-\s;|&][^\s;|&]*)??)*?"  # and any flags before the command
+    r"\s+(ask|doctor|export|ingest|peek|query|search|show|skill|stats|tag)\b"
 )
+_SIFTD_SEARCHES: frozenset[str] = frozenset(("ask", "search"))  # `ask` was siftd's search until 0.4
+_SIFTD_READS = _SIFTD_SEARCHES | {"export", "list_conversations", "peek", "query", "show"}
 
 
 def categorize_shell_command(cmd: str) -> str | None:
@@ -175,15 +186,31 @@ def shell_tag_for_call(tool_name: str, input_data: Mapping[str, Any] | None) -> 
     return f"{SHELL_TAG_PREFIX}{cat}" if (cat := categorize_shell_command(cmd)) else None
 
 
-def is_derivative_tool_call(tool_name: str, input_data: Mapping[str, Any] | None) -> bool:
-    if tool_name in _SIFTD_MCP_READ_TOOLS:
-        return True
-    if not input_data:
-        return False
+def _of_siftd(tool_name: str, input_data: Mapping[str, Any] | None) -> set[str]:
+    """What of siftd a tool call runs, by the names of its commands and MCP tools; its skill is "skill"."""
+    for prefix in _SIFTD_MCP:
+        if tool_name.startswith(prefix):
+            return {tool_name.removeprefix(prefix)}
+    given = input_data or {}
     if tool_name == "shell.execute":
-        cmd = input_data.get("command") or input_data.get("cmd") or ""
-        return isinstance(cmd, str) and any(s in cmd for s in ("siftd ask", "siftd query", "siftd search"))
-    return tool_name == "skill.invoke" and input_data.get("skill") == "siftd"
+        cmd = given.get("command") or given.get("cmd")
+        return set(_SIFTD_IN_SHELL.findall(cmd)) if isinstance(cmd, str) else set()
+    return {"skill"} if tool_name == "skill.invoke" and given.get("skill") == "siftd" else set()
+
+
+def is_derivative_tool_call(tool_name: str, input_data: Mapping[str, Any] | None) -> bool:
+    """Whether a tool call reads other conversations through siftd: searches, lists or shows them. One such call and
+    a conversation is `siftd:derivative`, as what it says may come from another."""
+    return not _SIFTD_READS.isdisjoint(_of_siftd(tool_name, input_data))
+
+
+def is_search_of_siftd(calls: Sequence[tuple[str, Mapping[str, Any] | None]]) -> bool:
+    """Whether a turn with these tool calls was spent on a search of siftd: it searched, and half of its calls or more
+    were of siftd. An agent says there again what it searched for and what it found, so it answers to the same words
+    as what it found. A turn that searched and then went to work is about the work, and one that only read a
+    conversation, to go on with it, searched for nothing."""
+    of_siftd = [run for name, given in calls if (run := _of_siftd(name, given))]
+    return 2 * len(of_siftd) >= len(calls) and any(not _SIFTD_SEARCHES.isdisjoint(run) for run in of_siftd)
 
 
 OPENING_WINDOW, OPENING_CHARS, OPENING_TEXTS = 4000, 240, 16
@@ -462,28 +489,76 @@ FILE_TOOLS = {
     "read_file": "r",
     "edit_file": "e",
     "write_file": "w",
+    "apply_patch": "e",
 }
 SHELL_TOOL = "shell.execute"
+SHELL_TOOLS = (SHELL_TOOL, "shell")  # as Codex called it at first, whose logs name it so
+PATCH_BEGINS = "*** Begin Patch"
+_PATH_KEYS = ("file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile")
+_PATCH_KEYS = ("raw", "patchText", "patch", "input")
+_COMMAND_KEYS = ("command", "cmd", "raw")
+_APPLIES = re.compile(r"\bapply_?patch\b")
+_GOES_TO = re.compile(r"""(?:^|[;&|(\n])\s*cd\s+("[^"\n]+"|'[^'\n]+'|[^\s;&|)]+)""")
+_PATCH_LINE = re.compile(r"^\*\*\* (?:(Add|Update|Delete) File|Move to): (.*\S)", re.MULTILINE)
 
 
 def canonical_tool_name(harness: str, raw_name: str | None) -> str:
     return _TOOL_ALIASES.get(harness, {}).get(raw_name, raw_name) if raw_name else "unknown"
 
 
-def extract_file_path(input_data: Mapping[str, Any] | None, *, workspace_path: str | None = None) -> str | None:
-    if not isinstance(input_data, Mapping) or not (
-        raw := next(
-            (v.strip() for k in ("file_path", "path", "Path") if isinstance(v := input_data.get(k), str) and v.strip()),
-            None,
-        )
-    ):
-        return None
-    if not raw.startswith("/"):
-        if not (workspace_path and workspace_path.startswith("/")):
+def _absolute(path: str, folder: str | None) -> str | None:
+    """``path``, which may start from ``folder``; None where nobody can say from where it does."""
+    if not path.startswith("/"):
+        if not (folder and folder.startswith("/")):
             return None
-        raw = str(PurePosixPath(workspace_path) / raw)
-    cleaned = str(PurePosixPath(raw)).rstrip("/") or "/"
+        path = str(PurePosixPath(folder) / path)
+    cleaned = str(PurePosixPath(path)).rstrip("/") or "/"
     return cleaned if cleaned.startswith("/") else None
+
+
+def _said(given: Mapping[str, Any], keys: Sequence[str]) -> str:
+    """The first of ``keys`` that says something."""
+    return next((said.strip() for said in map(given.get, keys) if isinstance(said, str) and said.strip()), "")
+
+
+def _patched(patch: str) -> dict[str, str]:
+    """The files that a patch in the form of ``apply_patch`` changes, as it names them, and how. Each has a header, and
+    no line of a file can look like one: those begin with a space, a plus or a minus."""
+    _, begins, body = patch.partition(PATCH_BEGINS)
+    if begins and body.lstrip(" ").startswith("\\n"):  # a string in a script that makes the call
+        body = body.replace("\\n", "\n")
+    ops = {"Add": "w", "Update": "e", "Delete": "e", "": "w"}  # one that is moved is written where it goes
+    return {path: ops[how] for how, path in _PATCH_LINE.findall(body)}
+
+
+def touched_files(tool: str, given: Mapping[str, Any] | None, *, workspace_path: str | None = None) -> dict[str, str]:
+    """The files that a tool call names, by their whole paths, and whether it reads (``r``), edits (``e``) or writes
+    (``w``) each. ``tool`` is its :func:`canonical_tool_name`, and ``given`` what it was called with.
+
+    A tool for files names one, or has a patch that names several. A shell command names those of the patch that it
+    gives to ``apply_patch``, and of any other command nobody can say what it does to which.
+    """
+    if not isinstance(given, Mapping):
+        return {}
+    folder = workspace_path
+    if tool in SHELL_TOOLS:
+        words = given.get("command")  # the last of which may be a script, `bash -lc` before it
+        command = "\n".join(map(str, words)) if isinstance(words, list) else _said(given, _COMMAND_KEYS)
+        before, begins, _ = command.partition(PATCH_BEGINS)
+        if not begins or not _APPLIES.search(before):
+            return {}
+        for typed in filter(None, (_said(given, ("workdir",)), *_GOES_TO.findall(before))):
+            goes_to = typed.strip("\"'")
+            only_the_shell_knows = goes_to.startswith(("~", "-")) or "$" in goes_to
+            folder = None if only_the_shell_knows else _absolute(goes_to, folder)
+        named = _patched(command)
+    elif tool not in FILE_TOOLS:
+        return {}
+    elif path := _said(given, _PATH_KEYS):
+        named = {path: FILE_TOOLS[tool]}
+    else:
+        named = _patched(_said(given, _PATCH_KEYS))
+    return {whole: op for path, op in named.items() if (whole := _absolute(path, folder))}
 
 
 def reading_place(seq: int, *, thinking: bool = False) -> int:
@@ -532,14 +607,84 @@ def texts_of(said: Iterable[str]) -> Counter[str]:
     return texts
 
 
-def said_only_in(one: Iterable[str], other: Iterable[str]) -> Counter[str]:
-    """The texts that ``one`` has more often than ``other`` (:func:`texts_of`): what would be lost with it. Two copies
-    of a conversation agree in nearly all, so only what they do not have alike is looked into."""
-    ours, theirs = Counter(one), Counter(other)
-    return texts_of((ours - theirs).elements()) - texts_of((theirs - ours).elements())
+class Saying(NamedTuple):
+    """What a message or a tool call says in one copy of a conversation."""
+
+    name: str | None  # its id in the log
+    at: str
+    opens: bool  # a prompt, with which a turn begins
+    told: tuple[str, ...]  # the JSON of each block of it, or of what the tool was asked and answered
 
 
-def _as_dict(raw: Any) -> dict[str, Any] | None:
+def said_only_in(one: Sequence[Saying], other: Sequence[Saying], *more: Sequence[Saying]) -> Counter[str]:
+    """The texts (:func:`texts_of`) that ``one`` says and no other copy of the same conversation, neither ``other`` nor
+    ``more``: they would be lost with it. Whoever says "go on" twice has said two things, so it is not enough that a
+    copy has the words as often: it has to say them in the same message or tool call.
+
+    That is known by its name, or by the time of it. A harness writes an answer in parts, and one copy may have as one
+    message, with the name and the time of its beginning, what another has as several; so words that are left over are
+    also looked for before and after in the same turn, as long as both copies have the message that began first.
+
+    A copy may lack turns, the beginning of the first it has, and the end of any, as where a log was cut or went on.
+    Then nothing counts as said there that is not. Where names and times say too little, words that another copy does
+    have may count as said in ``one`` alone.
+    """
+    lacking = zip(*(_not_in(one, copy) for copy in (other, *more)), strict=True)
+    return sum((functools.reduce(operator.and_, each) for each in lacking), Counter())
+
+
+#: Where words were said: the message, the moment or the turn, and what puts those of one turn in order.
+type _Place = tuple[Hashable, float] | None
+type _Known = Sequence[tuple[str | None, datetime | None]]  # the name and the time of each
+
+
+def _not_in(one: Sequence[Saying], other: Sequence[Saying]) -> list[Counter[str]]:
+    """For each message and tool call of ``one``, the texts it says that are not said there in ``other``."""
+    mine, its = ([(saying.name, safe_instant(saying.at)) for saying in copy] for copy in (one, other))
+    in_both: set[object] = ({*chain(*mine)} & {*chain(*its)}) - {None}
+    turns = sorted({at for saying in (*one, *other) if saying.opens and (at := safe_instant(saying.at))})
+
+    def by_name(said: _Known) -> list[_Place]:
+        return [(name, 0) if name else None for name, _at in said]
+
+    def by_time(said: _Known) -> list[_Place]:
+        return [(at, 0) if at else None for _name, at in said]
+
+    def by_turn(said: _Known, way: int, *, only: bool = False) -> list[_Place]:
+        """In the order of time or, with ``way`` -1, against it; ``only`` what is in both copies."""
+        return [
+            (bisect_right(turns, at), way * at.timestamp()) if at and (not only or {name, at} & in_both) else None
+            for name, at in said
+        ]
+
+    ours, theirs = ([Counter(saying.told) for saying in copy] for copy in (one, other))
+    for texts in (False, True):  # two copies agree in nearly all, so only what they do not is looked into
+        if texts:
+            ours, theirs = ([texts_of(left.elements()) for left in copy] for copy in (ours, theirs))
+        _pair(ours, theirs, by_name(mine), by_name(its))
+        _pair(ours, theirs, by_time(mine), by_time(its))
+        _pair(ours, theirs, by_turn(mine, 1), by_turn(its, 1, only=True))
+        _pair(ours, theirs, by_turn(mine, -1, only=True), by_turn(its, -1))
+    return [+left for left in ours]
+
+
+def _pair(
+    ours: Sequence[Counter[str]], theirs: Sequence[Counter[str]], where: Sequence[_Place], its_where: Sequence[_Place]
+) -> None:
+    """Take out of both what they say in one place, but for what they say there after us."""
+    there: defaultdict[tuple[Hashable, str], list[tuple[float, int]]] = defaultdict(list)
+    for place, j in sorted(((at, j) for j, at in enumerate(its_where) if at), key=lambda one: one[0][1], reverse=True):
+        for words in theirs[j].elements():
+            there[place[0], words].append((place[1], j))
+    for place, i in sorted(((at, i) for i, at in enumerate(where) if at), key=lambda one: one[0][1]):
+        for words in [*ours[i].elements()]:
+            found = there.get((place[0], words))
+            if found and found[-1][0] <= place[1]:
+                theirs[found.pop()[1]][words] -= 1
+                ours[i][words] -= 1
+
+
+def as_dict(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, dict):
         return raw
     if isinstance(raw, str) and raw:
@@ -552,7 +697,7 @@ def _as_dict(raw: Any) -> dict[str, Any] | None:
 
 
 def extract_text(raw: Any) -> str:
-    obj = _as_dict(raw)
+    obj = as_dict(raw)
     return (
         obj["text"] if (obj is not None and isinstance(obj.get("text"), str)) else (raw if isinstance(raw, str) else "")
     )
@@ -560,7 +705,7 @@ def extract_text(raw: Any) -> str:
 
 def injected_text(raw: Any) -> str:
     """What a ``meta_text`` block holds: text its harness did not say a person typed. A script's prompt is one too."""
-    return str((_as_dict(raw) or {}).get("meta_text") or "")
+    return str((as_dict(raw) or {}).get("meta_text") or "")
 
 
 _SUMMARY = _xml_block("summary")
@@ -580,7 +725,7 @@ def injected_line(raw: Any) -> str:
 
 
 def extract_thinking(raw: Any) -> str:
-    if (obj := _as_dict(raw)) is not None:
+    if (obj := as_dict(raw)) is not None:
         for k in ("thinking", "text"):
             if isinstance(obj.get(k), str):
                 return obj[k]
@@ -591,7 +736,7 @@ def extract_thinking(raw: Any) -> str:
 
 
 def extract_tool_use_id(raw: Any) -> str | None:
-    obj = _as_dict(raw)
+    obj = as_dict(raw)
     return (
         next((v for k in ("id", "tool_use_id", "call_id") if isinstance(v := obj.get(k), str) and v), None)
         if obj
@@ -600,7 +745,7 @@ def extract_tool_use_id(raw: Any) -> str | None:
 
 
 def extract_tool_result(raw: Any) -> str:
-    if (obj := _as_dict(raw)) is not None:
+    if (obj := as_dict(raw)) is not None:
         for k in ("text", "content", "output", "result"):
             if k in obj:
                 val = obj[k]

@@ -46,7 +46,15 @@ def rule_layers(tree: Tree) -> Report:
         tree,
         rule="siftd package layers",
         groups={
-            "core": ["siftd", "siftd.ids", "siftd.paths", "siftd.config", "siftd.pricing", "siftd.annotations"],
+            "core": [
+                "siftd",
+                "siftd.annotations",
+                "siftd.config",
+                "siftd.ids",
+                "siftd.keys",
+                "siftd.paths",
+                "siftd.pricing",
+            ],
             "capture": ["siftd.capture.*"],
             "legacy": ["siftd.legacy.*"],
             "index": ["siftd.index.*"],
@@ -220,6 +228,7 @@ def _rules() -> dict[str, Callable[[Tree], Report]]:
 SKELETON = {
     "siftd/__init__.py": "",
     "siftd/ids.py": "",
+    "siftd/keys.py": "",
     "siftd/paths.py": "",
     "siftd/config.py": "",
     "siftd/pricing.py": "",

@@ -33,14 +33,17 @@ from siftd.annotations import (
     parse_utc_instant,
 )
 from siftd.ids import parse_target, project_ref
-from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row
+from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row, ro_connection
+from siftd.index._rules import to_utc
 from siftd.index.changes import inc_state_key, parse_inc_state
-from siftd.index.placing import place_sessions, tags_of_projects, told_of
+from siftd.index.placing import place_sessions, project_fields, tags_of_projects
 from siftd.index.projects import BY_A_PERSON, KNOWN, Placed, Said
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
+    NO_TAGS_ASKED,
     EntityTagOp,
     SessionTagTarget,
+    TagFilter,
     TagRow,
     compute_desired_tags,
     diff_session_tags,
@@ -308,6 +311,27 @@ def _mutate_global_tag(
     return dict(plan.response)
 
 
+def tagged_and_not_indexed(
+    index_path: Path, annotations_dir: Path, device: str, *, tags: TagFilter = NO_TAGS_ASKED, since: datetime
+) -> int:
+    """How many conversations were tagged after ``since``, those that ``tags`` keeps, that the index does not have.
+    ``since`` keeps out those that never come: a tag stays in its log when the conversation is erased."""
+    tagged = effective_tags_by_session(tag_events(None, annotations_dir, (), server=device))
+    waiting = {
+        ref
+        for ref, by_name in tagged.items()
+        if tags.keeps(by_name.keys()) and any(to_utc(said.at) >= since for said in by_name.values())
+    }
+    if not waiting:
+        return 0
+    with ro_connection(index_path) as conn:
+        there = conn.execute(
+            "SELECT canonical_ref FROM sessions WHERE canonical_ref IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(waiting)),),
+        )
+        return len(waiting - {str(r[0]) for r in there})
+
+
 def _hidden_by_projects(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row], tag: str) -> set[str]:
     """Those of ``rows``, where ``tag`` comes with the project, that would have it from siftd itself without that."""
     hidden: set[str] = set()
@@ -373,7 +397,7 @@ def apply_tag_mutation(
     eff_action = resolve_tag_action(action, state)
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
     if own_ref is None and not index_path.is_file():
-        raise IndexUnavailableError("index database not found")
+        raise IndexUnavailableError("there is no index yet; run 'siftd ingest' to make it")
     with index_to_change(index_path, may_lack=own_ref is not None) as conn:
         if own_ref is not None:
             if entity_id is not None or eff_action not in ("apply", "remove"):
@@ -472,7 +496,7 @@ def say_project(
         told = [
             {
                 "id": str(row["id"]),
-                **told_of(Placed(row["project"], row["project_by"], row["project_at"]), ref, account=account),
+                **project_fields(Placed(row["project"], row["project_by"], row["project_at"]), ref, account=account),
             }
             for account, ref in about
             if conn is not None and ref not in places

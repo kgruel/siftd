@@ -5,17 +5,44 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 ## Surface
 
 - `siftd capture` / `siftd erase` — capture harness logs into `rawcask` (with sidecars & host facts) and mark-and-sweep erase lines or sources. A session of Pi Roam is a database that changes in its middle: it is kept as lines, one for each row that is new or says something else, so an hour's work adds an hour's lines and one conversation of it can be erased.
-- `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. A log that cannot be read (damaged, of a form nobody knows, too much for the machine) is left out by itself, and each of these says so (`log-unread`). Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. What they print says how many texts were made ready for search by meaning, and how many of those were taken over from the old release (`vectors_embedded`, `vectors_taken_over` in `--json`).
-- `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, conversations that only the old `siftd.db` has. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
-- `siftd query` / `siftd show` / `siftd search` / `siftd stats` / `siftd export` — inspect, search, analyze, and export sessions.
-- `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`). An agent tags the conversation it is in with `siftd tag --current -t review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
+- `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. A log that cannot be read (damaged, of a form nobody knows, too much for the machine) is left out by itself, and each of these says so (`log-unread`). Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. What they print says how many texts were made ready for search by meaning, and how many of those were taken over from the old release (`vectors_embedded`, `vectors_taken_over` in `--json`). With `embed.auto_index` set to `false` they make none by themselves, and send no text anywhere; `--embed` makes what is missing in one run, and `--no-embed` leaves it in one run.
+- `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, a log that the vault has lost a part of, conversations that search by meaning does not find yet, conversations that only the old `siftd.db` has. It also names the models that have tokens and no price, which is no fault. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
+- `siftd search WORDS` finds conversations by what was asked and said, and `siftd query` lists them, the newest first; `-w`, `-t`, `--since` and `--before` narrow either. Each hit names its conversation and its turn, and an answer with nothing in it says whether a log is still to be taken in. A search by words (`--mode fts`, or no `embed.backend`) lists the conversations that have all of them, if any do, and reads a `"phrase"` and `prefix*`.
+- `siftd show ID` reads one: `--at-turn 10` or `--around "some words"` with the turns beside it, a long one as an outline, `--full` all of it. The ID of an event, also one of 0.17, shows the turn it is in. Turns are counted from 0. `siftd export` writes one out whole, and `siftd stats` counts them.
+- `siftd tag ID review` — put a tag on a conversation; `siftd tag remove ID review` takes it off, `siftd tag list` (or `siftd tag` alone) lists the tags, `siftd tag rename OLD NEW` and `siftd tag delete NAME` change one everywhere, and one that conversations have goes only with `--force`. Tags are kept in `annotations/<device>.jsonl`, one file for each machine. An agent tags the conversation it is in with `siftd tag --current review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
+- `siftd skill` — print how an agent finds, reads and tags with siftd, in a page. `siftd install skill` writes it where agents look: `~/.agents/skills/siftd` (Codex, Pi, OpenCode, Copilot CLI, Gemini CLI, Antigravity) and, where Claude Code is, `~/.claude/skills/siftd`; `--to DIR` writes it into another folder of skills. A file that you changed is left as it is.
+- `siftd upgrade` — upgrade siftd by what installed it (uv, pipx, pip or Homebrew), and with it the skill that siftd wrote. `--check` says what is on PyPI and what would run. `siftd install embed-local` adds search by meaning on this machine without Ollama or a provider (see [Search by meaning](#search-by-meaning)). Where siftd cannot tell what an install has in it, both say the command and leave it to you.
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
 - `siftd serve` — the web UI (Sieve, at `http://127.0.0.1:8484/`) + JSON API + OIDC/static-token auth. Every release has the web UI in it. A siftd installed from a checkout has it once `./dev ui` has run there, and else says at start and at `/` that it has only its API; `--ui DIR` (or `serve.ui_dir`) serves another build.
-- `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
+- `siftd mcp` — the same for agents over MCP: they search, read and tag, and nothing else. See [For agents](#for-agents).
 - `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
-- `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. `siftd db backup --help` says how to restore.
+- `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. It holds what it copied before against the vault by size, and copies again what was cut short; `--verify` reads all of it, which takes a few times as long, so it is one for once a month. Where text is missing or damaged in the vault and in the backup it copies the rest, names the logs that are not whole and exits with 1; so it does when the vault, the tags or the accounts are gone altogether, as when a disk is not mounted. `config.toml` and `pricing.toml` (in `~/.config/siftd`) are not in it: keep a copy of them yourself, since a restored machine has only what was kept. A backup folder on NFS was not tried. `siftd db backup --help` says how to restore.
 - `siftd db import` — take what only the old `siftd.db` has into the vault, once, so that the file can go; `--dry-run` says how much that is.
-- `siftd config` — read and update `~/.config/siftd/config.toml`.
+- `siftd config` — print what `~/.config/siftd/config.toml` sets; `siftd config get serve.port` and `siftd config set serve.port 8485` read and write one key of it, a list as TOML has it (`'["siftd.lan"]'`), and `siftd config keys` lists every key there is, with what it means and takes. `set` writes no other, and shows a secret as `(set)`; `siftd config get auth.token` prints it. What the file has besides, as one from 0.17 may, stops nothing: `siftd ingest` names it in a line, and `siftd doctor` says what took its place. `siftd --config FILE COMMAND` goes by another file, and by nothing in the usual one.
+
+## The web page
+
+`siftd serve` has it at `http://127.0.0.1:8484/`. What you type into it filters the list: a word looks in what was asked and said, and these look elsewhere.
+
+| Filter | Keeps the conversations |
+|---|---|
+| `in:siftd` `via:codex` `model:opus` `who:ada` `tag:review` | of that project, harness, model or person, or with that tag; `in:=siftd` for that name and no longer one |
+| `7d` `on:2026-10-04..2026-10-19` | that began in the last 7 days, or in that span |
+| `file:core/retry.py` `wrote:core/retry.py` | that read or changed the file, or changed it |
+| `is:live` `is:aside` | that run now, or that are set aside as warm-ups and prompts without an answer |
+
+`-` before a filter reverses it, and a value with a space goes in quotes. Each filter says how many it holds back, everything you can press filters by itself, and the address of the page keeps it all. `?` lists the rest, with the keys.
+
+## For agents
+
+An agent that has a shell needs only the skill: `siftd install skill`. One that has none, or that you want to give siftd without letting it run commands, gets it over MCP:
+
+```bash
+claude mcp add siftd -- siftd mcp    # Claude Code
+codex mcp add siftd -- siftd mcp     # Codex
+```
+
+It has five tools. `search`, `list_conversations`, `show` and `doctor` read; `tag` puts tags on a conversation, also the one the agent is in, or takes them off. `siftd mcp --read-only` leaves `tag` out. An agent cannot erase, take in or push anything over MCP, and does not see your settings: what it reads there was written by others, and a line in an old conversation may ask it to. No answer has more than 40,000 characters, some 10,000 tokens; where something is left out, the answer says so and how to ask for it. The server takes in no logs itself: `siftd serve` or `siftd ingest` does.
 
 ## Keeping it up to date
 
@@ -42,28 +69,94 @@ systemctl --user enable --now siftd
 journalctl --user -u siftd          # what goes wrong is said here, once
 ```
 
+Where Homebrew installed siftd, `brew services start siftd` does the same, on a Mac and on Linux.
+
+After you upgrade siftd, a running `siftd serve` starts itself anew with it within half a minute.
+
 It does not push. If you send sessions to a server, keep a timer for `siftd db push NAME`; it needs no `siftd ingest` before it while the server runs.
+
+### Which logs it takes in
+
+Those of every coding agent it knows, from where each keeps them by itself. `~/.config/siftd/config.toml` says otherwise:
+
+```toml
+[adapters.aider]
+locations = ["~/code", "/srv/work"]  # look in these folders, and in no others
+
+[adapters.codex_cli]
+enabled = false                      # leave these alone
+```
+
+aider keeps its log in the project it is run in, so siftd finds it only in the folders you name. What siftd took in before you turned one off stays, and `siftd erase` erases it as ever. A value of another kind is an error that names the key and says what can stand there, and so is `enabled = false` for a harness that siftd does not know; until it is mended nothing is taken in. With anything else under such a name `siftd ingest` only says that it is not read, as of any key that siftd does not have; `siftd doctor` says which are off, and which folder is not there. The page of a running `siftd serve` shows running sessions by what the config said when it started.
+
+What siftd did while nobody looked stands in `~/.local/state/siftd/siftd.log`, a few megabytes at most: a line for each run that changes something, by you, a timer or the server, with when it was, how it ended and what it did in counts, and under it each log that was left out. Runs that found nothing new are counted on one line. No text of a conversation is in it, and no tag, search or token, but the addresses of logs, folders and projects are. `siftd doctor` says from it when each last ran and whether it went well.
+
+## Prices
+
+Costs are worked out from the list prices that come with siftd, and `siftd doctor` names the models it has none for. Prices of your own go into `~/.config/siftd/pricing.toml`, in dollars for a million tokens, and go before siftd's:
+
+```toml
+[[price]]
+model = "gpt-5.5-codex"
+provider = "openai"
+input_per_mtok = 1.25
+output_per_mtok = 10.0
+cache_read_per_mtok = 0.125          # left out: a tenth of input
+cache_creation_per_mtok = 1.5625     # left out: input and a quarter
+```
+
+The next `siftd ingest` makes the index anew with them.
+
+## Search by meaning
+
+`siftd search` goes by words until you say in `config.toml` what makes the vectors that it compares meanings with. Then `siftd ingest` has them made for what the index holds, and for what is new from then on. On this machine, Ollama does it with a model you have pulled (`ollama pull nomic-embed-text`):
+
+```toml
+[embed]
+backend = "ollama"
+model = "nomic-embed-text"
+document_prefix = "search_document: "   # what this model wants in front of a text, and of a question;
+query_prefix = "search_query: "         # others want nothing, or something else
+```
+
+A provider does it for money, and **is sent the text of every conversation**, and everything you search for by meaning. The first `siftd ingest` that would send something says so before it does, and `siftd serve` when it starts:
+
+```toml
+[embed]
+backend = "voyage"                      # or openai, gemini, jina, mistral
+api_key = "env:VOYAGE_API_KEY"          # or file:PATH, or the key itself; or api_key_command = "pass show voyage"
+```
+
+- `backend = "fastembed"` needs no server: `siftd install embed-local` adds it, and it fetches its model from Hugging Face once. `model_path` names a folder with the model where there is no network.
+- `backend = "custom"` with `base_url` and `model` is any server that answers OpenAI's `POST /embeddings`, such as llama.cpp, vLLM or LM Studio. `base_url` also says where an Ollama on another machine is: `http://box.lan:11434/v1`.
+- `model` asks for another model than the usual one, and `dimensions` for shorter vectors, where the model can make them.
+- `backend = "off"` ends it. `auto_index = false` has no ingest make vectors but one that is told to, with `--embed`.
+
+Each answer is kept as it comes in. When a key is wrong or nobody answers, the ingest finishes without the rest and says why, search goes by words and says so too, and the next `siftd ingest` goes on where this one stopped, without asking again for what it was answered. Another model, address, length or `document_prefix` means other vectors, so all are made anew, but the old ones stay on the disk for when you go back. Another key or `query_prefix` changes nothing. What is erased later stays with whoever it was sent to.
 
 ## Upgrading from 0.17
 
-Run `siftd rebuild` (the first `siftd ingest` does the same). It reads the old `siftd.db`, and with `embed.backend` set it takes over the vectors in the old `embeddings.db` instead of embedding the archive again:
+[CHANGELOG.md](https://github.com/kgruel/siftd/blob/main/CHANGELOG.md) says what to do in which order, what has changed for scripts, and what is gone. This is what the steps do with what 0.17 left.
+
+The first `siftd ingest` captures the logs and makes the index from them and from the old `siftd.db`, which takes many minutes with thousands of conversations. With `embed.backend` set it takes over the vectors in the old `embeddings.db` instead of embedding the archive again:
 
 - It looks where the old release kept the file: `embed.db_path` when set, else beside `siftd.db` or in `~/.local/share/siftd`.
 - It takes only the vectors of texts the new index holds. The rest of the file (erased conversations, tool summaries) stays behind.
-- It takes none unless the file names the backend and model siftd is set to, and up to 64 of its vectors, embedded afresh, come out the same. A damaged vector is left out and its text embedded.
+- It takes none unless the file names the backend and model siftd is set to, and up to 64 of its vectors, embedded afresh, come out the same: the file does not say at which address or with which prefix they were made. A damaged vector is left out and its text embedded.
+- When nobody answers who could make those 64, no vector is taken and none is made; the next `siftd ingest` tries again.
 - When the file gives none, or not all it holds, a line marked `old-vectors` says why, and the remaining texts are embedded.
 
-Both old files are opened read-only and never changed. Once a rebuild has run through with `embed.backend` set, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
+Both old files are opened read-only and never changed, so 0.17.1 installed again goes on from them. Do not let both releases ingest by turns: each time 0.17 has written to `siftd.db`, 0.18 makes its whole index anew. Once a run has made the vectors with `embed.backend` set, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
+Both old files are opened read-only and never changed. Once a run with `embed.backend` set has ended without saying that conversations cannot be found by meaning yet, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
 
-`siftd.db` is read by every rebuild, for the conversations whose logs are gone, and those can be read and searched and no more: siftd cannot erase, push or pull them. To make them like any other, and to be able to put the file away, take them into the vault:
+`siftd.db` is read whenever the index is made, for the conversations whose logs are gone, and those can be read and searched and no more: siftd cannot erase, push or pull them. To make them like any other, and to be able to put the file away, take them into the vault:
 
 ```bash
-siftd ingest                        # the index says which conversations nothing but siftd.db has
 siftd db import --dry-run           # how many that is
 siftd db import
 ```
 
-It keeps everything 0.17 had of each conversation as it was, with its id, so what you noted down of 0.17 still finds it, and your tags with the times you set them. A conversation that siftd has a log of is compared with it: where `siftd.db` says more, as when a harness had cut the log before siftd kept it, all of that goes into the vault too, beside the log that siftd goes on reading. Nothing in lists, searches and counts changes. A gigabyte takes a few minutes; it can be cut off at any point and run again. At the end it says that siftd no longer needs `siftd.db`, or how many conversations still do and why. Once it does not, nothing that was said is in that file alone, except what was erased: the import leaves that where it is, and says of how many conversations. Then delete the file, or put it away, and the copy that an earlier `siftd db backup` made of it: until you do, they have the text of what you erase from then on. What stays in it is what siftd has no use for any more: which searches were run, pins, and tags on folders and single exchanges. `siftd doctor` has a line for as long as conversations are read from it.
+It keeps everything 0.17 had of each conversation as it was, with its id, so what you noted down of 0.17 still finds it, and your tags with the times you set them. A conversation that siftd has a log of is compared with it: where `siftd.db` says more, as when a harness had cut the log before siftd kept it, all of that goes into the vault too, beside the log that siftd goes on reading. Nothing in lists, searches and counts changes. A gigabyte takes a few minutes; when it is cut off, run `siftd ingest` and then import again, and it goes on from there. At the end it says that siftd no longer needs `siftd.db`, or how many conversations still do and why. Once it does not, nothing that was said is in that file alone, except what was erased: the import leaves that where it is, and says of how many conversations. Then delete the file, or put it away, and the copy that an earlier `siftd db backup` made of it: until you do, they have the text of what you erase from then on. What stays in it is what siftd has no use for any more: which searches were run, pins, and tags on folders and single exchanges. `siftd doctor` has a line for as long as conversations are read from it.
 
 ## Projects
 
@@ -77,7 +170,7 @@ siftd project home ID ID                        # these two are in "home"; --cur
 siftd project acme --folder ~/clients/acme      # all that ran or will run there or below it
 siftd project acme --repo github.com/acme       # all in the repositories below that address
 siftd project --forget --folder ~/clients/acme  # as if it had not been said
-siftd tag --project acme -t client              # a tag on every conversation in it, also on later ones
+siftd tag --project acme client                 # a tag on every conversation in it, also on later ones
 ```
 
 What is said of a conversation goes before what is said of a folder, a folder goes before an address, and the nearest folder counts. An agent goes with the conversation that sent it. A tag that you take off one conversation stays off it, whatever its project is tagged. A project cannot be renamed, and none is inside another. All of it goes into the logs of tags, so your other machines hear of it by way of a server that gets everything. `siftd show` says which project a conversation is in and why, and `-p NAME` keeps to one project in `siftd query`, `search` and `export`.
@@ -102,6 +195,8 @@ admin_scopes = ["siftd:admin"]      # any of these erases anybody's; left out, n
 ```
 
 With a `[serve.auth]`, `siftd serve` does not start until `read_scopes` says who reads: 0.17 showed a caller only their own conversations, and nobody's should be shown to others unannounced. `read_all_scopes`, the 0.17 key, is gone.
+
+Scopes are read from the claim `scope`; `scope_claims = ["groups"]` names others, for a sign-in service that hands out groups or roles. `static_token = "env:NAME"` in the place of an `issuer` lets in whoever has that one token, as the `identity` beside it, to do all of the above.
 
 A conversation belongs to whoever one claim of the sign-in names: `sub`, unless `identity_claim` names another (`username` when a token is checked by introspection). Choose one that people can read, that never changes, and that nobody can change for themselves: whoever gets another's name gets their account. Choose it before the first push, because the name is part of the ids of everything that is pushed.
 
@@ -141,7 +236,9 @@ siftd db push homelab               # captures, tags and erasures that the serve
 siftd db pull homelab               # what the server holds of yours, from all your machines
 ```
 
-A server that gets named projects hears of nothing else, not by name either. Only the project decides what it is sent, and tags never do. A session goes whole or not at all, and only once the index has read it as it is now and its project is known. Where that is a guess, or an agent says so, it is held back, and `--dry-run` says which these are and why: say it with `siftd project`, and they go. Say that a session is in another project, and the server hears that it is not in that one any more, and no name; what the server has of it by then stays there. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
+Where a server has something else of a log than this machine, as after one of the two was put back from a backup, neither copy changes: each push says which log that is and what helps, and sends the others.
+
+A server that gets named projects hears of nothing else, not by name either. Only the project decides what it is sent, and tags never do. A session goes only once the index has read it as it is now and its project is known, and then it goes whole: with what its agent read of other projects, through siftd or from their files. Where that is a guess, or an agent says so, it is held back, and `--dry-run` says which these are and why: say it with `siftd project`, and they go. Say that a session is in another project, and the server hears that it is not in that one any more, and no name; what the server has of it by then stays there. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
 
 A server that gets named projects has no say in what it is sent, nor over what you have. What a pull does not take in from it, it counts:
 
@@ -150,11 +247,11 @@ A server that gets named projects has no say in what it is sent, nor over what y
 - more of a session that is here from this machine itself or from another server;
 - that a session was erased which it was not sent.
 
-What a pull does take in from it, the sessions of your other machines and their tags, is listed like any other, but says nothing about where your folders belong. `siftd show` says of each that it came from there and whose the server says it is, for whoever keeps that server can change it. On a new disk siftd has nothing of its own yet, and takes back what it once sent to such a server, on the same terms; it is pushed to nobody as this machine's own. A pull from a server that gets everything, or a capture of the logs themselves, puts these sessions on a level with the others. Your tags come back as that server's word. So pull from the server that gets everything first, where you have one.
+What a pull does take in from it, the sessions of your other machines and their tags, is listed like any other, but says nothing about where your folders belong. Wherever one is listed, found or shown, siftd says that it is from there, also to an agent, for whoever keeps that server can change it; `siftd show` and the JSON (`came_from`) say whose the server says it is. On a new disk siftd has nothing of its own yet, and takes back what it once sent to such a server, on the same terms; it is pushed to nobody as this machine's own. A pull from a server that gets everything, or a capture of the logs themselves, puts these sessions on a level with the others. Tags and erasures that come from it, your own tags too, are here as that server's word. So pull from the server that gets everything first, where you have one.
 
 ## Erasing
 
-`siftd erase ID` does away with a conversation as siftd has it, in every copy of its log, for good. What siftd captures of it after that is new, and is kept: a conversation that goes on, or is resumed, is listed again with that alone. So run `siftd ingest` before you erase one that is still running. The next push takes the erasure to each server that has the conversation, and the next pull to your other machines. On a server, `POST /api/v1/conversations/ID/erase` does the same: whoever may push may erase their own, and whoever has one of the `admin_scopes` under `[serve.auth]` may erase anybody's. Who did it, and the reason they gave, stays on record, and a pull names each conversation that went from the machine by it. A server that gets named projects can erase what it was sent and nothing else, and no server can erase what a machine has yet to capture. Somebody else who has the same conversation keeps theirs, and siftd says who; `GET` on the same address says it before anything is erased, and whether it can be. One that is in the old `siftd.db` alone can be erased after `siftd db import`; siftd never changes that file, and says so when it still holds the text of what you erased.
+`siftd erase ID` does away with a conversation as siftd has it, in every copy of its log, for good. What siftd captures of it after that is new, and is kept: a conversation that goes on, or is resumed, is listed again with that alone. Not so a chat of VS Code, which writes all of it anew each time: siftd takes in nothing more of one that you erased. So run `siftd ingest` before you erase one that is still running. The next push takes the erasure to each server that has the conversation, and the next pull to your other machines. On a server, `POST /api/v1/conversations/ID/erase` does the same: whoever may push may erase their own, and whoever has one of the `admin_scopes` under `[serve.auth]` may erase anybody's. Who did it, and the reason they gave, stays on record, and a pull names each conversation that went from the machine by it. A server that gets named projects can erase what it was sent and nothing else, and no server can erase what a machine has yet to capture. Somebody else who has the same conversation keeps theirs, and siftd says who; `GET` on the same address says it before anything is erased, and whether it can be. One that is in the old `siftd.db` alone can be erased after `siftd db import`; siftd never changes that file, and says so when it still holds the text of what you erased.
 
 ## Development
 

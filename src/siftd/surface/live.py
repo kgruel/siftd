@@ -105,8 +105,8 @@ def _wire(row: LiveRow) -> dict[str, Any]:
 class LiveDesk:
     """One per server: the board, and the last few sessions somebody opened, folded once each time they grew."""
 
-    def __init__(self, board: LiveBoard | None = None, *, pricing: PricingTable | None = None, keep: int = 3) -> None:
-        self.board = board if board is not None else LiveBoard(open_readings=keep)
+    def __init__(self, board: LiveBoard, *, pricing: PricingTable | None = None, keep: int = 3) -> None:
+        self.board = board
         self._pricing, self._keep = pricing, keep
         self._lock = threading.Lock()
         self._folded: dict[str, tuple[LiveReading, SessionIndex]] = {}

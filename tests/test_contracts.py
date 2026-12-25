@@ -38,7 +38,7 @@ from siftd.annotations import (
     read_annotations,
     read_device_log,
 )
-from siftd.config import set_config
+from siftd.config import SET, set_config, without_secrets
 from siftd.ids import (
     OLD_KINDS,
     account_folder,
@@ -1080,3 +1080,27 @@ def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
     counts = {name: sum(c.place.project == name for c in of_them.values()) for name in names}
     assert {p.name: p.sessions for p in choice.projects} == {name: count for name, count in counts.items() if count}
     assert set(choice.unknown) == set(names) - {c.place.project for c in conversations.values()}
+
+
+_SECRET_KEYS = ("token", "api_key", "client_secret", "static_token", "delegation_token")
+_PLAIN_KEYS = ("token_command", "token_endpoint", "client_id", "path", "hosts")
+
+
+@given(
+    at=st.lists(st.sampled_from(["auth", "serve", "sync", "remotes", "lab", "token"]), max_size=4),
+    key=st.sampled_from(_SECRET_KEYS + _PLAIN_KEYS),
+    value=st.text(min_size=1).filter(lambda text: not text.startswith(("env:", "file:"))) | st.integers(),
+    referred=st.sampled_from(["env:SIFTD_TOKEN", "file:/run/token", ""]),
+)
+def test_a_secret_of_the_config_is_never_among_what_is_listed(
+    at: list[str], key: str, value: str | int, referred: str
+) -> None:
+    """Wherever it stands. What is no secret is listed as it is, and so is a setting that only says where one is."""
+
+    def under(leaf: object) -> object:
+        for name in reversed([*at, key]):
+            leaf = {name: leaf}
+        return leaf
+
+    assert without_secrets(under(value)) == under(SET if key in _SECRET_KEYS else value)
+    assert without_secrets(under(referred)) == under(referred)

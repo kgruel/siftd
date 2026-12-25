@@ -10,12 +10,13 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+import anyio
 import harnesslog
 import pytest
 from ftsvec import Unit, window
@@ -40,6 +41,7 @@ from harnesslog.tree import (
 )
 from hypothesis import assume, event, example, given, reject, settings
 from hypothesis import strategies as st
+from packaging.version import Version
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
@@ -69,16 +71,17 @@ from siftd.index._rules import (
     OPENING_WINDOW,
     SHELL_TAG_PREFIX,
     SHELL_TOOL,
+    SHELL_TOOLS,
     SUGGESTION_TAG,
     TITLE_CHARS,
     UNANSWERED_TAG,
     WARMUP_TAG,
+    Saying,
     canonical_tool_name,
     categorize_shell_command,
     conversation_title,
     cut_line,
     dump_json,
-    extract_file_path,
     extract_text,
     extract_thinking,
     extract_tool_result,
@@ -86,6 +89,7 @@ from siftd.index._rules import (
     format_utc_z,
     heard,
     is_derivative_tool_call,
+    is_search_of_siftd,
     opening_of,
     parse_date_bound,
     parse_model_name,
@@ -96,6 +100,7 @@ from siftd.index._rules import (
     shell_tag_for_call,
     texts_of,
     to_utc,
+    touched_files,
     unrecorded_file_note,
 )
 from siftd.index.changes import (
@@ -157,7 +162,9 @@ from siftd.index.stamp import (
     canonical_json,
     legacy_watermark_digest,
     made_otherwise,
+    made_with_newer,
     pricing_digest,
+    release_order,
     source_fingerprint,
 )
 from siftd.index.tags import (
@@ -191,6 +198,7 @@ from siftd.pricing import (
     load_pricing_reference,
     uncached_input_tokens,
 )
+from siftd.surface.mcp_server import build_mcp_server
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
@@ -294,15 +302,56 @@ def test_shell_categorization(cmd: str, expected: str | None) -> None:
     assert shell_tag_for_call("file.read", {"command": cmd}) is None
 
 
-def test_derivative_detection() -> None:
-    assert is_derivative_tool_call("mcp__siftd__search", {})
-    assert is_derivative_tool_call("siftd_show", {})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd query -n 5"})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd search sqlite"})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd ask 'why'"})
-    assert is_derivative_tool_call("skill.invoke", {"skill": "siftd"})
-    assert not is_derivative_tool_call("shell.execute", {"command": "git status"})
-    assert not is_derivative_tool_call("skill.invoke", {"skill": "other"})
+def _ran(command: str) -> tuple[str, dict[str, str]]:
+    return "shell.execute", {"command": command}
+
+
+@pytest.mark.parametrize(
+    ("call", "reads"),
+    [
+        (("mcp__siftd__search", {}), True),
+        (("mcp__siftd__query", {}), True),
+        (("mcp__siftd__list_conversations", {}), True),
+        (("siftd_show", {}), True),
+        (("mcp__siftd__tag", {}), False),
+        (("mcp__siftd__stats", {}), False),
+        (("skill.invoke", {"skill": "siftd"}), False),  # it reads how to, and nothing yet
+        (("skill.invoke", {"skill": "other"}), False),
+        (_ran("siftd ask 'why'"), True),
+        (_ran("cd ~/code && siftd --json search sqlite | head"), True),
+        (_ran("uvx siftd --index /tmp/i.db show s_abc --around 'one box'"), True),
+        (_ran("git status\nsiftd peek"), True),
+        (_ran("siftd tag --current review"), False),
+        (_ran("siftd --version; rg query"), False),
+        (_ran("cd siftd && rg search"), False),
+    ],
+)
+def test_a_conversation_is_derivative_once_it_reads_others(call: tuple[str, dict[str, str]], reads: bool) -> None:
+    assert is_derivative_tool_call(*call) is reads
+
+
+def test_each_tool_that_reads_conversations_over_mcp_makes_one_derivative(tmp_path: Path) -> None:
+    server = build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
+    reads = {tool.name for tool in anyio.run(server.list_tools)} - {"doctor"}  # which tells of siftd alone
+    assert {name for name in reads if is_derivative_tool_call(f"mcp__siftd__{name}", {})} == reads
+
+
+@pytest.mark.parametrize(
+    ("calls", "spent"),
+    [
+        ([_ran("siftd search queue"), _ran("siftd show s_abc --at-turn 3"), _ran("siftd show s_def")], True),
+        ([("skill.invoke", {"skill": "siftd"}), ("mcp__siftd__search", {"q": "queue"})], True),
+        ([_ran("siftd search queue"), _ran("cargo test"), _ran("git commit")], False),
+        ([_ran("siftd show s_abc"), _ran("siftd show s_abc --from-end")], False),  # to go on with it
+        ([_ran("siftd query --since yesterday")], False),
+        ([_ran("cargo test")], False),
+        ([], False),
+    ],
+)
+def test_a_turn_is_spent_on_a_search_of_siftd_if_it_does_little_else(
+    calls: list[tuple[str, dict[str, str]]], spent: bool
+) -> None:
+    assert is_search_of_siftd(calls) is spent
 
 
 def test_opening_cleaner_and_rules() -> None:
@@ -337,8 +386,8 @@ def test_opening_cleaner_and_rules() -> None:
     with pytest.raises(ValueError):
         parse_date_bound("not-a-date")
 
-    assert extract_file_path({"file_path": "src/a.py"}, workspace_path="/repo") == "/repo/src/a.py"
-    assert extract_file_path({"path": "relative.py"}, workspace_path=None) is None
+    assert touched_files("file.edit", {"file_path": "src/a.py"}, workspace_path="/repo") == {"/repo/src/a.py": "e"}
+    assert touched_files("file.edit", {"path": "relative.py"}, workspace_path=None) == {}
 
 
 # How Claude Code asks for a guess at the next prompt, in its two wordings, each cut in the middle.
@@ -1083,7 +1132,7 @@ _BLOCK_ST = st.one_of(
 )
 _FILE_INPUT_ST = st.builds(
     lambda k, p, extra: {k: p, **extra},
-    st.sampled_from(["file_path", "path", "Path"]),
+    st.sampled_from(["file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile"]),
     st.sampled_from(["src/app.py", "/abs/b.py", "/abs/b.py/", "notes.txt", "/", "  ", "./x/../y.py"]),
     st.sampled_from([{}, {"limit": 5}]),
 )
@@ -1238,11 +1287,21 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
 
 
 _FOLD_ST = _folds()
-_FILE_CALL_ST = st.builds(
-    lambda name, path, stamp: ToolCall(name, {"file_path": path}, timestamp=stamp),
-    st.sampled_from(sorted(FILE_TOOLS)),
-    st.sampled_from(["/abs/a.py", "/abs/b.py", "/abs/b.py/", "/abs/b.py /", "src/a.py", "/", "/abs/APPENDIX", "  "]),
-    st.none() | _STAMP_ST,
+_PATH_ST = st.sampled_from(
+    ["/abs/a.py", "/abs/b.py", "/abs/b.py/", "/abs/b.py /", "src/a.py", "/", "/abs/APPENDIX", "  "]
+)
+_PATCH_ST = st.lists(
+    st.tuples(st.sampled_from(["Add File", "Update File", "Delete File", "Move to"]), _PATH_ST), max_size=3
+).map(lambda named: "\n".join(["*** Begin Patch", *(f"*** {how}: {path}\n+x" for how, path in named), "*** End Patch"]))
+_FILE_CALL_ST = st.one_of(
+    st.builds(
+        lambda name, path, stamp: ToolCall(name, {"file_path": path}, timestamp=stamp),
+        st.sampled_from(sorted(FILE_TOOLS)),
+        _PATH_ST,
+        st.none() | _STAMP_ST,
+    ),
+    st.builds(lambda patch: ToolCall("file.edit", {"raw": patch}), _PATCH_ST),
+    st.builds(lambda patch: ToolCall("shell.execute", {"cmd": f"apply_patch <<'P'\n{patch}\nP"}), _PATCH_ST),
 )
 
 
@@ -1477,9 +1536,12 @@ def test_what_is_said_in_a_conversation_is_what_the_index_keeps_of_it(
 ) -> None:
     conv, kw = case
     folded = fold_conversation(conv, **kw)
-    of_tools = [event[side] for event in folded.events for side in ("tool_input", "tool_result")]
-    kept = [*(row["content"] for row in folded.event_content), *(told for told in of_tools if told is not None)]
-    assert Counter(said_in(conv)) == Counter(kept)
+    kept = []
+    for row in folded.events:
+        told = [block["content"] for block in folded.event_content if block["event_id"] == row["id"]]
+        told += [row[side] for side in ("tool_input", "tool_result") if row[side] is not None]
+        kept.append(Saying(row["external_id"], row["timestamp"], row["kind"] == "prompt", tuple(told)))
+    assert [*said_in(conv)] == kept
 
 
 @given(case=_FOLD_ST, place=st.integers(0, 4))
@@ -1574,13 +1636,12 @@ def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation,
     assert (DERIVATIVE_TAG in folded.derived_tags) == derivative
     assert not (calls and {WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG} & set(folded.derived_tags))
 
-    # A file call that names a path is one read, edit or write of it; the rest leave the files unrecorded
+    # A call that names files is one read, edit or write of each; the rest leave the files unrecorded
     touches = [
-        (extract_file_path(tc.input, workspace_path=cat["workspace_path"]), FILE_TOOLS[t], ev)
+        (t, touched_files(t, tc.input, workspace_path=cat["workspace_path"]), ev)
         for (tc, ev), t in zip(calls, tools, strict=True)
-        if t in FILE_TOOLS
     ]
-    named = [(path, op, ev) for path, op, ev in touches if path]
+    named = [(path, op, ev) for _, files, ev in touches for path, op in files.items()]
     assert [f["path"] for f in folded.files] == sorted({path for path, _, _ in named})
     for f in folded.files:
         mine = [(op, ev) for path, op, ev in named if path == f["path"]]
@@ -1590,7 +1651,7 @@ def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation,
         stamps = [(to_utc(ev["timestamp"]), i, ev["timestamp"]) for i, (_, ev) in enumerate(mine)]
         assert f["first_at"] == min(stamps)[2]  # the earliest, and the first of equals
         assert f["last_at"] == max(stamps, key=lambda s: (s[0], -s[1]))[2]
-    shell, unnamed = tools.count(SHELL_TOOL), len(touches) - len(named)
+    shell, unnamed = (sum(t in which and not files for t, files, _ in touches) for which in (SHELL_TOOLS, FILE_TOOLS))
     recorded = bool(named) or not (shell or unnamed)
     assert cat["files_recorded"] == int(recorded)
     internal = {a["key"]: a["value"] for a in folded.attributes if a["scope"] == "internal"}
@@ -1665,22 +1726,25 @@ def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
         accumulate(t["input_tokens"] + t["output_tokens"] for t in tms)
     )
 
-    # Model rows: one per billed model (a session snapshot replaces what its responses said); the catalog sums them
-    billed = Counter(_billed(resp)[0] or "unknown" for resp, _ in responses)
-    rows = {r["model"]: r for r in folded.model_usage}
-    assert list(rows) == sorted(rows)
+    # Model rows: one per billed model and who served it (a session snapshot replaces what the responses of a model
+    # said, and is of the harness's own provider); the catalog sums them
+    billed = Counter((_billed(resp)[0] or "unknown", resp.provider or source) for resp, _ in responses)
+    rows = {(r["model"], r["provider"]): r for r in folded.model_usage}
+    assert list(rows) == sorted(rows) and len(rows) == len(folded.model_usage)
     by_session: dict[str, list[SessionModelUsage]] = {}
     for su in conv.session_usage:
         by_session.setdefault(parse_model_name(su.model)[0] or "", []).append(su)
-    from_responses = set(billed) - ({"unknown"} if _session_billed(conv) else set()) - set(by_session)
-    assert set(rows) == set(by_session) | from_responses
-    for model, row in rows.items():
-        assert row["responses"] == billed[model]
+    covered = {*by_session, *(["unknown"] if _session_billed(conv) else [])}
+    assert set(rows) == {(model, source) for model in by_session} | {by for by in billed if by[0] not in covered}
+    for (model, provider), row in rows.items():
         assert row["input_tokens"] >= row["cache_read_tokens"] + row["cache_write_tokens"]
         sus = by_session.get(model)
-        mine = [(resp, ev) for resp, ev in responses if (_billed(resp)[0] or "unknown") == model]
+        of_it = [n for by, n in billed.items() if by[0] == model and (sus is not None or by[1] == provider)]
+        assert row["responses"] == sum(of_it)
+        mine = [
+            (r, ev) for r, ev in responses if (_billed(r)[0] or "unknown", r.provider or source) == (model, provider)
+        ]
         if sus is not None:  # the snapshot's input includes its cache
-            assert row["provider"] == source
             assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
                 sum(max(s.input_tokens or 0, (s.cache_read_tokens or 0) + (s.cache_creation_tokens or 0)) for s in sus),
                 sum(s.output_tokens or 0 for s in sus),
@@ -1688,7 +1752,6 @@ def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
                 sum(s.cache_creation_tokens or 0 for s in sus),
             )
         else:
-            assert row["provider"] == (mine[0][0].provider or source)
             assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
                 sum(ev["input_tokens"] or 0 for _, ev in mine),
                 sum(max(0, ev["output_tokens"] or 0) for _, ev in mine),
@@ -1737,7 +1800,7 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
     assert eco["cost_basis"] == ("session" if session_billed else "responses")
 
     # Each model row costs what its responses (or its session snapshot, priced at its totals) cost
-    expected: dict[str, list[CostBreakdown]] = {}
+    expected: dict[tuple[str, str], list[CostBreakdown]] = {}
     for su in conv.session_usage:
         model, creator = parse_model_name(su.model)
         counts = (su.input_tokens, su.output_tokens, su.cache_read_tokens, su.cache_creation_tokens)
@@ -1746,28 +1809,27 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
         cb = compute_cost(
             price, input_tokens=i, output_tokens=o, cache_read_tokens=r, cache_creation_tokens=c, inclusive_input=True
         )
-        expected.setdefault(model or "", []).append(cb)
-    covered = set(expected)
+        expected.setdefault((model or "", source), []).append(cb)
+    covered = {model for model, _ in expected}
     for (resp, _, _), cb in zip(responses, costs, strict=True):
         model = _billed(resp)[0] or "unknown"
         if model not in covered and not (session_billed and model == "unknown"):
-            expected.setdefault(model, []).append(cb)
-    rows = {r["model"]: r for r in folded.model_usage}
+            expected.setdefault((model, resp.provider or source), []).append(cb)
+    rows = {(r["model"], r["provider"]): r for r in folded.model_usage}
     assert set(rows) == set(expected)
-    for model, cbs in expected.items():
-        assert rows[model]["cost"] == _money([cb.total for cb in cbs if cb.total is not None])
 
-    # The economy is the sum of the rows, component by component; unpriced is None, never 0
-    priced = [cb for cbs in expected.values() for cb in cbs if cb.total is not None]
-    for column, part in (
-        ("cost", "total"),
-        ("cost_uncached_input", "uncached_input"),
-        ("cost_cache_read", "cache_read"),
-        ("cost_cache_write", "cache_creation"),
-        ("cost_output", "output"),
-        ("cache_dividend", "cache_dividend"),
-    ):
-        assert eco[column] == _money([getattr(cb, part) for cb in priced])
+    # A row's dollars and the economy's are those of what is priced, component by component; unpriced is None, never 0
+    everything = [cb for cbs in expected.values() for cb in cbs]
+    for told, cbs in ((eco, everything), *((rows[by], cbs) for by, cbs in expected.items())):
+        for column, part in (
+            ("cost", "total"),
+            ("cost_uncached_input", "uncached_input"),
+            ("cost_cache_read", "cache_read"),
+            ("cost_cache_write", "cache_creation"),
+            ("cost_output", "output"),
+            ("cache_dividend", "cache_dividend"),
+        ):
+            assert told[column] == _money([getattr(cb, part) for cb in cbs if cb.total is not None])
     parts = ("cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output")
     if eco["cost"] is not None:
         assert eco["cost"] == pytest.approx(sum(eco[p] for p in parts), abs=1e-5)
@@ -2194,16 +2256,72 @@ def _told(value: Any) -> Iterator[str]:
         yield from [text] if (text := str(value).strip()) else []
 
 
+def _says(*told: Any) -> list[Saying]:
+    return [Saying("m1", "2026-04-01T10:00:00Z", True, tuple(dump_json(one) for one in told))]
+
+
 @given(alone=st.lists(_TOLD, max_size=3), both=st.lists(_TOLD, max_size=3), more=st.lists(_TOLD, max_size=3))
 @settings(max_examples=300, deadline=None)
-def test_what_one_of_two_copies_says_alone_is_every_text_the_other_has_fewer_of(
+def test_what_one_copy_of_a_message_says_alone_is_every_text_the_other_has_fewer_of(
     alone: list[Any], both: list[Any], more: list[Any]
 ) -> None:
     """Whatever the blocks are called and however they are nested, and in any order. It is what is lost with a copy."""
-    one, other = [dump_json(told) for told in (*alone, *both)], [dump_json(told) for told in (*both[::-1], *more)]
-    assert texts_of(one) == Counter([*_told(alone), *_told(both)])
+    one, other = _says(*alone, *both), _says(*both[::-1], *more)
+    assert texts_of(one[0].told) == Counter([*_told(alone), *_told(both)])
     assert said_only_in(one, other) == Counter(_told(alone)) - Counter(_told(more))
-    assert not said_only_in(one, one) and said_only_in(one, []) == texts_of(one)
+    assert not said_only_in(one, one) and said_only_in(one, []) == texts_of(one[0].told)
+
+
+@dataclass(frozen=True)
+class _Copy:
+    parts: tuple[int, ...]  # of what was said in the conversation, those that it has
+    by_itself: bool  # whether each part is a message there; else some follow others in one message
+    said: list[Saying]
+
+
+@st.composite
+def _copies(draw: st.DrawFn) -> tuple[list[str], list[tuple[int, ...]], list[_Copy]]:
+    """What was said in a conversation, one part after another, the parts of each turn, and copies of it, as of a log
+    that was cut, or that goes on: of each turn one has the beginning, or all, or nothing, and what comes first in it
+    may have lost what was before. Parts of an answer that are one message there have the name and the time of the
+    first."""
+    turns, words = [], []
+    for length in draw(st.lists(st.integers(1, 5), min_size=1, max_size=3)):
+        turns.append(tuple(range(len(words), len(words) + length)))
+        words += draw(st.lists(st.sampled_from(["go on", "ok"]), min_size=length, max_size=length))
+    names = [draw(st.sampled_from([None, f"p{i}"])) for i, _ in enumerate(words)]
+    copies = []
+    for _ in range(draw(st.integers(2, 3))):
+        by_itself, said, held = draw(st.booleans()), [], []
+        for turn in turns:
+            start = 0 if held else draw(st.integers(0, len(turn)))
+            has = turn[start : draw(st.integers(start, len(turn)))]
+            held += has
+            for i in has:
+                told = (dump_json({"text": words[i]}),)
+                if i > max(has[0], turn[0] + 1) and not by_itself and draw(st.booleans()):  # no prompt goes on
+                    said[-1] = said[-1]._replace(told=(*said[-1].told, *told))
+                else:
+                    said.append(Saying(names[i], f"2026-04-01T10:00:{i:02d}Z", i == turn[0], told))
+        copies.append(_Copy(tuple(held), by_itself, said))
+    return words, turns, copies
+
+
+@given(drawn=_copies())
+@settings(max_examples=1000, deadline=None)
+def test_what_is_said_twice_is_lost_with_the_copy_that_has_it_twice(
+    drawn: tuple[list[str], list[tuple[int, ...]], list[_Copy]],
+) -> None:
+    """The words say little, and the copies may have them as often as each other. What no other copy has is never
+    missed; and nothing else is named, where the copies begin each turn alike and one has each part by itself."""
+    words, turns, (one, *others) = drawn
+    lost = Counter(words[i] for i in one.parts if not any(i in other.parts for other in others))
+    found = said_only_in(one.said, *(other.said for other in others))
+    assert not lost - found
+    if len(others) == 1 and (one.by_itself or others[0].by_itself):
+        begun = [{min({*turn} & {*copy.parts}, default=None) for copy in (one, *others)} for turn in turns]
+        if all(len(first - {None}) < 2 for first in begun):
+            assert found == lost
 
 
 @given(
@@ -2228,10 +2346,10 @@ def test_what_siftd_0_17_wrote_in_place_of_a_picture_says_nothing(
         picture = {"image_url": f"data:{media};base64,{data}"} if kind == "input_image" else {"source": source}
         log = {"content": [{"type": kind, **picture}, {"type": "text", "text": beside}]}
         old = {"content": [{"type": kind, "source": filtered}, {"type": "text", "text": beside}]}
-    assert not said_only_in([dump_json(old)], [dump_json(log)])
+    assert not said_only_in(_says(old), _says(log))
     assert not texts_of([dump_json(filtered)])
     lacks = {"content": [{"type": kind}, {"type": "text"}]}
-    assert said_only_in([dump_json(old)], [dump_json(lacks)]) == Counter([beside] if beside else [])
+    assert said_only_in(_says(old), _says(lacks)) == Counter([beside] if beside else [])
     alike = {**filtered, "filtered_reason": ["spam"]}
     assert texts_of([dump_json(alike)]) == Counter(["filtered", "base64", media, str(len(data)), "spam"])
 
@@ -2341,7 +2459,7 @@ def test_a_tool_result_reads_the_same_decoded_or_stored(block: dict[str, Any]) -
 
 @given(
     inputs=st.dictionaries(
-        st.sampled_from(["file_path", "path", "Path", "other"]),
+        st.sampled_from(["file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile", "other"]),
         st.sampled_from(
             [
                 "/abs/a.py",
@@ -2366,26 +2484,78 @@ def test_a_tool_result_reads_the_same_decoded_or_stored(block: dict[str, Any]) -
 def test_tool_input_rules_are_total_and_name_absolute_paths(
     inputs: dict[str, Any], workspace: str | None, tool: str, raw: Any
 ) -> None:
-    named = next(
-        (v.strip() for k in ("file_path", "path", "Path") if isinstance(v := inputs.get(k), str) and v.strip()), None
-    )
+    keys = ("file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile")
+    named = next((v.strip() for k in keys if isinstance(v := inputs.get(k), str) and v.strip()), None)
     if named is None:
         want = None
     elif named.startswith("/"):
         want = PurePosixPath(named)
     else:
         want = PurePosixPath(workspace) / named if workspace and workspace.startswith("/") else None
-    got = extract_file_path(inputs, workspace_path=workspace)
-    assert (got is None) == (want is None)
+    read = touched_files("file.read", inputs, workspace_path=workspace)
+    got = next(iter(read), None)
+    assert set(read.values()) <= {"r"} and len(read) == (got is not None) and (got is None) == (want is None)
     if got is not None:
         assert got.startswith("/") and (got == "/" or not got.endswith("/"))
         assert PurePosixPath(got) == want or (got == "/" and str(want) == "//")
     # Total on whatever a decoder hands over
     for value in (raw, {"command": raw}, {"cmd": raw, "skill": raw, "file_path": raw}, None):
         mapping = value if isinstance(value, dict) else None
-        assert extract_file_path(value) is None or str(extract_file_path(value)).startswith("/")
+        for any_tool in (tool, *FILE_TOOLS, *SHELL_TOOLS):
+            assert all(path.startswith("/") for path in touched_files(any_tool, mapping))
         assert shell_tag_for_call(tool, mapping) in AUTO_TAG_VOCABULARY | {None}
         assert is_derivative_tool_call(tool, mapping) in (True, False)
+
+
+_GIVES_A_PATCH: dict[str, tuple[str, str, Callable[[str], dict[str, Any]]]] = {
+    # what gives it, the tool, the folder that its paths start from, and the call
+    "its tool": ("file.edit", "/ws", lambda patch: {"raw": patch}),
+    "opencode": ("file.edit", "/ws", lambda patch: {"patchText": patch}),
+    "no alias": ("apply_patch", "/ws", lambda patch: {"input": patch}),
+    "shell": ("shell.execute", "/ws", lambda patch: {"cmd": f"apply_patch <<'EOF'\n{patch}\nEOF\npytest -q"}),
+    "elsewhere": ("shell.execute", "/other", lambda patch: {"cmd": f"apply_patch '{patch}'", "workdir": "/other"}),
+    "a folder": ("shell", "/a/b c", lambda p: {"command": ["sh", "-c", f'cd /a; cd "b c" && ls; apply_patch "{p}"']}),
+    "words": ("shell", "/ws", lambda patch: {"command": ["apply_patch", patch]}),
+    "a script": ("shell.execute", "/ws", lambda p: {"raw": f"text(await tools.apply_patch({json.dumps(p)}))"}),
+    "unknown folder": ("shell.execute", "", lambda patch: {"cmd": f"cd $TMP && apply_patch <<E\n{patch}\nE"}),
+}
+
+
+@given(
+    sections=st.lists(
+        st.tuples(
+            st.sampled_from(["Add", "Update", "Delete"]),
+            st.sampled_from(["", "", "moved to/"]),
+            st.lists(st.sampled_from(["+x", "-x", " x", "@@ def f():", "+*** Add File: no", " *** Move to: no", ""])),
+        ),
+        max_size=5,
+    ),
+    folders=st.lists(st.sampled_from(["", "/abs/", "src/it's/"]), min_size=5, max_size=5),
+    how=st.sampled_from(sorted(_GIVES_A_PATCH)),
+)
+def test_a_patch_names_the_files_it_changes_however_it_is_given(
+    sections: list[tuple[str, str, list[str]]], folders: list[str], how: str
+) -> None:
+    """Each once: one that is new is written, others are edited, and one that is moved is written where it goes. What
+    stands in the files names none, nor does a command that has a patch in it and does not apply it."""
+    tool, base, call = _GIVES_A_PATCH[how]
+    lines, want = ["*** Begin Patch"], dict[str, str]()
+    for n, ((does, moved, body), folder) in enumerate(zip(sections, folders, strict=False)):
+        path = f"{folder}{n}.py"
+        lines += [f"*** {does} File: {path}", *([f"*** Move to: {moved}{path}"] if moved else []), *body]
+        want[path] = "w" if does == "Add" else "e"
+        if moved:
+            want[f"{moved}{path}"] = "w"
+    patch = "\n".join([*lines, "*** End Patch"])
+    assert touched_files(tool, call(patch), workspace_path="/ws") == {
+        str(PurePosixPath(base or "/") / path): op for path, op in want.items() if base or path.startswith("/")
+    }
+    for command in (
+        f"cat > a.patch <<'EOF'\n{patch}\nEOF",
+        f"rg '{patch}' apply_patch.md",
+        "apply_patch < a.patch",
+    ):
+        assert touched_files("shell.execute", {"command": command}, workspace_path="/ws") == {}
 
 
 @given(
@@ -2542,10 +2712,7 @@ def test_shell_commands_tag_by_category_and_siftd_reads_are_derivative(
     assert shell_tag_for_call(tool, {key: cmd}) == (tag if tool == SHELL_TOOL else None)
     assert shell_tag_for_call(SHELL_TOOL, {key: 7}) is None and shell_tag_for_call(SHELL_TOOL, None) is None
     inputs = {key: f"{cmd} && {asks}".strip(), **({"skill": skill} if skill else {})}
-    reads_siftd = any(p in asks for p in ("siftd ask", "siftd query", "siftd search"))
-    assert is_derivative_tool_call(tool, inputs) == (
-        tool in _SIFTD_READS or (tool == SHELL_TOOL and reads_siftd) or (tool == "skill.invoke" and skill == "siftd")
-    )
+    assert is_derivative_tool_call(tool, inputs) == (tool in _SIFTD_READS or (tool == SHELL_TOOL and asks != ""))
     assert is_derivative_tool_call(tool, {}) == is_derivative_tool_call(tool, None) == (tool in _SIFTD_READS)
 
 
@@ -2667,7 +2834,7 @@ def test_legacy_watermark_digest_is_order_independent_and_sensitive(
     accounts_key=st.sampled_from([None, "/accounts"]),
     legacy_digest=st.sampled_from([None, "00" * 16, "11" * 16]),
     vault_key=st.sampled_from([None, "/vault/a", "/vault/b"]),
-    vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec", True), ("id-1", "sp-1", "/vec", False)]),
+    vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec"), ("id-1", "sp-2", "/vec")]),
 )
 def test_build_stamp_is_order_independent_and_sensitive(
     schema_ver: int,
@@ -2713,18 +2880,82 @@ def test_build_stamp_is_order_independent_and_sensitive(
         ("pricing_sha", f"{pricing_sha}0", "prices"),
         ("ir_version", f"{ir_ver}!", None),
         ("harness_versions", {**harnesses, "extra": 9}, None),
-        ("accounts_key", "/accounts" if accounts_key is None else None, None),
+        ("accounts_key", "/accounts" if accounts_key is None else None, "moved"),
         ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None, "old-database"),
-        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, None),
+        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, "moved"),
         ("vectors_cfg", None if vectors_cfg is not None else ["id-x"], "embeddings"),
     ):
         other = build_stamp(**{**kw, field: alt})
         assert other != stamp and made_otherwise(stamp, other) == said
         # What is told from the index itself is said alone, whatever else changed with it.
         assert made_otherwise(stamp, build_stamp(**{**kw, field: alt, "fold_version": fold_ver + 1})) is None
-    if vectors_cfg is not None:  # the atlas asked for, or not, is no other setting of search by meaning
-        atlas = build_stamp(**{**kw, "vectors_cfg": [*vectors_cfg[:3], not vectors_cfg[3]]})
-        assert made_otherwise(stamp, atlas) is None
+
+
+_NUMBER = st.integers(0, 12)
+_RELEASES = st.builds(
+    lambda numbers, stage, post, dev: ".".join(map(str, numbers)) + stage + post + dev,
+    st.lists(_NUMBER, min_size=1, max_size=3),
+    st.sampled_from(["", "", "a1", "b1", "b2", "rc1", "rc10"]),
+    st.sampled_from(["", "", ".post1"]),
+    st.sampled_from(["", "", ".dev0", ".dev3"]),
+)
+
+
+@given(releases=st.lists(_RELEASES, min_size=2, max_size=6))
+@example(releases=["0.18.0", "0.18.0.dev0", "0.18", "0.18.1", "0.18.0rc1", "0.18.0rc1.dev0", "0.9"])
+def test_releases_are_ordered_as_python_orders_them(releases: list[str]) -> None:
+    for one, other in itertools.product(releases, repeat=2):
+        assert (release_order(one) < release_order(other)) is (Version(one) < Version(other))
+    assert all(release_order(said) < release_order(releases[0]) for said in ("", "main", "0.18.0-dirty"))
+
+
+@st.composite
+def _makers(draw: st.DrawFn) -> dict[str, Any]:
+    """A siftd as its indexes note it: the numbers of its form, its prices, how it reads logs, and the releases."""
+    ascending = st.sampled_from(["0.18.0.dev0", "0.18.0", "0.18.1", "0.19.0"])
+    return {
+        "numbers": (draw(st.integers(4, 5)), draw(st.integers(11, 12))),
+        "prices": draw(st.sampled_from("ab")),
+        "reads": draw(st.sampled_from([1, 2])),
+        "made_by": {"siftd": draw(ascending), "harnesslog": draw(ascending)},
+    }
+
+
+@given(one=_makers(), other=_makers(), here=st.sampled_from([None, "/vault/a"]))
+def test_of_two_siftds_that_share_an_index_one_leaves_it_to_the_other(
+    one: dict[str, Any], other: dict[str, Any], here: str | None
+) -> None:
+    """Else they would make it anew in turns, for as long as both run. Which one goes by what the difference is; where
+    the stores or a person's settings make it, or two releases are the same, neither is newer."""
+
+    def stamp(of: dict[str, Any], vault: str | None) -> str:
+        schema, fold = of["numbers"]
+        common: dict[str, Any] = dict.fromkeys(("legacy_digest", "accounts_key", "vectors_cfg"))
+        made = {"pricing_sha": of["prices"], "ir_version": 1, "harness_versions": {"aider": of["reads"]}}
+        return build_stamp(schema_version=schema, fold_version=fold, vault_key=vault, **made, **common)
+
+    def leaves(own: dict[str, Any], made: dict[str, Any]) -> str | None:
+        schema, fold = made["numbers"]
+        meta = {"schema_version": str(schema), "fold_version": str(fold), "build_stamp": stamp(made, here)}
+        assert made_with_newer(meta, stamp=stamp(own, None), releases=own["made_by"]) in (
+            (None, "siftd") if made["numbers"] > own["numbers"] else (None,)
+        )  # one that does not say who made it goes by its numbers
+        meta["made_by"] = json.dumps(made["made_by"])
+        return made_with_newer(meta, stamp=stamp(own, None), releases=own["made_by"])
+
+    differ = {
+        name: [release_order(maker["made_by"][name]) for maker in (one, other)]
+        for name, what in (("siftd", "prices"), ("harnesslog", "reads"))
+        if one[what] != other[what]
+    }
+    if one["numbers"] != other["numbers"]:
+        assert (leaves(one, other), leaves(other, one)) == (
+            (None, "siftd") if one["numbers"] > other["numbers"] else ("siftd", None)
+        )
+    else:
+        assert leaves(one, other) == next((name for name, (own, made) in differ.items() if made > own), None)
+        ordered = any(own != made for own, made in differ.values())
+        assert bool(leaves(one, other) or leaves(other, one)) is ordered
 
 
 @given(

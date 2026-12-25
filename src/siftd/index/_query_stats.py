@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -13,9 +13,9 @@ from harnesslog.decoders import HARNESSES
 from rawcask import Address
 
 from siftd.ids import parse_target
-from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound, parse_model_name
+from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound
+from siftd.index.folds import COST_COLUMNS
 from siftd.index.ledger import UNREAD, is_news
-from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
 
 _DOW_LABELS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _HARNESS_META = {h.name: h.info for h in HARNESSES}
@@ -23,14 +23,6 @@ _HARNESS_META = {h.name: h.info for h in HARNESSES}
 
 # The session columns the economy totals, in the order it names them.
 _TOKEN_COLUMNS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
-_COST_COLUMNS = (
-    "cost",
-    "cost_uncached_input",
-    "cost_cache_read",
-    "cost_cache_write",
-    "cost_output",
-    "cache_dividend",
-)
 # Token splits only some harnesses report, and the name each goes by in ``detail_tokens_present``.
 _DETAIL_FLAGS = {
     "reasoning_tokens": "reasoning",
@@ -57,39 +49,21 @@ def _sum_opt(values: list[float | None]) -> float | None:
     return _dollars(sum(present)) if present else None
 
 
-@dataclass
-class _ModelStats:
-    model: str
-    sessions: int = 0
-    input_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_creation_tokens: int = 0
-    output_tokens: int = 0
-    priced_input_tokens: int = 0
-    priced_output_tokens: int = 0
-    costs: list[float | None] = field(default_factory=lambda: [None] * 6)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "model": self.model,
-            "conversations": self.sessions,
-            "input_tokens": self.input_tokens,
-            "uncached_input_tokens": max(0, self.input_tokens - self.cache_read_tokens - self.cache_creation_tokens),
-            "cache_read_tokens": self.cache_read_tokens,
-            "cache_creation_tokens": self.cache_creation_tokens,
-            "output_tokens": self.output_tokens,
-            "cost": _dollars(self.costs[0]),
-            "cost_uncached_input": _dollars(self.costs[1]),
-            "cost_cache_read": _dollars(self.costs[2]),
-            "cost_cache_write": _dollars(self.costs[3]),
-            "cost_output": _dollars(self.costs[4]),
-            "cache_dividend": _dollars(self.costs[5]),
-            "priced_input_tokens": self.priced_input_tokens,
-            "priced_output_tokens": self.priced_output_tokens,
-            "priced_token_pct": _pct(
-                self.priced_input_tokens + self.priced_output_tokens, self.input_tokens + self.output_tokens
-            ),
-        }
+def _model_row(r: sqlite3.Row) -> dict[str, Any]:
+    tokens, cache = int(r["input_tokens"]), int(r["cache_read_tokens"]) + int(r["cache_write_tokens"])
+    priced = {f"priced_{side}_tokens": int(r[f"priced_{side}_tokens"]) for side in ("input", "output")}
+    return {
+        "model": r["model"],
+        "conversations": int(r["conversations"]),
+        "input_tokens": tokens,
+        "uncached_input_tokens": max(0, tokens - cache),
+        "cache_read_tokens": int(r["cache_read_tokens"]),
+        "cache_creation_tokens": int(r["cache_write_tokens"]),
+        "output_tokens": int(r["output_tokens"]),
+        **{column: _dollars(r[column]) for column in COST_COLUMNS},
+        **priced,
+        "priced_token_pct": _pct(sum(priced.values()), tokens + int(r["output_tokens"])),
+    }
 
 
 def _scope_clauses(
@@ -274,7 +248,7 @@ def build_stats_economy(
             "SELECT COUNT(*) AS conversations, "
             + ", ".join(f"COALESCE(SUM(s.{c}), 0) AS {c}" for c in _TOKEN_COLUMNS)
             + ", "
-            + ", ".join(f"SUM(e.{c}) AS {c}" for c in _COST_COLUMNS)
+            + ", ".join(f"SUM(e.{c}) AS {c}" for c in COST_COLUMNS)
             + ", COUNT(*) FILTER (WHERE s.total_tokens > 0) AS with_tokens, COUNT(*) FILTER (WHERE e.cost > 0) AS "
             "with_cost, COUNT(*) FILTER (WHERE s.total_tokens > 0 AND e.cost IS NULL) AS without_cost, "
             + ", ".join(detail(c) for c in _DETAIL_FLAGS)
@@ -284,63 +258,34 @@ def build_stats_economy(
         params,
     ).fetchone()
 
-    # A row's input holds its cache tokens, so a cost is linear in the counts and rows that share a price are priced as
-    # one: whole tokens are summed, not thousands of rounded dollars.
-    pricing = PricingTable(load_pricing_reference())
     mu_clauses, mu_params = ([*clauses, "m.model = ?"], [*params, model]) if model is not None else (clauses, params)
     mu_where = f" WHERE {' AND '.join(mu_clauses)}" if mu_clauses else ""
-    by_model_acc: dict[str, _ModelStats] = {}
-    for mr in conn.execute(
-        (
-            "SELECT m.model, m.provider, s.harness_source, m.cost IS NOT NULL AS priced, COUNT(*) AS sessions, "
-            "SUM(m.input_tokens) AS input_tokens, SUM(m.output_tokens) AS output_tokens, SUM(m.cache_read_tokens) AS "
-            "cache_read_tokens, SUM(m.cache_write_tokens) AS cache_write_tokens, SUM(m.cost) AS cost FROM "
-            f"session_model_usage m JOIN sessions s ON s.id = m.session_id{mu_where} GROUP BY 1, 2, 3, 4 ORDER BY 1, "
-            "2, 3, 4"
-        ),
-        mu_params,
-    ):
-        st = by_model_acc.setdefault(mname := str(mr["model"]), _ModelStats(mname))
-        m_in, m_out, m_cr, m_cc = (
-            int(mr[c]) for c in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+    summed = [f"SUM(m.{c}) AS {c}" for c in (*_TOKEN_COLUMNS, *COST_COLUMNS)]
+    priced = [
+        f"COALESCE(SUM(m.{c}) FILTER (WHERE m.cost IS NOT NULL), 0) AS priced_{c}"
+        for c in ("input_tokens", "output_tokens")
+    ]
+    by_model = [
+        _model_row(r)
+        for r in conn.execute(
+            (
+                f"SELECT m.model, COUNT(DISTINCT s.id) AS conversations, {', '.join([*summed, *priced])} FROM "
+                f"session_model_usage m JOIN sessions s ON s.id = m.session_id{mu_where} GROUP BY 1 "
+                "ORDER BY SUM(m.input_tokens + m.output_tokens) DESC, 1"
+            ),
+            mu_params,
         )
-        st.sessions += int(mr["sessions"])
-        st.input_tokens += m_in
-        st.output_tokens += m_out
-        st.cache_read_tokens += m_cr
-        st.cache_creation_tokens += m_cc
-        if mr["priced"]:
-            st.priced_input_tokens += m_in
-            st.priced_output_tokens += m_out
-            canon, creator = parse_model_name(mname)
-            cb = compute_cost(
-                pricing.resolve(canon, provider=mr["provider"], harness_source=mr["harness_source"], creator=creator),
-                input_tokens=m_in,
-                output_tokens=m_out,
-                cache_read_tokens=m_cr,
-                cache_creation_tokens=m_cc,
-                inclusive_input=True,
-            )
-            for idx, val in enumerate(
-                (float(mr["cost"]), cb.uncached_input, cb.cache_read, cb.cache_creation, cb.output, cb.cache_dividend)
-            ):
-                if val is not None:
-                    st.costs[idx] = (st.costs[idx] or 0.0) + val
-
-    sorted_models = sorted(by_model_acc.values(), key=lambda x: (-(x.input_tokens + x.output_tokens), x.model))
+    ]
     if model is None:
         tot_in, tot_out, tot_cr, tot_cc = (int(totals[c]) for c in _TOKEN_COLUMNS)
-        tot_costs = [_dollars(totals[c]) for c in _COST_COLUMNS]
+        tot_costs = [_dollars(totals[c]) for c in COST_COLUMNS]
     else:
         tot_in, tot_out, tot_cr, tot_cc = (
-            sum(getattr(m, k) for m in sorted_models)
+            sum(m[k] for m in by_model)
             for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
         )
-        tot_costs = [_sum_opt([m.costs[i] for m in sorted_models]) for i in range(6)]
-    priced_in, priced_out = (
-        sum(m.priced_input_tokens for m in sorted_models),
-        sum(m.priced_output_tokens for m in sorted_models),
-    )
+        tot_costs = [_sum_opt([m[c] for m in by_model]) for c in COST_COLUMNS]
+    priced_in, priced_out = (sum(m[f"priced_{side}_tokens"] for m in by_model) for side in ("input", "output"))
     in_scope = f" WHERE session_id IN (SELECT s.id FROM sessions s{where_s})" if clauses else ""
     by_tool = [
         {
@@ -406,7 +351,7 @@ def build_stats_economy(
             "with_null_cost": int(totals["without_cost"]),
             "pct_covered": _pct(int(totals["with_cost"]), int(totals["with_tokens"])),
         },
-        "by_model": [m.to_dict() for m in sorted_models],
+        "by_model": by_model,
         "tool_calls": {
             "calls": total_calls,
             "errors": total_errors,

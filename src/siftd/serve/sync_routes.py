@@ -4,25 +4,30 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any, BinaryIO
 
 from litestar import Request, get, post, put
 from litestar.response import Response, Stream
+from rawcask import normalize_device
 
 from siftd.serve.auth import Access, owner_filter, require_write
+from siftd.surface import journal
 from siftd.surface.sync_desk import (
     MAX_PACKED,
     MAX_PARCEL,
     MAX_QUESTION,
     PROTOCOL,
     ExchangeError,
+    Moved,
     SyncDesk,
     refusal_to_json,
 )
 
-_SENT_WITHIN = 300.0  # seconds
+SENT_WITHIN, AT_LEAST = 300.0, 1 << 16  # seconds, and bytes a second that a large chunk may take longer for
 
 
 class Turns:
@@ -37,6 +42,43 @@ class Turns:
         return self._of.setdefault(account, asyncio.Semaphore(2))
 
 
+class Incoming:
+    """What comes in of each push, for the log of what siftd did. A push is one request after the other, and nobody
+    says which is the last: it is over once nothing has come for ``quiet`` seconds."""
+
+    def __init__(self, index_path: Path, *, quiet: float = 15.0) -> None:
+        self._index_path, self._quiet = index_path, quiet
+        self._of: dict[str, tuple[journal.Run, Moved, asyncio.TimerHandle]] = {}
+
+    def came(self, account: str | None, device: str, moved: Moved) -> None:
+        """To be called on the server's event loop."""
+        what = f"receive from {normalize_device(device)}{journal.whose(account)}"
+        run, before, timer = self._of.get(what) or (journal.Run(what, self._index_path), Moved(), None)
+        if timer is not None:
+            timer.cancel()
+        moved += before
+        run.did({"sessions": moved.sessions, "erasures": moved.erasures, "size": moved.size})
+        self._of[what] = run, moved, asyncio.get_running_loop().call_later(self._quiet, self._over, what)
+
+    def refused(self, account: str | None, device: str, why: ExchangeError) -> None:
+        what = f"receive from {normalize_device(device)}{journal.whose(account)}"
+        journal.not_begun(what, journal.why(why), self._index_path)
+
+    def _over(self, what: str) -> None:
+        run, _, timer = self._of.pop(what)
+        timer.cancel()
+        run.write()
+
+    @contextlib.asynccontextmanager
+    async def running(self, _app: Any) -> AsyncIterator[None]:
+        """While the server runs: what has come by its end is said then."""
+        try:
+            yield
+        finally:
+            for what in list(self._of):
+                self._over(what)
+
+
 def refused(_request: Any, exc: Any) -> Response:
     """A refusal, in a form that the machine at the other end raises again."""
     body = refusal_to_json(exc)
@@ -47,10 +89,10 @@ async def _json(request: Request) -> Any:
     """The body, read on another thread: a parcel is megabytes, and everybody else would wait. A machine that falls
     asleep while it sends one keeps its turn no longer than it would wait itself."""
     try:
-        async with asyncio.timeout(_SENT_WITHIN):
+        async with asyncio.timeout(SENT_WITHIN):
             body = await request.body()
     except TimeoutError as exc:
-        raise ExchangeError(f"the request did not arrive in {_SENT_WITHIN:.0f} s") from exc
+        raise ExchangeError(f"the request did not arrive in {SENT_WITHIN:.0f} s") from exc
     try:
         return await asyncio.to_thread(json.loads, body)
     except (ValueError, RecursionError) as exc:
@@ -86,14 +128,19 @@ async def sync_lacking_route(request: Request, sync_desk: SyncDesk, turns: Turns
 
 @post("/api/v1/sync/devices/{name:str}", status_code=200, request_max_body_size=MAX_PARCEL)
 async def sync_receive_route(
-    request: Request, sync_desk: SyncDesk, turns: Turns, name: str, pushed: Callable[[], None]
+    request: Request, sync_desk: SyncDesk, turns: Turns, name: str, pushed: Callable[[], None], incoming: Incoming
 ) -> dict[str, Any]:
     account = owner_filter(request, Access.SYNC)
     require_write(request)
     async with turns.of(account):
-        answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
+        try:
+            answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
+        except ExchangeError as exc:
+            incoming.refused(account, name, exc)
+            raise
     if came_in:
         pushed()
+        incoming.came(account, name, came_in)
     return answer
 
 
@@ -112,14 +159,20 @@ def _pieces(file: BinaryIO) -> Iterator[bytes]:
 
 @put("/api/v1/sync/chunks/{sha256:str}", status_code=204, request_max_body_size=MAX_PACKED)
 async def sync_stage_route(request: Request, sync_desk: SyncDesk, turns: Turns, sha256: str) -> None:
+    """A chunk that a log will name. It has no turn to wait for, and takes nobody else's; one that is left half sent
+    takes room from the others of its account, and for so long only."""
     account = owner_filter(request, Access.SYNC)
     require_write(request)
     arriving = await asyncio.to_thread(sync_desk.arriving, account, sha256)
     try:
-        async for piece in request.stream():
-            await asyncio.to_thread(arriving.write, piece)
+        async with asyncio.timeout(SENT_WITHIN) as sent_by:
+            async for piece in request.stream():
+                await asyncio.to_thread(arriving.write, piece)
+                sent_by.reschedule((sent_by.when() or 0) + len(piece) / AT_LEAST)
         async with turns.of(account):
             await asyncio.to_thread(arriving.keep)
+    except TimeoutError as exc:
+        raise ExchangeError("the chunk did not arrive in time") from exc
     finally:
         arriving.discard()
 

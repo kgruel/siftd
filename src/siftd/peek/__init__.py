@@ -1,7 +1,7 @@
 """Live session introspection (bypasses the disposable index).
 
 Uses ONLY the public ``harnesslog`` API (``discover``, ``open_file``,
-``assemble``, ``Follower``, ``Cursor``, ``harnesslog.decoders.HARNESSES``).
+``assemble``, ``Follower``, ``Cursor``).
 """
 
 from __future__ import annotations
@@ -12,12 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harnesslog import AssemblyError, Cursor, DecodeError, Follower, Harness, SideCache, assemble, discover, open_file
-from harnesslog.decoders import HARNESSES
 from harnesslog.records import PromptRec, Record, ResponseRec, ToolCallRec, ToolResultRec, UsageRec
 from harnesslog.tree import ContentBlock, Conversation, Response
 
 from siftd.ids import canonical_sid, parse_session_ref, session_id, session_ref
 from siftd.paths import local_tz
+
+RECENT = 7200.0  # seconds since a session went on, up to which it counts as one that runs now
+LAST_TURNS = 5  # of a session that are read, where nobody says how many
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class LiveSession:
     model: str | None = None
     branch: str | None = None
     turns: int = 0
+    last_at: str | None = None  # when the last prompt or reply was, as the log says it
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,7 @@ def decode_file(
             sid_hash = session_id(ref)
         except ValueError:
             continue
+        said_at = [at for p in conv.prompts for at in (p.timestamp, *(r.timestamp for r in p.responses)) if at]
         models = [r.model for r in (*conv.preamble, *(r for p in conv.prompts for r in p.responses)) if r.model]
         out.append(
             (
@@ -193,6 +197,7 @@ def decode_file(
                     model=models[-1] if models else None,
                     branch=conv.branch,
                     turns=conv.turn_count,
+                    last_at=said_at[-1] if said_at else None,
                 ),
                 conv,
             )
@@ -201,22 +206,22 @@ def decode_file(
 
 
 def list_live_sessions(
+    harnesses: Iterable[Harness],
     *,
-    harnesses: tuple[Harness, ...] | None = None,
     limit: int = 20,
     roots: Mapping[str, Iterable[Path]] | None = None,
     workspace: str | None = None,
     branch: str | None = None,
     since_seconds: float | None = None,
 ) -> list[LiveSession]:
-    """Discover and summarize active/recent session files directly from harness roots."""
+    """Discover and summarize the active and recent session files of ``harnesses`` (:func:`siftd.config.harnesses`),
+    directly from their folders."""
     if limit <= 0:
         return []
-    selected = harnesses if harnesses is not None else HARNESSES
     cutoff = time.time() - since_seconds if since_seconds is not None else None
 
     candidates: list[tuple[float, Harness, Path]] = []
-    for harness in selected:
+    for harness in harnesses:
         if roots is not None and harness.name not in roots:
             continue
         for path in discover(harness, roots[harness.name] if roots is not None else None):
@@ -248,18 +253,19 @@ def list_live_sessions(
 
 def find_live_session(
     prefix: str,
+    harnesses: Iterable[Harness],
     *,
-    harnesses: tuple[Harness, ...] | None = None,
     roots: Mapping[str, Iterable[Path]] | None = None,
+    since_seconds: float | None = None,
 ) -> tuple[Harness, LiveSession] | None:
-    """Resolve a session ID, canonical ref, raw sid, or unique prefix on disk."""
+    """Resolve a session ID, canonical ref, raw sid, or unique prefix on disk; with ``since_seconds``, among the
+    sessions that went on since then alone, which is much faster."""
     needle = prefix.strip()
     if not needle:
         return None
-    selected = harnesses if harnesses is not None else HARNESSES
-    by_name = {h.name: h for h in selected}
+    by_name = {h.name: h for h in harnesses}
     exact, prefixed = [], []
-    for sess in list_live_sessions(harnesses=selected, limit=10_000, roots=roots):
+    for sess in list_live_sessions(by_name.values(), limit=10_000, roots=roots, since_seconds=since_seconds):
         _, raw_sid = parse_session_ref(sess.canonical_ref)
         keys = (sess.session_id, sess.canonical_ref, raw_sid, sess.path.stem)
         if needle in keys:
@@ -327,6 +333,8 @@ def follow_live_session(
 
 
 __all__ = [
+    "LAST_TURNS",
+    "RECENT",
     "AmbiguousSessionError",
     "FollowTurn",
     "LiveSession",

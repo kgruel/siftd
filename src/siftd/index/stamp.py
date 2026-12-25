@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -21,10 +23,11 @@ from siftd.pricing import PriceEntry
 # 9: and the logs that could not be read, which are left out.
 # 10: what a conversation says after it was erased together with what was imported of it.
 # 11: no cost, and not $0, for what states no token counts.
-# 12: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
+# 12: siftd:derivative for each command and MCP tool that reads other conversations, and not for the skill.
+# 13: the files that a patch names, and those that OpenCode and Antigravity name their own way.
+# 14: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
 #     siftd.db say of its repository; and an event without an id of its own goes by its time, no longer by its place.
-# 13: what came from a server that is sent some projects only comes after every other copy, and is a column.
-# 14: which has the name of that server.
+#     What came from a server that is sent some projects only comes after every other copy, and says which that was.
 FOLD_VERSION = 14
 
 
@@ -112,23 +115,65 @@ def build_stamp(
 
 
 #: Why an update makes the whole index, of what nobody can tell without beginning it.
-WholeReason = Literal["prices", "embeddings", "old-database", "many-logs"]
+WholeReason = Literal["moved", "prices", "embeddings", "old-database", "many-logs"]
 
 
 def made_otherwise(made_from: str, now: str) -> WholeReason | None:
-    """What makes ``made_from``, the build stamp of an index, no longer the stamp of what there is ``now``: prices, how
-    search by meaning is set up, or siftd.db. None where they agree, or differ in what is told from the index itself
-    (another siftd, another harnesslog) or in none of these, as where only the atlas is asked for or not."""
+    """What makes ``made_from``, the build stamp of an index, no longer the stamp of what there is ``now``: where the
+    vault or the accounts are, prices, how search by meaning is set up, or siftd.db. None where they agree, or differ in
+    what is told from the index itself (another siftd, another harnesslog). Where the folders are comes first: with them
+    goes what is beside them."""
     was, is_ = json.loads(made_from), json.loads(now)
     differs = {key for key in was.keys() | is_.keys() if was.get(key) != is_.get(key)}
     if differs & {"schema_version", "fold_version", "harness_versions"}:
         return None
+    if differs & {"vault_key", "accounts_key"}:
+        return "moved"
     if "pricing_digest" in differs:
         return "prices"
-    before, after = ((stamp.get("vectors_cfg") or [])[:3] for stamp in (was, is_))  # the fourth is the atlas
-    if before != after:
+    if "vectors_cfg" in differs:
         return "embeddings"
     return "old-database" if "legacy_watermark" in differs else None
+
+
+_RELEASE = re.compile(r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?")
+
+
+def release_order(version: str) -> tuple[Any, ...]:
+    """A key by which versions sort as they were released: ``0.18.0.dev0``, ``0.18.0rc1``, ``0.18.0``, ``0.18.1``. What
+    is written in no such way comes before them all."""
+    if (found := _RELEASE.fullmatch(version)) is None:
+        return ()
+    numbers, stage, nth, post, dev = found.groups()
+    counted = [int(number) for number in numbers.split(".")]
+    while counted and counted[-1] == 0:
+        counted.pop()  # 0.18 is 0.18.0
+    before = (0, stage, int(nth)) if stage else (-1 if dev and not post else 1, "", 0)
+    return tuple(counted), before, int(post) if post else -1, int(dev) if dev else math.inf
+
+
+def made_with_newer(
+    made: Mapping[str, str], *, stamp: str, releases: Mapping[str, str]
+) -> Literal["siftd", "harnesslog"] | None:
+    """Whether an index, by its ``index_meta``, was ``made`` with a newer siftd or harnesslog than those whose
+    ``stamp`` and ``releases`` are given, and is therefore another than they would make. They leave it as it is: if
+    they made it anew, the newer would do so in turn, for as long as both run.
+
+    The tables and what is in them have numbers that only grow. Other prices, and another reading of the logs, have no
+    order, so there the release decides that brought them; a ``stamp`` that does not have them does not ask. What a
+    person or a store makes different is nobody's.
+    """
+    own, theirs = json.loads(stamp), json.loads(made.get("build_stamp") or "{}")
+    numbers = [(int(said["schema_version"]), int(said["fold_version"])) for said in (made, own)]
+    if numbers[0] != numbers[1]:
+        return "siftd" if numbers[0] > numbers[1] else None
+    by = json.loads(made.get("made_by") or "{}")
+    brought: dict[str, Literal["siftd", "harnesslog"]] = {"pricing_digest": "siftd", "harness_versions": "harnesslog"}
+    for what, name in brought.items():
+        differs = what in own and theirs.get(what) != own[what]
+        if differs and release_order(by.get(name, "")) > release_order(releases[name]):
+            return name
+    return None
 
 
 def source_fingerprint(

@@ -11,7 +11,7 @@ from typing import Any, BinaryIO
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Arriving, ExchangeError, Store
+from siftd.capture.exchange import Arriving, ExchangeError, Moved, Store
 from siftd.capture.wire import (
     MAX_PACKED,
     MAX_PARCEL,
@@ -31,6 +31,7 @@ __all__ = [
     "MAX_QUESTION",
     "PROTOCOL",
     "ExchangeError",
+    "Moved",
     "SyncDesk",
     "refusal_to_json",
 ]
@@ -42,10 +43,12 @@ class SyncDesk:
     def __init__(self, *, vault_dir: Path, annotations_dir: Path, accounts_dir: Path, device: str) -> None:
         self._own = vault_dir, annotations_dir
         self._accounts_dir, self._device = accounts_dir, normalize_device(device)
+        self._stores: dict[str | None, Store] = {}
 
     def _store(self, account: str | None) -> Store:
+        """One for each account, however many of its machines push at once: it knows what arrives of them all."""
         vault, annotations = self._own if account is None else account_dirs(self._accounts_dir, account)
-        return Store(vault, annotations, self._device)
+        return self._stores.setdefault(account, Store(vault, annotations, self._device))
 
     def devices(self, account: str | None) -> dict[str, Any]:
         store = self._store(account)
@@ -63,8 +66,8 @@ class SyncDesk:
             return parcel_to_json(parcel)
         return {"tails": []}
 
-    def receive(self, account: str | None, device: str, raw: Any) -> tuple[dict[str, Any], bool]:
-        """Take a parcel in, or name the chunks that have to come first; and whether it was taken in.
+    def receive(self, account: str | None, device: str, raw: Any) -> tuple[dict[str, Any], Moved | None]:
+        """Take a parcel in, or name the chunks that have to come first; and what came in, if anything did.
 
         No machine writes a log of the server's name: what is said there the server said, whom it was signed in as
         included.
@@ -74,10 +77,11 @@ class SyncDesk:
                 f"this server writes under the name {self._device!r} itself: give your machine another ([device] name "
                 "in its config.toml)"
             )
-        store = self._store(account)
-        parcel = store.without_lies(parcel_from_json(raw))
-        lacking = store.receive(device, parcel)
-        return {"lacking": list(lacking)}, bool(parcel.tails) and not lacking
+        parcel = parcel_from_json(raw)
+        lacking = self._store(account).receive(device, parcel)
+        size = sum(len(tail.data) for tail in parcel.tails)
+        came_in = Moved.of(normalize_device(device), parcel, size) if parcel.tails and not lacking else None
+        return {"lacking": list(lacking)}, came_in
 
     def open_chunk(self, account: str | None, sha256: str) -> BinaryIO:
         return self._store(account).open_chunk(sha256)

@@ -815,7 +815,7 @@ component CoreTray
             text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
               top=(wide ? `calc(${b.top * 100}% - 6px)` : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") hover=arm
-            role="group" aria-label=(total == 0 ? "Turns" : `${grouped(total)} ${total == 1 ? "turn" : "turns"}. You are at turn ${grouped(turnAt + 1)}`) testId="core"
+            role="group" aria-label=(total == 0 ? "Turns" : `${grouped(total)} ${total == 1 ? "turn" : "turns"}. You are at turn ${grouped(turnAt)}`) testId="core"
             if armedFor == id
               for b in beds key=b.key
                 view press=toTurn(b.first) class=(wide ? Bed : BedAcross) flex-grow=b.weight title=b.label testId=`bed-${b.first}`

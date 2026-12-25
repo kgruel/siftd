@@ -11,7 +11,6 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 from __future__ import annotations
 
 import shlex
-import sys
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -23,13 +22,18 @@ from rawcask.address import disk_name
 
 from siftd.annotations import lines_of_other_kinds
 from siftd.capture.vault import NotCaptured, find_erased_copies
-from siftd.index import IndexBusyError, StoresGoneError, require_stores
-from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
+from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
-from siftd.paths import account_dirs, list_accounts
+from siftd.keys import misread
+from siftd.paths import account_dirs, config_file, list_accounts, pricing_override_file
+from siftd.pricing import prices_as_of
+from siftd.surface.journal import last_runs
 from siftd.surface.render import counted
+from siftd.surface.skill import skill_file, skill_folders, skill_state
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
 _EXAMPLES = 5  # logs that a line of an ingest names
@@ -38,6 +42,8 @@ _OWN = "this machine"  # its own store, where a finding needs a name for it
 _INDEX_NOTES = {
     "missing": "there is no index at {path} yet: `siftd ingest` makes it",
     "unreadable": "the index at {path} cannot be read: `siftd ingest` mends it, or makes it anew",
+    "newer": "the index at {path} was made with {newer}, and this one leaves it as it is: `siftd upgrade` upgrades "
+    "this one, and `siftd rebuild` would make the index anew in the older form",
     "other-siftd": "the index at {path} was made by another version of siftd, and this one answers nothing from it: "
     "`siftd ingest` makes it anew",
     "other-harnesslog": "the index was made with another harnesslog than the one installed now, {version}, which reads "
@@ -60,6 +66,7 @@ _HOW_LONG = "With thousands of conversations this takes many minutes."
 
 # Why an update in place gives up and the whole index is made (`update_index` says which).
 _OTHERWISE: Mapping[WholeReason, str] = {
+    "moved": "The vault or the folder of accounts is another than the index was made from: making the index anew.",
     "prices": "Prices have changed: working out the costs anew.",
     "embeddings": "Search by meaning is not set up as it was when the index was made: making the index anew.",
     "old-database": "siftd.db, the database of siftd 0.17, is not as it was: making the index anew.",
@@ -78,16 +85,22 @@ def why_the_whole_index(reason: WholeReason, *, legacy_db: Path | None) -> str:
     return _announced(_OTHERWISE[reason], legacy_db)
 
 
-def before_the_whole_index(index_path: Path, *, legacy_db: Path | None, captures: bool) -> str | None:
+def before_the_whole_index(
+    index_path: Path, *, legacy_db: Path | None, captures: bool, over_newer: bool = False
+) -> str | None:
     """What a person is told before an ingest, or a rebuild (which captures nothing), makes the whole index, and why;
-    None where it does not. ``legacy_db``: the siftd.db it reads, if it reads one."""
+    None where it does not. ``legacy_db``: the siftd.db it reads, if it reads one. ``over_newer``: whether it makes one
+    in the place of an index that a newer siftd made."""
     try:
-        standing = get_index_state(index_path).standing
+        index = get_index_state(index_path)
     except IndexBusyError:
         return None  # the work itself says so
-    if standing not in _WHOLE:
+    if index.newer is not None and over_newer:
+        why, what = f"The index was made with {index.newer.made_with}", "making it anew in the older form"
+    elif index.standing in _WHOLE:
+        why, what = _WHOLE[index.standing]
+    else:
         return None
-    why, what = _WHOLE[standing]
     what = what.format(logs="them" if captures else "the captured logs", old=" and from siftd.db" if legacy_db else "")
     first = "capturing the logs, then " if captures else ""
     return _announced(f"{why.format(version=harnesslog.__version__)}: {first}{what}.", legacy_db)
@@ -120,16 +133,25 @@ def _named(what: Sequence[str]) -> str:
 
 def unread(logs: Sequence[UnreadLog]) -> Remainder:
     """The line of an ingest: what may be done about them stands in the answer of ``siftd doctor``."""
-    which = _named([f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs])
+    named = tuple(f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs)
     what = f"{counted(len(logs), 'log')} cannot be read and {'is' if len(logs) == 1 else 'are'}"
-    note = f"{what} left out of the index: {which}. `siftd doctor` says what may help"
-    return Remainder(kind="log-unread", note=note, count=len(logs))
+    note = f"{what} left out of the index: {_named(named)}. `siftd doctor` says what may help"
+    return Remainder(kind="log-unread", note=note, count=len(logs), ids=named)
 
 
 def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
-    which = _named([f"{log.path} ({log.kind})" for log in logs])
-    note = f"{counted(len(logs), 'log')} could not be captured: {which}"
-    return Remainder(kind="log-not-captured", note=note, count=len(logs))
+    named = tuple(f"{log.path} ({log.kind})" for log in logs)
+    note = f"{counted(len(logs), 'log')} could not be captured: {_named(named)}"
+    return Remainder(kind="log-not-captured", note=note, count=len(logs), ids=named)
+
+
+def no_such_keys(config_path: Path | None) -> Iterator[Remainder]:
+    """The line of an ingest where the config sets what siftd does not have: what to do instead stands in the answer of
+    ``siftd doctor``."""
+    if keys := list(not_read(config_path)):
+        what = f"{config_path or config_file()} sets {counted(len(keys), 'key')} that siftd does not have"
+        note = f"{what}: {_named(keys)}. `siftd doctor` says what to do instead"
+        yield Remainder(kind="config-keys", note=note, count=len(keys))
 
 
 def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
@@ -149,12 +171,37 @@ def after_the_first_index(count: int, legacy_db: Path, *, captured: bool) -> Rem
     return Remainder(kind="old-database", note=note)
 
 
-def how_to_upgrade() -> str:
-    """The command that brings a newer harnesslog in where this siftd is installed."""
-    where = Path(sys.prefix).as_posix()
-    if "/uv/tools/" in where:
-        return "uv tool upgrade siftd"
-    return f"{'pipx runpip siftd' if '/pipx/venvs/' in where else 'pip'} install --upgrade harnesslog"
+def _older_skills() -> Iterator[Remainder]:
+    """The skill that another siftd wrote, where siftd was upgraded without `siftd upgrade`."""
+    for path in (skill_file(folder) for folder in skill_folders() if skill_state(folder) == "older"):
+        note = f"{path} tells agents how to use another version of siftd: `siftd install skill` brings it up to date"
+        yield Remainder(kind="skill-older", note=note)
+
+
+def _harness_settings(config_path: Path | None) -> tuple[list[str], list[Remainder]]:
+    """The harnesses that config.toml turns off, and what it says of any and does not come to what was meant."""
+    kind, where = "harness-settings", config_path or config_file()
+    try:
+        settings = harness_settings(config_path)
+    except ValueError as exc:
+        return [], [Remainder(kind=kind, note=f"{exc}. Until that is mended no log is taken in")]
+    said = []
+    for name, setting in settings.items():
+        for folder in setting.folders if setting.enabled else ():
+            if not folder.exists():
+                note = f"{folder} is not there: adapters.{name}.locations in {where} names it"
+                said.append(Remainder(kind=kind, note=note))
+    for name in sorted(WEB_CHATS & load_config(config_path).get("adapters", {}).keys()):
+        note = f"adapters.{name} in {where} is read by nothing: siftd does not take in what is said on web pages yet"
+        said.append(Remainder(kind=kind, note=note))
+    return sorted(name for name, setting in settings.items() if not setting.enabled), said
+
+
+def _makes_vectors(config_path: Path | None) -> bool:
+    try:
+        return embeds_new(config_path)
+    except ValueError:  # which is a finding of its own
+        return True
 
 
 def examine(
@@ -165,14 +212,24 @@ def examine(
     accounts_dir: Path | None,
     legacy_db: Path | None,
     device: str,
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
     """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``logs_left_out``, ``not_recognized`` and
-    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
+    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of,
+    ``turned_off`` names the harnesses that config.toml says to leave alone, ``unknown_keys`` what it sets and siftd
+    does not have, most of it of siftd 0.17, and ``unpriced`` the models that have tokens and no price: none of these is
+    a fault. ``last_runs`` is what the log of what siftd did says of each command, and empty where there is no log."""
     index = get_index_state(index_path)
     findings = []
-    if index.standing in _INDEX_NOTES:
-        note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__)
-        findings.append(Remainder(kind=f"index-{index.standing}", note=note))
+    try:
+        refuse_early(index_path)
+    except NotAnIndexError as exc:
+        findings.append(Remainder(kind="not-an-index", note=str(exc)))
+    else:
+        if index.standing in _INDEX_NOTES:
+            newer = index.newer.made_with if index.newer else ""
+            note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__, newer=newer)
+            findings.append(Remainder(kind=f"index-{index.standing}", note=note))
     try:
         require_stores(
             index_path,
@@ -187,16 +244,36 @@ def examine(
         if index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
+    if (waiting := index.without_vectors) and _makes_vectors(config_path):
+        note = f"{counted(waiting, 'conversation')} cannot be found by meaning yet, only by words"
+        note += ": `siftd ingest --embed` has the vectors made, or says what is in the way"
+        findings.append(Remainder(kind="no-vectors", note=note))
+    findings += _older_skills()
+    turned_off, said = _harness_settings(config_path)
+    findings += said
+    config, where = load_config(config_path), config_path or config_file()
+    findings += [Remainder(kind="config-value", note=f"{key} in {where}: {no}") for key, no in misread(config).items()]
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]
     return {
         "ok": not index.unread and not unknown and not findings,
         "index": {"path": str(index_path), "standing": index.standing},
-        "harnesslog": {"version": harnesslog.__version__, "upgrade": how_to_upgrade(), "issues": HARNESSLOG_ISSUES},
+        "harnesslog": {"version": harnesslog.__version__, "upgrade": "siftd upgrade", "issues": HARNESSLOG_ISSUES},
         "logs_left_out": [_unread_log(log, vault_dir, accounts_dir) for log in index.unread],
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
+        "turned_off": turned_off,
+        "unknown_keys": {
+            "config": str(where),
+            "keys": [{"key": key, "note": note} for key, note in not_read(config_path).items()],
+        },
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
+        "last_runs": last_runs(index_path),
+        "unpriced": {
+            "models": list(index.unpriced),
+            "prices_as_of": prices_as_of(),
+            "own_prices": str(pricing_override_file()),
+        },
     }
 
 
@@ -244,12 +321,12 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
         dirs = store_dirs(account, own=own, accounts_dir=accounts_dir)
         try:
             look_over(account or _OWN, dirs, server=server)
-            copies = list(_erased_copies(account, dirs.vault))
+            found = [*_missing_parts(account, dirs.vault, index), *_erased_copies(account, dirs.vault)]
             newer = lines_of_other_kinds(dirs.annotations) if dirs.annotations is not None else {}
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
             continue
-        yield from copies
+        yield from found
         if newer:
             yield _of_a_newer_siftd(account, newer)
         if account is not None and index.accounts is not None and account not in index.accounts:
@@ -266,6 +343,21 @@ def _unreadable(account: str | None, why: str, *, still_there: bool) -> Remainde
         note = f"the next `siftd ingest` takes everything of {account} out of the index, until this is mended: {why}"
         return Remainder(kind="account-unreadable", note=note)
     return left_out(account, why)
+
+
+def _missing_parts(account: str | None, vault_dir: Path | None, index: IndexState) -> Iterator[Remainder]:
+    """What the next index will be without, and what the answer does not name as left out of this one already."""
+    said = {(log.owner, log.at) for log in index.unread}
+    with reading(account or _OWN, vault_dir):
+        logs = [str(at) for at in lacking_a_part(vault_dir) if (account, at) not in said]
+    if logs and vault_dir is not None:
+        whose, what = f"{account}: " if account else "", f"a part of {counted(len(logs), 'log')}"
+        still = " Until the index is made anew, it has what is lost." if index.standing == "current" else ""
+        note = (
+            f"{whose}{what} is not in the vault any more: {_named(logs)}.{still} Copy what is missing in "
+            f"{vault_dir / 'chunks'} from a backup, where the files have the same names"
+        )
+        yield Remainder(kind="chunk-missing", note=note, count=len(logs))
 
 
 def _of_a_newer_siftd(account: str | None, kinds: Mapping[str, int]) -> Remainder:

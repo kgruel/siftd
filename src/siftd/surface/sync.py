@@ -13,15 +13,16 @@ from dataclasses import dataclass, field
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, offered, pull, push, source_of
-from siftd.capture.vault import classify_vault_source, received_logs
+from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, holds_conversation, offered, pull, push
+from siftd.capture.vault import received_logs
 from siftd.ids import session_id
 from siftd.index import require_stores
 from siftd.index.projects import KNOWN
 from siftd.index.query import CapturedLog, OwnConversation, captured_logs
+from siftd.keys import EVERYTHING
 from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext
-from siftd.surface.remote import EVERYTHING, Remote, RemoteError
+from siftd.surface.remote import Remote, RemoteError
 
 #: Harnesses that keep the sessions of every project in one file, a database.
 _EVERY_PROJECT_IN_ONE = frozenset({"opencode"})
@@ -69,6 +70,7 @@ class Pushed:
     left_out: tuple[LeftOut, ...]
     choice: Choice | None = None
     dry_run: bool = False
+    erasures: int = 0  # that the server heard of
     not_own: Mapping[str, int] = field(default_factory=dict)  # by the server that alone says they are this machine's
 
 
@@ -84,7 +86,7 @@ class Pulled:
     not_heard: int = 0  # how often it says which project something is in
     in_our_name: int = 0  # tags in this machine's name that this machine did not give
     not_theirs: int = 0  # sessions that it has more of
-    # Nor does it erase what it was not sent; and no server erases what this machine has yet to capture.
+    # Nor does it erase what it was not sent.
     not_erased: int = 0
 
 
@@ -153,21 +155,12 @@ def choose(
     )
 
 
-def _holds_conversation(log: str) -> bool:
-    layout = classify_vault_source(source_of(log)) if log.startswith("sources/") else None
-    return layout is not None and layout.holds_conversation
-
-
-def _sessions(moved: Moved) -> int:
-    return sum(_holds_conversation(log) for _, log in moved.logs)
-
-
 def _not_own(ours: Store) -> dict[str, int]:
     """How many conversations are here in this machine's name because a server says so that is sent some projects, by
     that server. Nobody is sent these (:func:`siftd.capture.exchange.offered`)."""
     here = ours.logs_of(ours.device) if (received := received_logs(ours.vault)) else {}
     noted = (
-        received.get((ours.device, source)) for source, logs in here.items() for log in logs if _holds_conversation(log)
+        received.get((ours.device, source)) for source, logs in here.items() for log in logs if holds_conversation(log)
     )
     return dict(sorted(Counter(server for server in noted if server).items()))
 
@@ -191,12 +184,19 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         choice = choose(logs, conversations, remote.push, device=ours.device, server=remote.name)
     chosen = choice.chosen if choice else None
     if dry_run:
-        tails = [(device, tail) for device, parcel in offered(ours, side, chosen) for tail in parcel.tails]
-        moved = Moved(sum(len(tail.data) for _, tail in tails), logs=frozenset((d, tail.log) for d, tail in tails))
+        moved = Moved()
+        for one in offered(ours, side, chosen):
+            if isinstance(one, LeftOut):
+                moved += Moved(left_out=(one,))
+            else:
+                device, parcel = one
+                moved += Moved.of(device, parcel, sum(len(tail.data) for tail in parcel.tails))
     else:
         moved = push(ours, side, chosen)
     not_own = _not_own(ours) if remote.push == EVERYTHING else {}
-    return Pushed(remote.name, _sessions(moved), moved.size, moved.left_out, choice, dry_run, not_own)
+    return Pushed(
+        remote.name, moved.sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own=not_own
+    )
 
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
@@ -205,4 +205,4 @@ def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
     moved = pull(own_store(ctx), side, sent_some=None if remote.push == EVERYTHING else remote.name)
     erased = tuple(erased_logs(ctx.vault_dir, moved.erased))
     refused = moved.not_heard, moved.in_our_name, moved.not_theirs, moved.not_erased
-    return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased, *refused)
+    return Pulled(remote.name, moved.sessions, moved.size, moved.left_out, erased, *refused)

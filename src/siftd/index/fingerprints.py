@@ -4,6 +4,7 @@ an account, whole, or one log of it."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -229,13 +230,12 @@ def compute_build_stamp(
     accounts_dir: Path | None,
     vectors_dir: Path | None,
     embedder: Embedder | None,
-    build_atlas: bool,
 ) -> str:
     """Gather global build inputs from the environment and compute the pure build stamp."""
     vectors_cfg: list[Any] | None = None
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
-        vectors_cfg = [store.identity, store.space, str(vectors_dir.resolve()), bool(build_atlas)]
+        vectors_cfg = [store.identity, store.space, str(vectors_dir.resolve())]  # not the atlas: it is added in place
     return build_stamp(
         schema_version=idx_schema.INDEX_SCHEMA_VERSION,
         fold_version=FOLD_VERSION,
@@ -311,8 +311,11 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
         )
         if unknown is None and erased_source(logs[key]) is None:
             said[key] = item.said
-    # An older generation may be what was erased from, which the current one does not show.
-    fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
+    for key in [key for key, log in logs.items() if log.cut]:
+        # An older generation may be what was erased from, which the current one does not show. Nor does it show what
+        # stands in for a chunk with something erased in it, which is another once the chunk itself comes in.
+        read_from = hashlib.sha256("".join(sorted(said.get(key, ()))).encode()).hexdigest()
+        fingerprints[key] = f"{fingerprints[key]}:cut:{read_from[:16]}"
     fingerprints |= {
         key: f"{fingerprints[key]}{_RECEIVED}{log.received}" for key, log in logs.items() if log.received is not None
     }
@@ -328,6 +331,21 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
     if any(log.generation and log.generation.chunks and erased_source(log) is None for log in logs.values()):
         require_vault(vault_dir)
     return VaultScan(logs, fingerprints)
+
+
+def lacking_a_part(vault_dir: Path | None) -> Iterator[Address]:
+    """The logs that the next index will be without, as a part of them is not in the vault any more. An ingest does not
+    meet that: what the vault has noted of the log is as it was, so it is not read again, and what the index has of it
+    stays. A backup looks at every part of every generation (:func:`siftd.capture.vault.parts_read`)."""
+    if vault_dir is None or not (vault_dir / "vault.json").is_file():
+        return
+    vault = Reader(vault_dir)
+    for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
+        gens = [item.generation, item.facts_generation, *(gen for _, gen in item.side_generations)]
+        parts = (sha for gen in gens if gen is not None for sha in cap_vault.parts_of(vault, gen))
+        with contextlib.suppress(VaultError, OSError):  # what is damaged is met again by who reads the log
+            if item.generation is not None and any(sha is None or kept_of(vault, sha) is None for sha in parts):
+                yield item.generation.address
 
 
 def was_received(fingerprint: str) -> bool:

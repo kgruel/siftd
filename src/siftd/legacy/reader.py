@@ -89,11 +89,25 @@ class _Lookups:
     tools: dict[str, str]
 
 
+class Connection(sqlite3.Connection):
+    """One on which a damaged file is always a :class:`sqlite3.DatabaseError`. Where the damage is to the table that
+    says which tables there are, SQLite quotes what it finds there; and when that is not UTF-8, Python cannot read the
+    message, and raises a ``UnicodeDecodeError`` in place of the error."""
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        try:
+            return super().execute(sql, parameters)
+        except UnicodeDecodeError as exc:
+            damaged = sqlite3.DatabaseError("malformed database schema")
+            damaged.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+            raise damaged from exc
+
+
 def open_legacy_ro(db_path: Path | None) -> sqlite3.Connection:
     """Single door for legacy v16 SQLite connections: strictly read-only over the file at ``db_path``, or without one
     to an empty database in memory, which is how :mod:`siftd.legacy.rows` reads rows that were taken out of one."""
     at = f"file:{quote(str(db_path.resolve()), safe='/')}?mode=ro" if db_path is not None else ":memory:"
-    conn = sqlite3.connect(at, uri=True, check_same_thread=False)
+    conn = sqlite3.connect(at, uri=True, check_same_thread=False, factory=Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON")
     conn.execute("PRAGMA busy_timeout = 5000")

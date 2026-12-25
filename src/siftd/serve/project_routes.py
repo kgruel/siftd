@@ -19,6 +19,7 @@ from siftd.ids import folder_ref, repository_ref
 from siftd.index.query import AmbiguousPrefixError, list_projects
 from siftd.index.tagmut import say_project, tag_project
 from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.surface import journal
 
 
 @get("/api/v1/projects", sync_to_thread=True)
@@ -55,10 +56,22 @@ def _texts(body: dict[str, Any], key: str) -> list[str]:
     return said
 
 
-async def _said(say: Callable[[], dict[str, Any]], pushed: Callable[[], None]) -> dict[str, Any] | Response:
-    """Do it, and have the rest of the index follow in its own time: the atlas goes by projects too."""
+async def _said(
+    say: partial[dict[str, Any]], pushed: Callable[[], None], *, of_tags: bool = False
+) -> dict[str, Any] | Response:
+    """Do it, and have the rest of the index follow in its own time: the atlas goes by projects too. A project's name is
+    no secret in the log of what siftd did, and what it is tagged is."""
+    project = say.keywords["project"]
+
+    def logged() -> dict[str, Any]:
+        what = "tag" if of_tags else "project" if project is None else f"project {project}"
+        with journal.run(what, say.keywords["index_path"]) as run:
+            told = say()
+            run.did(told if of_tags else {"said_of": told["changed"], "moved": told["moved"]})
+        return told
+
     try:
-        told = await asyncio.to_thread(say)
+        told = await asyncio.to_thread(logged)
     except PermissionError as exc:
         raise PermissionDeniedException(str(exc)) from exc
     except AmbiguousPrefixError:  # Answered by the app, with what the name fits.
@@ -130,7 +143,7 @@ async def project_tags_route(
         action=action,
         only_of=only_of,
     )
-    return await _said(say, pushed)
+    return await _said(say, pushed, of_tags=True)
 
 
 PROJECT_ROUTES = (projects_route, project_conversations_route, project_places_route, project_tags_route)

@@ -23,28 +23,31 @@ import hashlib
 import itertools
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
-from ftsvec import Chunk, Embedder, SchemaMismatch, Unit, VectorStore
+from ftsvec import Chunk, Embedder, EmbedderUnavailable, SchemaMismatch, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
+from siftd.capture.vault import last_kept
 from siftd.config import device_name
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import (
+    MADE_BY,
     IndexBusyError,
     IndexUnavailableError,
     file_identity,
     is_sqlite_busy,
+    leave_a_newer,
     ro_connection,
 )
 from siftd.index._query_stats import UnreadLog, unread_logs
@@ -65,6 +68,7 @@ from siftd.index.changes import (
     should_replace_existing,
     split_source_key,
 )
+from siftd.index.embedder import EmbedderConfigError, Making, in_pieces
 from siftd.index.fingerprints import (
     UnreadableAccount,
     VaultScan,
@@ -81,7 +85,7 @@ from siftd.index.placing import place_sessions, tags_of_projects
 from siftd.index.projects import Said
 from siftd.index.reading import LogReader
 from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
-from siftd.index.stamp import FOLD_VERSION
+from siftd.index.stamp import FOLD_VERSION, canonical_json
 from siftd.index.tags import (
     SessionTagTarget,
     TagRow,
@@ -151,12 +155,17 @@ class RebuildResult:
     vectors_taken_over: int = 0  # from the old release's embeddings.db
     vectors_embedded: int = 0
     old_vectors_note: str | None = None  # why embeddings.db gave none, or not all it holds
+    vectors_stopped: str | None = None  # why this run could not have all vectors made that the index lacks
+    texts_refused: int = 0  # and got no vector, as they are; each is counted once
+    without_vectors: int = 0  # the conversations that search by meaning does not find, where this run makes vectors
     #: The accounts that could not be read whole, each with one line of why. Nothing of theirs is in the index.
     accounts_left_out: Mapping[str, str] = field(default_factory=dict)
     #: Records in the index's logs that are of a kind harnesslog does not know (:func:`siftd.index.ledger.is_news`).
     not_recognized: int = 0
     #: The logs that could not be read. Nothing of theirs is in the index.
     unread: tuple[UnreadLog, ...] = ()
+    #: The logs that were read for it: those that are new or have changed, or all for a whole index.
+    logs_read: int = 0
 
 
 def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) -> Make:
@@ -654,13 +663,23 @@ def _load_prior_atlas_if_needed(
     return None
 
 
-def _texts_without_vectors(conn: sqlite3.Connection, store: VectorStore) -> set[bytes]:
-    """The keys of the index's chunk texts that ``store`` has no vector for."""
-    wanted: set[bytes] = set()
+def _texts_of(conn: sqlite3.Connection) -> Iterator[list[str]]:
+    """The index's chunk texts, some at a time."""
     cur = conn.execute("SELECT text FROM searchidx_chunks")
     while rows := cur.fetchmany(TAKE_OVER_BATCH):
-        wanted.update(map(chunk_key, store.missing(str(r[0]) for r in rows)))
-    return wanted
+        yield [str(text) for (text,) in rows]
+
+
+def docs_without_vectors(conn: sqlite3.Connection, space: str, refused: Collection[bytes] = ()) -> list[int]:
+    """What the index has text of and no vectors in ``space``, a store's: as a run leaves it that is told to make none,
+    or could not. Not what has a text that was ``refused``: a conversation has all of its vectors, or none."""
+    rows = conn.execute(
+        "SELECT d.ord FROM searchidx_docs d LEFT JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ? "
+        "WHERE v.doc IS NULL AND EXISTS (SELECT 1 FROM searchidx_chunks c WHERE c.doc = d.ord) AND NOT EXISTS "
+        "(SELECT 1 FROM searchidx_chunks c WHERE c.doc = d.ord AND hex(c.sha) IN (SELECT value FROM json_each(?)))",
+        (space, json.dumps([key.hex().upper() for key in refused])),
+    )
+    return [int(doc) for (doc,) in rows]
 
 
 def _wanted_vectors(
@@ -678,17 +697,19 @@ def _wanted_vectors(
         yield texts, vectors[whole], len(part) - len(texts)
 
 
-def _check_old_vectors(old: LegacyVectors, wanted: set[bytes], embedder: Embedder) -> tuple[bool, int]:
+def _check_old_vectors(old: LegacyVectors, wanted: set[bytes], making: Making) -> tuple[bool, int]:
     """Whether ``old`` has a wanted vector at all, and the damaged ones met looking for it.
 
-    Raises LegacyVectorsError unless its vectors are ``embedder``'s. The file says which model made them; that is
-    checked against a sample of wanted texts from all over it, embedded afresh, since other weights or another pooling
-    under the same name give vectors of the same length that mean something else.
+    Raises LegacyVectorsError unless its vectors are those of what makes them now. The file says which model made them,
+    and not where or how (:attr:`RemoteEmbedder.in_0_17`); that is checked against a sample of wanted texts from all
+    over it, embedded afresh, since other weights, another pooling or another prefix under the same name give vectors
+    of the same length that mean something else. The sample is stored, as the old file has it or as it was made now, so
+    that nobody pays for it again.
     """
-    if old.identity != embedder.identity:
-        raise legacy_reader.LegacyVectorsError(
-            f"its vectors are from {old.identity}, and siftd embeds with {embedder.identity}"
-        )
+    embedder = making.store.embedder
+    called = getattr(embedder, "in_0_17", embedder.identity)
+    if old.identity != called:
+        raise legacy_reader.LegacyVectorsError(f"its vectors are from {old.identity}, and siftd embeds with {called}")
     texts: list[str] = []
     vectors: list[np.ndarray] = []
     damaged, rowids = 0, old.rowids()
@@ -702,44 +723,72 @@ def _check_old_vectors(old: LegacyVectors, wanted: set[bytes], embedder: Embedde
                 break
     if not texts:
         return False, damaged
-    fresh = np.asarray(embedder.embed(texts, "document"), dtype=np.float32)
-    if fresh.shape[1] != old.dimension:
-        raise legacy_reader.LegacyVectorsError(
-            f"its vectors have {old.dimension} dimensions, and {embedder.identity} gives {fresh.shape[1]}"
-        )
-    cosines = (fresh * np.stack(vectors)).sum(axis=1) / np.linalg.norm(fresh, axis=1)
-    if other := int((~(cosines >= _SAME_VECTOR)).sum()):
-        raise legacy_reader.LegacyVectorsError(
-            f"{other} of the {len(texts)} vectors checked are not what {embedder.identity} gives for the same text"
-        )
+    held = list(zip(texts, vectors, strict=True))
+    fresh: list[tuple[list[str], np.ndarray]] = []
+    try:
+        for got, rows in in_pieces(embedder, list(dict.fromkeys(texts))):
+            fresh.append((got, np.asarray(rows, dtype=np.float32)))
+        _require_the_same(old, held, fresh, called)
+    except BaseException:
+        for got, rows in fresh:
+            making.keep(got, rows)
+        raise
+    making.taken += making.store.add(texts, np.stack(vectors))
     return True, damaged
 
 
-def take_over_vectors(conn: sqlite3.Connection, store: VectorStore, old_path: Path) -> tuple[int, str | None]:
-    """Copy into ``store`` the vectors the old release's ``embeddings.db`` holds for texts this index needs and the
-    store lacks. Returns how many, and what the person should know when the file gave none or not all it holds.
+def _require_the_same(
+    old: LegacyVectors,
+    held: Sequence[tuple[str, np.ndarray]],
+    fresh: Sequence[tuple[list[str], np.ndarray]],
+    called: str,
+) -> None:
+    now = {text: row for texts, rows in fresh for text, row in zip(texts, rows, strict=True)}
+    if any(len(row) != old.dimension for row in now.values()):
+        gives = next(len(row) for row in now.values() if len(row) != old.dimension)
+        raise legacy_reader.LegacyVectorsError(
+            f"its vectors have {old.dimension} dimensions, and {called} gives {gives}"
+        )
+    if not now:
+        raise legacy_reader.LegacyVectorsError(f"{called} takes none of the texts that would be checked")
+    cosines = np.array([row @ was / np.linalg.norm(row) for text, was in held if (row := now.get(text)) is not None])
+    if other := int((~(cosines >= _SAME_VECTOR)).sum()):
+        raise legacy_reader.LegacyVectorsError(
+            f"{other} of the {len(cosines)} vectors checked are not what {called} gives for the same text"
+        )
+
+
+def take_over_vectors(conn: sqlite3.Connection, making: Making, old_path: Path) -> None:
+    """Copy into the store the vectors the old release's ``embeddings.db`` holds for texts this index needs and the
+    store lacks. ``making`` counts them, and has what the person should know when the file gave none or not all it
+    holds.
 
     Only those texts: the old file also holds conversations since erased and tool summaries no index chunks. Whatever
-    is not taken is left for ``embed_missing``. Each batch is durable once added, so an interrupted run resumes.
+    is not taken is left to be made. Each batch is durable once added, so an interrupted run resumes. Where nobody
+    answers who could say whether the vectors are still good, none is taken and none is made: a later run asks again.
     """
+    store, before = making.store, making.taken
     new_store = not store.dir.exists()
-    wanted = _texts_without_vectors(conn, store)
+    wanted = {chunk_key(text) for texts in _texts_of(conn) for text in making.lacking(texts)}
     if not wanted or not (new_store or old_path.is_file()):  # a file deleted after the upgrade is not news
-        return 0, None
-    taken = damaged = 0
+        return
+    damaged = 0
     try:
         with legacy_reader.open_legacy_vectors(old_path) as old:
-            found, damaged = _check_old_vectors(old, wanted, store.embedder)
+            found, damaged = _check_old_vectors(old, wanted, making)
             if found:
                 damaged = 0
                 for texts, vectors, left_out in _wanted_vectors(old, wanted, old.rowids(), batch=TAKE_OVER_BATCH):
                     damaged += left_out
-                    taken += store.add(texts, vectors) if texts else 0
+                    making.taken += store.add(texts, vectors) if texts else 0
     except legacy_reader.LegacyVectorsError as exc:
-        return taken, f"{f'only {taken}' if taken else 'no'} vectors were taken from {old_path}: {exc}"
-    if damaged:
-        return taken, f"{damaged} damaged vectors in {old_path} were left out"
-    return taken, None
+        taken = making.taken - before
+        making.old_vectors_note = f"{f'only {taken}' if taken else 'no'} vectors were taken from {old_path}: {exc}"
+    except (EmbedderUnavailable, EmbedderConfigError) as exc:
+        making.why = str(exc)
+    else:
+        if damaged:
+            making.old_vectors_note = f"{damaged} damaged vectors in {old_path} were left out"
 
 
 def finalize_meta_and_vectors(
@@ -753,12 +802,18 @@ def finalize_meta_and_vectors(
     build_atlas: bool,
     prior_atlas: PriorAtlas | None,
     survey: bool,
+    vault_as_of: int,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
-) -> tuple[int, int, int, int, int, str]:
-    """Compute index summary counters, embed missing chunks, update atlas cache, and write ``index_meta``.
+) -> tuple[int, int, int, int, str]:
+    """Compute index summary counters, give each text the vector that the store has for it, update atlas cache, and
+    write ``index_meta``. Nobody is asked for a vector here, where the index is held: that was done before.
 
-    Returns ``(sessions, from vault, from legacy, chunks with a vector, texts embedded now, atlas status)``.
+    ``vault_as_of`` is when this machine's vault was last told of anything before it was read, by which
+    :func:`siftd.index.query.logs_not_in` sees that the index has all of it. Its own file says nothing of that: a tag
+    is written there too.
+
+    Returns ``(sessions, from vault, from legacy, chunks with a vector, atlas status)``.
     """
     summary = conn.execute(
         "SELECT COUNT(*), "
@@ -780,12 +835,14 @@ def finalize_meta_and_vectors(
         ("from_legacy", str(from_legacy)),
         ("fold_version", str(FOLD_VERSION)),
         ("build_stamp", build_stamp),
+        ("made_by", canonical_json(MADE_BY)),
+        ("vault_as_of", str(vault_as_of)),
         *extra_meta,
     ]
-    chunks_with_vectors, embedded_now, atlas_status = 0, 0, "no_index"
+    chunks_with_vectors, atlas_status = 0, "no_index"
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
-        embedded_now = search_idx.embed_missing(store).embedded
+        search_idx.embed_missing(store, max_texts=0)
         chunks_with_vectors = sum(
             len(r[0]) // 4 for r in conn.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
         )
@@ -810,7 +867,43 @@ def finalize_meta_and_vectors(
             else:
                 atlas_status = str(atlas_row[0])
     conn.executemany("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", meta_rows)
-    return sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status
+    return sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status
+
+
+def refused_texts(meta: Mapping[str, str]) -> set[bytes]:
+    """The keys of the texts that got no vector when they were asked for, as the index notes them."""
+    return {bytes.fromhex(key) for key in json.loads(meta.get("vectors_refused", "[]"))}
+
+
+def meta_of(making: Making | None) -> list[tuple[str, str]]:
+    return [("vectors_refused", json.dumps(sorted(map(bytes.hex, making.refused))))] if making is not None else []
+
+
+def told_of_vectors(making: Making | None, conn: sqlite3.Connection) -> dict[str, Any]:
+    """What a :class:`RebuildResult` says of the vectors that ``making`` made for the index in ``conn``."""
+    if making is None:
+        return {}
+    return {
+        "vectors_taken_over": making.taken,
+        "vectors_embedded": making.made,
+        "old_vectors_note": making.old_vectors_note,
+        "vectors_stopped": making.why,
+        "texts_refused": making.newly_refused,
+        "without_vectors": len(docs_without_vectors(conn, making.store.space, making.refused)),
+    }
+
+
+def and_before(result: RebuildResult, making: Making | None) -> RebuildResult:
+    """``result``, of a run that followed on ``making``, with what that did."""
+    if making is None:
+        return result
+    return replace(
+        result,
+        vectors_taken_over=making.taken + result.vectors_taken_over,
+        vectors_embedded=making.made + result.vectors_embedded,
+        texts_refused=making.newly_refused + result.texts_refused,
+        old_vectors_note=making.old_vectors_note or result.old_vectors_note,
+    )
 
 
 def _replay_annotations(conn: sqlite3.Connection, accounts: Iterable[AccountBuild], *, server: str) -> int:
@@ -862,11 +955,16 @@ def _what_it_knows(index_path: Path) -> object:
 
 
 def _swap_once_told(
-    staged_conn: sqlite3.Connection, staged_path: Path, index_path: Path, update: Callable[[], RebuildResult]
+    staged_conn: sqlite3.Connection,
+    staged_path: Path,
+    index_path: Path,
+    update: Callable[[], RebuildResult],
+    look: Callable[[], None],
 ) -> RebuildResult:
     """Put a staged index in the place of one that others changed while it was made: once an ``update`` of it, which
     reads the stores as they are now, has told it what they know. They go on beside that, so a second may follow; the
-    last one holds the index, as long as an update of theirs would. ``Overtaken`` where an update cannot tell."""
+    last one holds the index, as long as an update of theirs would. ``Overtaken`` where an update cannot tell. Each time
+    before it takes that place, ``look`` may raise that it is not to."""
     staged_conn.commit()
     staged_conn.execute("PRAGMA journal_mode = DELETE")  # as an update finds every index
     told: list[RebuildResult] = []
@@ -876,6 +974,7 @@ def _swap_once_told(
             told.append(update())
 
         def last_look(_conn: sqlite3.Connection, held: bool = held, stood: object = stood) -> None:
+            look()
             if held:
                 told.append(update())
             elif file_identity(index_path) != stood:
@@ -901,16 +1000,20 @@ def rebuild_index(
     legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
+    embed_new: bool = True,
     accounts_dir: Path | None = None,
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
+    over_newer: bool = False,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically. Every log is read anew, also one
     that could not be before.
 
     ``legacy_vectors`` is the old release's ``embeddings.db``: what it holds for this index is taken over, not
-    embedded again (:func:`take_over_vectors`).
+    embedded again (:func:`take_over_vectors`). Where a vector cannot be had, the index is made without, and the next
+    update has it made. Without ``embed_new`` no text is embedded, not even the few that this
+    goes by: each has the vector that ``vectors_dir`` holds for it, or none until a run that embeds.
 
     When ``accounts_dir`` is there, the index is over the accounts with a folder in it and those ``legacy_db`` says a
     conversation is of; ``vault_dir`` and ``annotations_dir`` are then one store more, without a name. ``device`` is
@@ -920,8 +1023,11 @@ def rebuild_index(
     It takes minutes, and nobody waits for it: updates and tags go on, and somebody may be told that what this has read
     is erased. So where the index that stands at the end knows more than the one at the beginning, this one is brought
     up to date before it takes its place (:func:`_swap_once_told`).
+
+    An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
+    meanwhile; unless a person asked for this one, ``over_newer``.
     """
-    known = _what_it_knows(index_path)  # before anything is read
+    known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
@@ -936,9 +1042,14 @@ def rebuild_index(
         accounts_dir=accounts_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,
-        build_atlas=build_atlas,
     )
     del pricing_entries
+
+    def look() -> None:
+        if not over_newer:
+            leave_a_newer(index_path, stamp)
+
+    look()
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
     today = datetime.now(UTC).date().isoformat()
     prior_atlas = _load_prior_atlas_if_needed(
@@ -1002,26 +1113,30 @@ def rebuild_index(
         stage.detach_scratch()
 
         # Phase 4: take over the old release's vectors, embed the rest, compute atlas cache, and write index_meta.
-        taken_over, old_vectors_note = 0, None
-        old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
-        if old_release and legacy_vectors is not None and vectors_dir is not None and embedder is not None:
-            taken_over, old_vectors_note = take_over_vectors(
-                staged_conn, VectorStore(vectors_dir, embedder), legacy_vectors
-            )
-        sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
-            finalize_meta_and_vectors(
-                staged_conn,
-                search_idx,
-                db_id=db_id,
-                build_stamp=stamp,
-                vectors_dir=vectors_dir,
-                embedder=embedder,
-                build_atlas=build_atlas,
-                prior_atlas=prior_atlas,
-                survey=True,  # this index is nobody's yet
-            )
+        making: Making | None = None
+        if embed_new and vectors_dir is not None and embedder is not None:
+            making = Making(VectorStore(vectors_dir, embedder))
+            old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
+            if old_release and legacy_vectors is not None:
+                take_over_vectors(staged_conn, making, legacy_vectors)
+            for texts in _texts_of(staged_conn):
+                making.make(texts)
+        sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status = finalize_meta_and_vectors(
+            staged_conn,
+            search_idx,
+            db_id=db_id,
+            build_stamp=stamp,
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            build_atlas=build_atlas,
+            prior_atlas=prior_atlas,
+            survey=True,  # this index is nobody's yet
+            vault_as_of=vault_as_of,
+            extra_meta=meta_of(making),
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)
+        of_vectors = told_of_vectors(making, staged_conn)
+        logs_read = sum(len(account.sources) for account in accounts.values())
         for account in accounts.values():
             if inc_state_valid:
                 _write_inc_state(staged_conn, account)
@@ -1031,6 +1146,7 @@ def rebuild_index(
         # Phase 5: under index_write_lock, replay live annotations and atomically swap, unless the index knows more now.
         def _on_before_swap(conn: sqlite3.Connection) -> None:
             nonlocal annotations_applied
+            look()
             if _what_it_knows(index_path) != known:
                 raise Overtaken
             annotations_applied = _replay_annotations(conn, accounts.values(), server=server)
@@ -1047,6 +1163,7 @@ def rebuild_index(
                 legacy_vectors=legacy_vectors,
                 vectors_dir=vectors_dir,
                 embedder=embedder,
+                embed_new=embed_new,
                 accounts_dir=accounts_as_named,
                 device=device,
                 leave_out=leave_out,
@@ -1061,17 +1178,15 @@ def rebuild_index(
                 idx_schema.finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
             except Overtaken:
                 accounts.clear()
-                told = _swap_once_told(staged_conn, staged_path, index_path, _update_staged)
+                told = _swap_once_told(staged_conn, staged_path, index_path, _update_staged, look)
         except sqlite3.OperationalError as exc:
             if is_sqlite_busy(exc):
                 raise IndexBusyError("index database is busy") from exc
             raise
     if told is not None:
         return replace(
-            told,
-            vectors_taken_over=taken_over,
-            vectors_embedded=embedded_now + told.vectors_embedded,
-            old_vectors_note=old_vectors_note,
+            and_before(told, making),
+            logs_read=logs_read,
         )
     return RebuildResult(
         index_path,
@@ -1082,10 +1197,9 @@ def rebuild_index(
         chunks_with_vectors,
         atlas_status,
         not_indexed=count_unsaid(u for account in accounts.values() for u in account.unsaid.values()),
-        vectors_taken_over=taken_over,
-        vectors_embedded=embedded_now,
-        old_vectors_note=old_vectors_note,
+        **of_vectors,
         accounts_left_out=left_out,
         not_recognized=not_recognized,
         unread=unread,
+        logs_read=logs_read,
     )

@@ -198,35 +198,47 @@ def append_annotation(
     return ev
 
 
+def whole_lines(data: bytes) -> bytes:
+    """A log as far as its last whole line. What comes after that was cut off as it was written, or is being written
+    just now. So it is not said yet, and whoever writes the next line does away with it. Whoever reads a log, for
+    whatever purpose, reads it so."""
+    return data[: data.rfind(b"\n") + 1]
+
+
 def append_annotations(annotations_dir: Path, device: str, events: Iterable[AnnotationEvent]) -> None:
     """Append several, a line at a time and with one wait for the disk. Cut off, it leaves the first of them."""
     annotations_dir.mkdir(parents=True, exist_ok=True)
-    with device_log_path(annotations_dir, device).open("ab", buffering=0) as log:
+    with device_log_path(annotations_dir, device).open("a+b") as log:
         fcntl.flock(log, fcntl.LOCK_EX)
+        if size := log.seek(0, os.SEEK_END):
+            log.seek(size - 1)
+            if log.read(1) != b"\n":
+                log.seek(0)
+                log.truncate(len(whole_lines(log.read())))
         for event in events:
             log.write(event.to_json_line())
+            log.flush()
         os.fsync(log.fileno())
 
 
 def _records(path: Path) -> Iterator[tuple[int, dict[str, object]]]:
     if not path.is_file():
         return
-    with path.open("rb") as f:
-        for lineno, raw in enumerate(f, start=1):
-            stripped = raw.strip()
-            if not stripped:
-                continue
-            try:
-                obj = json.loads(stripped.decode("utf-8"))
-            except (ValueError, RecursionError) as exc:
-                raise AnnotationLogError(path, lineno, "invalid JSON annotation line") from exc
-            if not isinstance(obj, dict):
-                raise AnnotationLogError(path, lineno, "expected JSON object")
-            yield lineno, obj
+    for lineno, raw in enumerate(whole_lines(path.read_bytes()).split(b"\n"), start=1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped.decode("utf-8"))
+        except (ValueError, RecursionError) as exc:
+            raise AnnotationLogError(path, lineno, "invalid JSON annotation line") from exc
+        if not isinstance(obj, dict):
+            raise AnnotationLogError(path, lineno, "expected JSON object")
+        yield lineno, obj
 
 
 def read_device_log(path: Path) -> list[AnnotationEvent]:
-    """Read all annotation events from one JSONL log file."""
+    """Read all annotation events from one JSONL log file, as far as its last whole line."""
     events: list[AnnotationEvent] = []
     for lineno, record in _records(path):
         if of_another_kind(record) is not None:

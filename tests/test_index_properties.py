@@ -33,8 +33,9 @@ from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import patch
 
+import numpy as np
 import pytest
-from harnesslog.decoders import claude_code, codex_cli
+from harnesslog.decoders import claude_code, codex_cli, pi_agent
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Reader, Vault
@@ -64,7 +65,8 @@ from siftd.index.query import (
     search_index,
 )
 from siftd.index.tagmut import apply_tag_mutation
-from siftd.paths import account_dirs
+from siftd.index.tags import TagFilter
+from siftd.paths import account_dirs, pricing_override_file
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
@@ -105,9 +107,10 @@ OLD_TAGS = (*USER_TAGS, "siftd:derivative")  # the last one 0.17 put on by itsel
 ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
 FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
-# Of the ways to damage a store: what a backup takes in as it is, for it does not read what a log says, and takes a
-# chunk that is not there for an erased one.
-TAKEN_AS_IT_IS = ("facts", "log", "no time", "old rows", "wrong shape", "strange harness", "chunk")
+# Of the ways to damage a store: what a backup takes in as it is, for it does not read what a log says. Of a log that
+# lacks a chunk it takes in the rest, and says so.
+WITHOUT_A_CHUNK = ("chunk", "altered chunk")
+TAKEN_AS_IT_IS = ("facts", "log", "no time", "old rows", "wrong shape", "strange harness", *WITHOUT_A_CHUNK)
 REFUSED_BY_A_BACKUP = tuple(how for how in DAMAGES if how not in (*TAKEN_AS_IT_IS, "chunks"))  # It has those by now.
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
@@ -132,8 +135,8 @@ class Session:
     words: tuple[str, ...]
     model: str
     command: str | None  # shell command run in turn 1
-    reads: str | None  # FILES entry read in turn 0 (never on a codex log: codex has no file tool)
-    edits: str | None  # FILES entry edited in turn 1, when it runs no command there (never on a codex log)
+    reads: str | None  # FILES entry read in turn 0 (never on a codex log: codex reads files through the shell)
+    edits: str | None  # FILES entry edited in turn 1, when it runs no command there (by a patch on a codex log)
     legacy_tags: tuple[str, ...]  # user tags on the legacy row
     mirror: bool  # vault only: the other home device holds an older copy, turn 0 alone
     legacy_copy: bool  # vault only: siftd.db holds a row for it too (its user tags count, its content does not)
@@ -374,14 +377,15 @@ def _codex_log(s: Session, turns: int) -> bytes:
             )
         )
         if (tool := s.tool(turn)) is not None:
-            assert tool[0] == "shell.execute", "a codex log can only run shell commands"
-            call = {
-                "type": "function_call",
-                "name": "shell_command",
-                "arguments": json.dumps(tool[1]),
-                "call_id": f"c{turn}",
-            }
-            records.append(item(s.at(turn, 30), call))
+            name, given = tool
+            assert name in ("shell.execute", "file.edit"), "a codex log can only run commands and apply patches"
+            call = {"type": "function_call", "name": "shell_command", "arguments": json.dumps(given)}
+            if name == "file.edit":  # by the tool of its own, or through the shell
+                patch = f"*** Begin Patch\n*** Update File: {given['file_path']}\n@@\n-a\n+b\n*** End Patch"
+                typed = json.dumps({"command": f"apply_patch <<'EOF'\n{patch}\nEOF"})
+                own = {"type": "custom_tool_call", "name": "apply_patch", "input": patch}
+                call = own if s.n % 2 else {**call, "arguments": typed}
+            records.append(item(s.at(turn, 30), {**call, "call_id": f"c{turn}"}))
         if not (s.counted or turn):
             continue
         usage = {"input_tokens": 100 + turn, "output_tokens": 10 + turn}
@@ -793,7 +797,7 @@ def _session(draw: st.DrawFn, n: int, home: str, harness: str, parents: list[int
     """Session ``n``; a claude_code one may be a sub-agent of one of ``parents`` (top-level claude_code sessions)."""
     in_vault = home != "legacy"
     legacy_copy = in_vault and draw(st.booleans())
-    files = st.none() if (in_vault and harness == "codex_cli") else st.none() | st.sampled_from(FILES)
+    files = st.none() | st.sampled_from(FILES)
     return Session(
         n=n,
         harness=harness,
@@ -805,7 +809,7 @@ def _session(draw: st.DrawFn, n: int, home: str, harness: str, parents: list[int
         words=tuple(draw(st.lists(st.sampled_from(WORDS), min_size=1, max_size=3, unique=True))),
         model=draw(st.sampled_from(MODELS[harness])),
         command=draw(st.none() | st.sampled_from(COMMANDS)),
-        reads=draw(files),
+        reads=draw(files) if not (in_vault and harness == "codex_cli") else None,
         edits=draw(files),
         legacy_tags=tuple(draw(st.lists(st.sampled_from(USER_TAGS), max_size=2, unique=True)))
         if (legacy_copy or not in_vault)
@@ -987,9 +991,9 @@ CUTS = st.builds(
     minute=st.sampled_from((0, 1, 30)),
 )
 
-FILTERS: dict[str, st.SearchStrategy[str]] = {
+FILTERS: dict[str, st.SearchStrategy[Any]] = {
     "harness": st.sampled_from((*sorted(HARNESSES), "aider")),
-    "tag": st.sampled_from(FILTER_TAGS),
+    "tags": st.builds(TagFilter, *[st.lists(st.sampled_from(FILTER_TAGS), max_size=2).map(tuple)] * 3),
     "workspace": st.sampled_from(("alpha", "beta", "gamma", "/work")),
     "model": st.sampled_from(("sonnet", "opus", "gpt-5", "codex")),
     "file": st.sampled_from(FILE_NAMES),
@@ -1000,14 +1004,14 @@ FILTERS: dict[str, st.SearchStrategy[str]] = {
 
 
 @st.composite
-def filters(draw: st.DrawFn, count: int) -> list[dict[str, str]]:
+def filters(draw: st.DrawFn, count: int) -> list[dict[str, Any]]:
     """``count`` single-key filters, each on a different key."""
     keys = draw(st.lists(st.sampled_from(sorted(FILTERS)), min_size=count, max_size=count, unique=True))
     return [{key: draw(FILTERS[key])} for key in keys]
 
 
 @st.composite
-def search_cases(draw: st.DrawFn) -> tuple[Corpus, str, int, dict[str, str]]:
+def search_cases(draw: st.DrawFn) -> tuple[Corpus, str, int, dict[str, Any]]:
     """A corpus, a one- or two-term query over its words and tokens, a page size, and a filter."""
     corpus = draw(corpora())
     vocabulary = (*WORDS, *(s.token for s in corpus.sessions))
@@ -1258,11 +1262,12 @@ def test_date_partition(corpus: Corpus, cuts: list[str]) -> None:
 
 
 @settings(max_examples=15, deadline=None)
-@given(corpus=corpora(), pair=filters(2))
-def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
-    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying the tag, and
-    a file filter those whose FILES paper names a file it means (``wrote``, one they changed), and says of each what
-    that paper says; two filters together keep the intersection of each alone, in listing order."""
+@given(corpus=corpora(), pair=filters(2), asked=FILTERS["tags"])
+def test_filter_partition(corpus: Corpus, pair: list[dict[str, Any]], asked: TagFilter) -> None:
+    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying one of its
+    tags, all of them, or none, and a file filter those whose FILES paper names a file it means (``wrote``, one they
+    changed), and says of each what that paper says; two filters together keep the intersection of each alone, in
+    listing order."""
     with workdir() as root:
         index = build(root, corpus).index
         rows = listing(index)
@@ -1272,8 +1277,22 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
         for harness, members in by_harness.items():
             assert members == [row["id"] for row in rows if row["harness"] == harness]
         for tag in FILTER_TAGS:
-            assert ids(index, tag=tag) == [row["id"] for row in rows if carries(row, tag)], tag
+            assert ids(index, tags=TagFilter((tag,))) == [row["id"] for row in rows if carries(row, tag)], tag
+        some, every, none = asked
+        kept = [
+            row
+            for row in rows
+            if (not some or any(carries(row, tag) for tag in some))
+            and all(carries(row, tag) for tag in every)
+            and not any(carries(row, tag) for tag in none)
+        ]
+        assert ids(index, tags=asked) == [row["id"] for row in kept]
+        assert kept == [row for row in rows if asked.keeps([*row["tags"], *row["tool_tags"]])]
         touched = papers(index, everything)
+        for s in corpus.sessions:
+            called = [call for turn in (0, 1) if (call := s.tool(turn))]
+            edited = {given["file_path"] for name, given in called if name == "file.edit"}
+            assert {path for path, ops in touched[s.id].items() if ops["e"]} == edited
         for name in FILE_NAMES:
             for how in ("file", "wrote"):
                 done = {
@@ -1381,6 +1400,124 @@ def _assert_sums_are_their_rows(index: Path, rows: list[dict[str, Any]]) -> None
         assert tag["activity"] == weeks, tag["name"]
     if any(row["token_coverage"]["with_tokens"] < row["responses"] for row in rows):
         event("a reply without token counts")
+
+
+_RATES = {("alpha", "one"): (2.0, 8.0), ("alpha", "two"): (10.0, 40.0), ("beta", "one"): (0.5, 1.5)}
+_REPLIES = st.lists(
+    st.tuples(
+        st.sampled_from(["alpha", "alpha", "beta"]),
+        st.sampled_from(["one", "two"]),
+        st.tuples(*[st.sampled_from([0, 7, 1_000_000]) | st.integers(0, 5_000)] * 4),
+    ),
+    min_size=1,
+    max_size=4,
+)
+
+
+@settings(max_examples=25, deadline=None)
+@given(said=st.lists(_REPLIES, min_size=1, max_size=3))
+@example(said=[[("alpha", "one", (1_000_000, 0, 0, 0)), ("alpha", "two", (1_000_000, 0, 0, 0))]])
+def test_what_a_model_cost_is_what_each_provider_asked_for_it(
+    said: list[list[tuple[str, str, tuple[int, int, int, int]]]],
+) -> None:
+    """One conversation may have a model from two providers at two prices, or from one that has none. The parts of a
+    cost are priced as the whole is, so they add up to it, and only the tokens that have a price count as priced."""
+    with workdir() as root, pytest.MonkeyPatch.context() as env:
+        env.setenv("XDG_CONFIG_HOME", str(root / "config"))
+        (prices := pricing_override_file()).parent.mkdir(parents=True)
+        prices.write_text(
+            "".join(
+                f'[[price]]\nmodel = "{model}"\nprovider = "{provider}"\ninput_per_mtok = {rate}\n'
+                f"output_per_mtok = {out_rate}\ncache_read_per_mtok = {rate / 10}\ncache_creation_per_mtok = {rate}\n"
+                for (model, provider), (rate, out_rate) in _RATES.items()
+            )
+        )
+        vault = Vault(root / "vault", HOME_DEVICES[0])
+        for n, replies in enumerate(said):
+            at = {"timestamp": f"2026-04-0{n + 1}T10:00:00Z"}
+            records: list[dict[str, Any]] = [{"type": "session", "version": 3, "id": f"pi-{n}", "cwd": "/work", **at}]
+            for i, (model, provider, tokens) in enumerate(replies):
+                usage = dict(zip(("input", "output", "cacheRead", "cacheWrite"), tokens, strict=True))
+                reply = {"role": "assistant", "content": [{"type": "text", "text": "Done"}], "usage": usage}
+                message = {**reply, "model": model, "provider": provider}
+                records.append({"type": "message", "id": f"r{i}", **at, "message": message})
+            (log := root / f"pi-{n}.jsonl").write_bytes(_jsonl(records))
+            capture_source(vault, pi_agent.HARNESS, log, force=True)
+        rebuild_index(index_path=root / "index.db", vault_dir=vault.root, build_atlas=False)
+
+        def is_told_right(cost: dict[str, Any], whole: str, prefix: str, replies: list[Any]) -> None:
+            parts, asked = [0.0] * 4, [reply for reply in replies if reply[:2] in _RATES]
+            for model, provider, tokens in asked:
+                rate, out_rate = _RATES[model, provider]
+                for k, price in enumerate((rate, out_rate, rate / 10, rate)):
+                    parts[k] += tokens[k] * price / 1e6
+            near = {"abs": 1e-6 * len(said)}  # a conversation's dollars are kept to the nearest micro
+            names = [f"{prefix}{part}" for part in ("uncached_input", "output", "cache_read", "cache_write")]
+            assert [cost[name] or 0 for name in names] == pytest.approx(parts, **near)
+            assert (cost[whole] is None) == (not asked) and (cost[whole] or 0) == pytest.approx(sum(parts), **near)
+            priced = sum(sum(tokens) for *_, tokens in asked)
+            assert cost["priced_input_tokens"] + cost["priced_output_tokens"] == priced
+
+        every = [reply for replies in said for reply in replies]
+        economy = get_stats_economy(root / "index.db")
+        is_told_right(economy["cost"], "total", "", every)
+        assert {row["model"] for row in economy["by_model"]} == {model for model, *_ in every}
+        for row in economy["by_model"]:
+            replies = [reply for reply in every if reply[0] == row["model"]]
+            assert row["input_tokens"] + row["output_tokens"] == sum(sum(tokens) for *_, tokens in replies)
+            is_told_right(row, "cost", "cost_", replies)
+            is_told_right(get_stats_economy(root / "index.db", model=row["model"])["cost"], "total", "", replies)
+        without = Counter[tuple[str, str]]()
+        for model, provider, tokens in every:
+            without[model, provider] += 0 if (model, provider) in _RATES else sum(tokens)
+        named = get_index_state(root / "index.db").unpriced
+        assert {(m["model"], m["provider"]): m["tokens"] for m in named} == +without
+
+
+class _ByAngle:
+    """An embedder that knows how far a text is from every question: as many degrees as it says."""
+
+    identity, dim = "stub:angle", 2
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+        far = [0 if role == "query" else int(re.search(r"(\d+) degrees", text)[1]) for text in texts]  # ty: ignore
+        return np.array([[np.cos(a), np.sin(a)] for a in np.radians(far)], dtype=np.float32)
+
+
+@settings(max_examples=15, deadline=None)
+@given(
+    said=st.lists(st.tuples(st.booleans(), st.integers(0, 90)), min_size=1, max_size=8, unique_by=lambda one: one[1]),
+    n=st.integers(1, 10),
+)
+@example(said=[(False, 0), *((True, far) for far in range(30, 90))], n=2)
+def test_a_search_by_meaning_alone_does_not_go_by_the_words(said: list[tuple[bool, int]], n: int) -> None:
+    """ftsvec has no such search of its own: siftd asks it for no word, and it looks at the vectors of everything. What
+    is nearest comes first, however many others have every word of the question, and what is not near is there too as
+    long as there is room. An ftsvec that does otherwise is caught here."""
+    with workdir() as root:
+        vault, near = Vault(root / "vault", HOME_DEVICES[0]), {}
+        for at, (has_the_words, far) in enumerate(said):
+            sid, words = f"s-{at}", "the harbour at night" if has_the_words else "a jetty after dusk"
+            line = {"type": "user", "sessionId": sid, "uuid": "u", "timestamp": "2026-04-01T10:00:00Z"}
+            message = {"role": "user", "content": f"{words}, {far} degrees"}
+            (log := root / f"{sid}.jsonl").write_bytes(_jsonl([{**line, "message": message}]))
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+            near[session_id(session_ref("claude_code", sid))] = far
+        where: dict[str, Any] = {"vectors_dir": root / "vectors", "embedder": _ByAngle()}
+        rebuild_index(index_path=root / "index.db", vault_dir=vault.root, build_atlas=False, **where)
+
+        def found(mode: str, **asked: Any) -> list[int]:
+            answer = search_index(root / "index.db", "harbour night", mode=mode, n=n, **where, **asked)
+            assert not answer["results"] or answer["mode"] == {"auto": "hybrid"}.get(mode, mode)
+            return [near[hit["conversation_id"]] for hit in answer["results"]]
+
+        by_meaning = found("semantic")
+        assert by_meaning[0] == min(near.values()) and len({*by_meaning}) == min(n, len(near))
+        assert found("semantic", view="chunks")[0] == min(near.values())
+        assert found("semantic", workspace="/nowhere") == []
+        with_the_words = {far for has_the_words, far in said if has_the_words}
+        if with_the_words:
+            assert {*found("auto")} <= with_the_words, "but that finds by the words, and only orders by the meaning"
 
 
 def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
@@ -1538,6 +1675,7 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
         done = back_up_pool(root)
         assert done.accounts_left_out.keys() == {n for n, how in damaged.items() if how in REFUSED_BY_A_BACKUP}
         assert not any(SAID in why or "\n" in why for why in done.accounts_left_out.values())
+        assert {log.account for log in done.not_whole} == {n for n, how in damaged.items() if how in WITHOUT_A_CHUNK}
         in_backup = index_backup(root, pool)
         assert not in_backup.accounts_left_out and {log.owner for log in in_backup.unread} == taken
         sound = {name: part for name, part in parts.items() if name not in taken}
@@ -1567,7 +1705,7 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
 
 @settings(max_examples=12, deadline=None)
 @given(pool=pools(), flt=filters(1), q=st.sampled_from(WORDS))
-def test_owner_scoping(pool: Pool, flt: list[dict[str, str]], q: str) -> None:
+def test_owner_scoping(pool: Pool, flt: list[dict[str, Any]], q: str) -> None:
     """``owner=`` is a filter and no wall. It keeps exactly that owner's rows, each as it stands in the whole list; it
     composes with any other filter and with search; an owner nobody has gives none. A conversation nobody is recorded
     for is in the whole list alone, and every sum over the archive is of everybody's rows."""
@@ -1596,7 +1734,7 @@ def test_owner_scoping(pool: Pool, flt: list[dict[str, str]], q: str) -> None:
 
 @settings(max_examples=15, deadline=None)
 @given(case=search_cases())
-def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> None:
+def test_search_consistency(case: tuple[Corpus, str, int, dict[str, Any]]) -> None:
     """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order;
     search and the listing's search agree on which conversations a query matches; every place a match is said to be
     (a hit, a row's passage, a moment inside one conversation, a call that touched a file) is in the turn of the detail
