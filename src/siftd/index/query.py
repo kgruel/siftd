@@ -878,8 +878,11 @@ def search_index(
                 raise ValueError(f"mode {mode!r}: {_ANOTHER_LENGTH}") from None
             why = _ANOTHER_LENGTH
             hits, rem = search(search_idx, words, n=wanted, scope=scope, store=None, fusion=fusion)
-        has_text = search_idx.present and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
-        if rem.reason == "no-vectors" and has_text:
+        if (
+            rem.reason == "no-vectors"
+            and search_idx.present
+            and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
+        ):
             if mode != "auto":
                 raise ValueError(f"mode {mode!r}: {_NO_VECTORS}")
             why = _NO_VECTORS
