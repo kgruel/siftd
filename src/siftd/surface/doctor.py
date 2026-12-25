@@ -27,6 +27,7 @@ from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
+from siftd.keys import misread, unknown_keys
 from siftd.paths import account_dirs, config_file, list_accounts, pricing_override_file
 from siftd.pricing import prices_as_of
 from siftd.surface.render import counted
@@ -142,6 +143,15 @@ def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
     return Remainder(kind="log-not-captured", note=note, count=len(logs))
 
 
+def no_such_keys(config_path: Path | None) -> Iterator[Remainder]:
+    """The line of an ingest where the config sets what siftd does not have: what to do instead stands in the answer of
+    ``siftd doctor``."""
+    if keys := list(unknown_keys(load_config(config_path))):
+        what = f"{config_path or config_file()} sets {counted(len(keys), 'key')} that siftd does not have"
+        note = f"{what}: {_named(keys)}. `siftd doctor` says what to do instead"
+        yield Remainder(kind="config-keys", note=note, count=len(keys))
+
+
 def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
     are, them = ("is", "it") if count == 1 else ("are", "them")
     only = f"{counted(count, 'conversation')} {are} only in {legacy_db}, the database of siftd 0.17"
@@ -197,8 +207,9 @@ def examine(
 ) -> dict[str, Any]:
     """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``logs_left_out``, ``not_recognized`` and
     ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of,
-    ``turned_off`` names the harnesses that config.toml says to leave alone, and ``unpriced`` the models that have
-    tokens and no price: none of these is a fault."""
+    ``turned_off`` names the harnesses that config.toml says to leave alone, ``unknown_keys`` what it sets and siftd
+    does not have, most of it of siftd 0.17, and ``unpriced`` the models that have tokens and no price: none of these is
+    a fault."""
     index = get_index_state(index_path)
     findings = []
     try:
@@ -227,6 +238,8 @@ def examine(
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said
+    config, where = load_config(config_path), config_path or config_file()
+    findings += [Remainder(kind="config-value", note=f"{key} in {where}: {no}") for key, no in misread(config).items()]
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]
     return {
@@ -237,6 +250,10 @@ def examine(
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
         "turned_off": turned_off,
+        "unknown_keys": {
+            "config": str(where),
+            "keys": [{"key": key, "note": note} for key, note in unknown_keys(config).items()],
+        },
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
         "unpriced": {
             "models": list(index.unpriced),

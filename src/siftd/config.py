@@ -16,9 +16,8 @@ import tomlkit
 from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
 
+from siftd.keys import as_device, as_folders, as_switch, checked, parts_of
 from siftd.paths import atomic_write_secure, config_file
-
-_DEVICE_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 #: What is shown in the place of a secret that is set.
 SET = "(set)"
@@ -55,20 +54,20 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
 def get_config(key: str, *, default: Any = None, path: Path | None = None) -> Any:
     """Read a dotted key (e.g. ``serve.host`` or ``device.name``) from config."""
     node: Any = load_config(path)
-    for part in key.split("."):
+    for part in parts_of(key):
         if not isinstance(node, dict) or part not in node:
             return default
         node = node[part]
     return node
 
 
-def set_config(key: str, value: Any, *, path: Path | None = None) -> Path:
-    """Write a dotted key into config.toml atomically, preserving formatting. ValueError where it cannot be that."""
-    cfg = path or config_file()
+def set_config(key: str, typed: str, *, path: Path | None = None) -> Any:
+    """Write what somebody ``typed`` for a dotted key into config.toml atomically, preserving formatting, and answer the
+    value it is. ValueError where siftd reads no such key, or not such a value."""
+    cfg, value, parts = path or config_file(), checked(key, typed), parts_of(key)
+    if parts[0] == "adapters":
+        _harness_settings({parts[1]: {parts[2]: value}}, "")
     doc = tomlkit.parse(cfg.read_text(encoding="utf-8")) if cfg.exists() else tomlkit.document()
-    parts = key.split(".")
-    if not parts or any(not p for p in parts):
-        raise ValueError(f"invalid config key: {key!r}")
     target: MutableMapping[str, Any] = doc
     for part in parts[:-1]:
         existing = target.get(part)
@@ -79,13 +78,8 @@ def set_config(key: str, value: Any, *, path: Path | None = None) -> Path:
         else:
             target = existing
     target[parts[-1]] = value
-    if check := _CHECKS.get(key):
-        check(value)
-    if parts[0] == "adapters":
-        said = doc.unwrap()["adapters"]
-        _harness_settings({parts[1]: said[parts[1]]} if len(parts) > 1 else said, "")
     atomic_write_secure(cfg, tomlkit.dumps(doc))
-    return cfg
+    return value
 
 
 def given_device_name(override: str | None = None, *, path: Path | None = None) -> tuple[str, Any] | None:
@@ -103,29 +97,10 @@ def device_name(override: str | None = None, *, path: Path | None = None) -> str
     """Resolve the local device identifier for rawcask & annotations.jsonl."""
     where, raw = given_device_name(override, path=path) or ("the host name", socket.gethostname())
     try:
-        return _as_device(raw)
+        return as_device(raw)
     except ValueError as exc:
-        mends = "" if where in ("--device", "SIFTD_DEVICE") else "; `siftd config device.name --value NAME` sets one"
+        mends = "" if where in ("--device", "SIFTD_DEVICE") else "; `siftd config set device.name NAME` sets one"
         raise ValueError(f"{where}: {exc}{mends}") from None
-
-
-def _as_device(raw: Any) -> str:
-    cleaned = _DEVICE_SAFE_RE.sub("-", str(raw).strip()).strip("-.")
-    if isinstance(raw, (dict, list)) or not re.search("[A-Za-z0-9]", cleaned):
-        raise ValueError(f"{raw!r} is no device name, which has a letter from a to z or a digit in it")
-    return cleaned
-
-
-def as_port(raw: Any) -> int:
-    """The port that somebody typed, or wrote into the config."""
-    port = int(raw) if str(raw).isdecimal() else -1
-    if not 0 <= port <= 65535:
-        raise ValueError(f"{raw!r} is no port, which is a number up to 65535")
-    return port
-
-
-#: Of keys whose value is good or bad whatever else the config says: a bad one is refused before it is written.
-_CHECKS: dict[str, Callable[[Any], object]] = {"device.name": _as_device, "serve.port": as_port}
 
 
 @dataclass(frozen=True)
@@ -140,7 +115,6 @@ class HarnessSetting:
 #: What siftd 0.17 took from web pages, and had the same settings for. They are no harnesses, and wait here for siftd to
 #: take in such chats again.
 WEB_CHATS = frozenset({"chatgpt_web", "claude_web", "gemini_web"})
-_SWITCH = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}  # siftd 0.17 took these words
 
 
 def harness_settings(path: Path | None = None) -> dict[str, HarnessSetting]:
@@ -166,27 +140,17 @@ def _harness_settings(said: Any, where: str) -> dict[str, HarnessSetting]:
         if unknown := sorted(table.keys() - {"enabled", "locations"}):
             raise ValueError(f"{key}.{unknown[0]}{where}: siftd knows only locations and enabled there")
         settings[name] = HarnessSetting(
-            _as_switch(table.get("enabled", True), f"{key}.enabled{where}"),
-            tuple(_as_folders(table.get("locations", []), f"{key}.locations{where}")),
+            _as(as_switch, table.get("enabled", True), f"{key}.enabled{where}"),
+            _as(as_folders, table.get("locations", []), f"{key}.locations{where}"),
         )
     return settings
 
 
-def _as_switch(raw: Any, where: str) -> bool:
-    said = raw if isinstance(raw, bool) else _SWITCH.get(raw.strip().lower()) if isinstance(raw, str) else None
-    if said is None:
-        raise ValueError(f"{where}: {raw!r} is neither true nor false")
-    return said
-
-
-def _as_folders(raw: Any, where: str) -> Iterator[Path]:
-    if not isinstance(raw, list) or not all(isinstance(folder, str) and folder.strip() for folder in raw):
-        raise ValueError(f'{where}: {raw!r} is no list of folders, such as ["~/logs"]')
-    for folder in raw:
-        try:
-            yield Path(folder).expanduser()
-        except RuntimeError as exc:
-            raise ValueError(f"{where}: {folder!r}: {exc}") from None
+def _as[T](read: Callable[[Any], T], raw: Any, where: str) -> T:
+    try:
+        return read(raw)
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from None
 
 
 def harnesses(path: Path | None = None, *, name: str | None = None) -> tuple[Harness, ...]:

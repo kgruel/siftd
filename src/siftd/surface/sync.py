@@ -16,9 +16,10 @@ from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, offered,
 from siftd.capture.vault import classify_vault_source
 from siftd.index import require_stores
 from siftd.index.query import CapturedLog, Placed, captured_logs
+from siftd.keys import EVERYTHING
 from siftd.surface.erase import ErasedLog, erased_logs, erasures_known
 from siftd.surface.ops import CallContext
-from siftd.surface.remote import EVERYTHING, Remote, RemoteError
+from siftd.surface.remote import Remote, RemoteError
 
 #: Harnesses that keep the sessions of every project in one file, a database.
 _EVERY_PROJECT_IN_ONE = frozenset({"opencode"})

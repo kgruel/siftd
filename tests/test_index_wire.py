@@ -997,7 +997,7 @@ def test_embedder_lazy_imports_without_fastembed() -> None:
 @pytest.mark.parametrize(
     ("raw_toml", "expected_identity", "resolve_err", "snippet"),
     [
-        pytest.param(None, None, None, "siftd config embed.backend --value fastembed", id="missing"),
+        pytest.param(None, None, None, "siftd config set embed.backend fastembed", id="missing"),
         pytest.param('[embed]\nbackend = " OFF "\n', None, None, "off", id="off"),
         pytest.param('[embed]\nbackend = "fastembed"\n', None, EmbedderExtraMissingError, "embed-local", id="no_extra"),
         pytest.param('[embed]\nbackend = "voyage"\n', None, EmbedderConfigError, "voyage", id="unknown_backend"),
@@ -1194,10 +1194,10 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
 
     atlas = get_atlas(idx)
     assert atlas["status"] == "no_index"
-    assert atlas["hint"] == "siftd config embed.backend --value fastembed && siftd rebuild"
+    assert atlas["hint"] == "siftd config set embed.backend fastembed && siftd rebuild"
 
     # Direct callers without embedder or vectors_dir get actionable ValueErrors
-    with pytest.raises(ValueError, match="siftd config embed.backend --value fastembed"):
+    with pytest.raises(ValueError, match="siftd config set embed.backend fastembed"):
         search_index(idx, "sqlite", mode="semantic")
     with pytest.raises(ValueError, match="vectors directory"):
         search_index(idx, "sqlite", mode="hybrid", embedder=_StubEmbedder(), vectors_dir=None)

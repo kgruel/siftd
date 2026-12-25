@@ -805,7 +805,7 @@ def search_index(
             if embedder is None:
                 raise ValueError(
                     f"mode {mode!r} requires configured embeddings; run 'siftd install embed-local', "
-                    "'siftd config embed.backend --value fastembed', then 'siftd rebuild'"
+                    "'siftd config set embed.backend fastembed', then 'siftd rebuild'"
                 )
             raise ValueError(f"mode {mode!r} requires a vectors directory")
 

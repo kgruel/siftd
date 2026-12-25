@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -25,12 +24,14 @@ from harnesslog import Harness
 
 from siftd import __version__
 from siftd.cli import auth as cli_auth
+from siftd.cli import config as cli_config
 from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
-from siftd.config import as_port, given_device_name, harnesses
 from siftd.config import auth_config as load_auth_config
+from siftd.config import given_device_name, harnesses
 from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.keys import as_minutes, as_port, as_switch
 from siftd.paths import config_file
 from siftd.peek import (
     LAST_TURNS,
@@ -175,6 +176,7 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
         "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
     )
 
+    cli_config.add_parser(subparsers, shared)
     cli_auth.add_parser(subparsers, shared)
     cli_db.add_parser(subparsers, shared)
     cli_install.add_parsers(subparsers)
@@ -313,10 +315,14 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
 
     With sign-in (``[serve.auth]``) it takes ``serve.live = true``, on loopback too, where such a server stands behind
     a reverse proxy. It shows every session this machine runs, as it runs, to whoever may read: also projects nobody
-    pushed, and a log does not say whose it is.
+    pushed, and a log does not say whose it is. Until siftd 1.0 it reads none either where the config of a 0.17 says no
+    under the name the setting had there, ``serve.allow_live_endpoints``.
     """
-    said = cfg.get("live")
-    return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
+    if (said := cfg.get("live")) is not None:
+        return as_switch(said)
+    if str(cfg.get("allow_live_endpoints", True)).strip().lower() not in ("true", "1", "yes", "on"):  # yes, to 0.17
+        return False
+    return not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
 def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: bool) -> float:
@@ -327,9 +333,7 @@ def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: b
     real log is to get into that unasked.
     """
     every = given if given is not None else cfg.get("ingest_every", 5 if own_archive else 0)
-    if isinstance(every, bool) or not isinstance(every, (int, float)) or not 0 <= every < math.inf:
-        raise ValueError(f"ingest_every must be a number of minutes, or 0 for never, and not {every!r}")
-    return every
+    return as_minutes(every)
 
 
 def _python(code: str, *given: str) -> list[str]:
@@ -409,12 +413,16 @@ def _run_serve(
         hosts = configured_hosts(cfg.get("hosts"))
     except ValueError as exc:
         problems.append(str(exc))
-    every = 0.0
+    every, live = 0.0, False
     own_archive = not (auth_cfg or in_backup(ctx.vault_dir) or any(_opt_path(ns, store) for store in _STORES))
     try:
         every = ingests_every(cfg, given=ns.ingest_every, own_archive=own_archive)
     except ValueError as exc:
-        problems.append(str(exc))
+        problems.append(f"ingest_every: {exc}")
+    try:
+        live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
+    except ValueError as exc:
+        problems.append(f"live: {exc}")
     if problems:
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
@@ -433,7 +441,6 @@ def _run_serve(
         _err(f"siftd serve does not start: {exc}", stderr=stderr)
         return 1
 
-    live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
     ui_dir = Path(str(ui_raw)).expanduser() if ui_raw else packaged_page()
     replaced = Replaced(command) if command else None
@@ -550,10 +557,12 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         return 0
 
     use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
-    config, makes_it = _opt_path(ns, "config_path"), ns.command == "config" and getattr(ns, "value", None) is not None
+    config, makes_it = _opt_path(ns, "config_path"), getattr(ns, "config_command", None) in ("set", "path")
     if config is not None and not config.exists() and not makes_it:
         _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
         return 2
+    if ns.command == "config":
+        return cli_config.run(ns, config, stdout=out, stderr=err)
     if ns.command in cli_install.COMMANDS:
         return cli_install.run(ns, stdout=out, stderr=err)
     try:
@@ -565,11 +574,8 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
         return 2
     except ValueError as exc:
-        if ns.command != "config":
-            _err(str(exc), stderr=err)
-            return 2
-        ns.device = "local"  # it needs none, and is what mends one that cannot be used
-        ctx = _context_from_args(ns)
+        _err(str(exc), stderr=err)
+        return 2
     if ns.command == "peek":
         return _run_peek(ns, there, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":

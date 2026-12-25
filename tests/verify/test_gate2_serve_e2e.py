@@ -643,8 +643,8 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     assert _run("annotate", "-a", "remove", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
     assert json.loads(_run("stats", "--json").stdout)["counts"]["conversations"] == 1
     assert "tokens" in json.loads(_run("stats", "--economy", "--json").stdout)
-    assert _run("config", "verify.key", "--value", "42", "--json").returncode == 0
-    assert json.loads(_run("config", "verify.key", "--json").stdout)["value"] == 42
+    assert _run("config", "set", "serve.port", "8486", "--json").returncode == 0
+    assert json.loads(_run("config", "get", "serve.port", "--json").stdout)["value"] == 8486
 
     # 4. peek (live read-only list)
     r_peek = _run("peek", "--harness", "claude_code", "--all", "--json")

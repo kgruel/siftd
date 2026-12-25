@@ -19,11 +19,13 @@ import shutil
 import signal
 import socket
 import sqlite3
+import string
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tomllib
 import types
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -85,6 +87,7 @@ from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
+from siftd.keys import KEYS, dotted, key_for, misread, parts_of, unknown_keys
 from siftd.paths import account_dirs, config_file, credential_file, data_dir, pricing_override_file, vault_dir
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
@@ -186,7 +189,6 @@ def test_build_faces_catalog_and_schemas() -> None:
         "tag",
         "export",
         "stats",
-        "config",
     }
     for op in catalog.ops:
         schema = input_schema(op)
@@ -289,7 +291,7 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
         faceplate_call(cat, op_export, {"ids": ["missing"]}, source="json", caller=caller)
 
 
-def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ops_capture_erase_rebuild_ingest_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = _ctx(tmp_path)
     caller = Caller("python", ctx)
     cat = build_faces()
@@ -400,27 +402,6 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         faceplate_call(cat, ops["tag"], {"action": "rename", "old_name": "a"}, source="json", caller=caller)
     with pytest.raises(BadInput):
         faceplate_call(cat, ops["tag"], {"action": "delete"}, source="json", caller=caller)
-
-    # config roundtrip
-    set_res = to_json(
-        faceplate_call(cat, ops["config"], {"key": "serve.port", "value": "9090"}, source="json", caller=caller)
-    )
-    assert set_res["value"] == 9090
-    get_res = to_json(faceplate_call(cat, ops["config"], {"key": "serve.port"}, source="json", caller=caller))
-    assert get_res == {"key": "serve.port", "found": True, "value": 9090, "remainder": []}
-    all_res = to_json(faceplate_call(cat, ops["config"], {}, source="json", caller=caller))
-    assert all_res["config"]["serve"]["port"] == 9090
-    with pytest.raises(BadInput):
-        faceplate_call(cat, ops["config"], {"value": "123"}, source="json", caller=caller)
-
-    # a secret is given to who asks for it by its whole key, and to nobody who lists
-    def config(**asked: str) -> dict[str, Any]:
-        return to_json(faceplate_call(cat, ops["config"], asked, source="json", caller=caller))
-
-    assert config(key="sync.remotes.lab.auth.token", value="hush")["value"] == "(set)"
-    assert config(key="sync.remotes.lab.auth.token")["value"] == "hush"
-    assert config(key="sync.remotes.lab.auth")["value"] == {"token": "(set)"}
-    assert config()["config"]["sync"]["remotes"]["lab"]["auth"] == {"token": "(set)"}
 
 
 # --- renderers & painted no_color discipline ---------------------------------
@@ -1085,19 +1066,6 @@ def test_what_a_command_did_is_said_in_words() -> None:
             {"address": "cap:a/x@1", "removed_chunks": [], "held_by": ["cap:a/y@1"]},
             ["Erased cap:a/x@1.", "Some of the same text is still in cap:a/y@1: erase that too to be rid of it."],
         ),
-        (
-            "config",
-            {"config": {"serve": {"port": 8484, "hosts": ["box.lan"]}}},
-            ["serve.port = 8484", 'serve.hosts = ["box.lan"]'],
-        ),
-        ("config", {"key": "serve.port", "found": False, "value": None}, ["serve.port is not set."]),
-        ("config", {"config": {"auth": {"token": "(set)"}}}, ["auth.token = (set)"]),
-        ("config", {"key": "auth.token", "value": "(set)", "path": "/c"}, ["Set auth.token in /c."]),
-        (
-            "config",
-            {"key": "serve.port", "value": 8484, "path": "/c/config.toml"},
-            ["Set serve.port = 8484 in /c/config.toml."],
-        ),
     ]
     for op_name, data, words in cases:
         assert render.render_markdown(data, op_name=op_name) == "\n".join(words), (op_name, data)
@@ -1345,7 +1313,6 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
         "tag",
         "export",
         "stats",
-        "config",
     }
     assert tools["query"].annotations.readOnlyHint is True
     assert tools["erase"].annotations.destructiveHint is True
@@ -1430,7 +1397,7 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
 
     # what was tagged is named, also where the index cannot be asked for its ID
     assert _siftd("annotate", "-e", "s_1", "-t", "pin") == (0, "Tagged s_1 pin.\n", "")
-    assert _siftd("config")[1].startswith("Nothing is set: ")
+    assert _siftd("config")[1].startswith("Nothing is set in ")
 
     # export outputs pure markdown by default
     out, err = io.StringIO(), io.StringIO()
@@ -2077,8 +2044,8 @@ _WORK = '[sync.remotes.work]\npath = "https://work.example"\n'
         ('[sync.remotes.home]\nhost = "box"\npath = "/data/siftd.db"\n', "no longer goes over SSH"),
         ('[sync.remotes.home]\npath = "/data/siftd.db"\n', "the address of a siftd server"),
         (_HOME + 'push = "everything"\n[sync.remotes.home.filters]\nworkspace = "x"\n', "has filters"),
-        (_HOME + 'push = "siftd"\n', "a list of project names"),
-        (_HOME + "push = []\n", "a list of project names"),
+        (_HOME + 'push = "siftd"\n', "nor a list, such as"),
+        (_HOME + "push = []\n", "nor a list, such as"),
         (_HOME + 'push = "everything"\n' + _WORK + '[auth]\ntoken = "t"\n', "[sync.remotes.work.auth]"),
         ('[sync.remotes.home]\npath = "https://[::1"\n', "the address of a siftd server"),
     ],
@@ -2120,12 +2087,16 @@ def test_a_config_that_is_not_there_stops_every_command_but_the_one_that_makes_i
     assert {"peek", "serve", "mcp", "db", "auth", "rebuild", "tag"} <= {*commands}
     needs = {"auth": ["status"], "capture": ["--path", str(tmp_path)], "db": ["import"], "erase": ["one"]}
     needs |= {"export": ["one"], "search": ["x"], "show": ["one"], "tag": ["-e", "one", "-t", "keep"]}
-    for command in [*([name, *needs.get(name, [])] for name in commands), ["config"], ["config", "embed.backend"]]:
+    for command in [
+        *([name, *needs.get(name, [])] for name in commands),
+        ["config"],
+        ["config", "get", "embed.backend"],
+    ]:
         rc, out, err = _siftd(*command, f"--config={config}")
         assert (rc, out, err) == (2, "", f"error: there is no config at {config}, and --config says to go by it\n")
     assert not config.exists() and not data_dir().exists()
-    assert _siftd("config", "embed.backend", "--value", "off", f"--config={config}")[0] == 0
-    assert _siftd("config", "embed.backend", f"--config={config}", "--json")[0] == 0 and config.exists()
+    assert _siftd("config", "set", "embed.backend", "off", f"--config={config}")[0] == 0
+    assert _siftd("config", "get", "embed.backend", f"--config={config}")[1] == "off\n"
 
 
 #: What of an archive has a place of its own: its flag, the table of the config with its ``path``, its default name.
@@ -2255,21 +2226,21 @@ def test_a_value_that_cannot_be_used_is_refused_where_it_is_set_and_said_where_i
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *_, **__: pytest.fail("it started")))
     monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **_: pytest.fail("it started"))
     where = [f"--{of}={tmp_path / of}" for of in ("config", "index", "vault", "annotations", "legacy-db")]
-    file, typed = tmp_path / "config", f"--value={bad if isinstance(bad, str) else json.dumps(bad)}"
+    file, typed = tmp_path / "config", bad if isinstance(bad, str) else tomlkit.item(bad).as_string()
 
     def refused(*command: str) -> None:
         rc, out, err = _siftd(*where, *command)
         assert (rc, out, err.count("\n")) == (2, "", 1) and re.match("error: .*is no (device name|port),", err)
 
-    refused("config", key, typed)
+    refused("config", "set", key, "--", typed)
     assert not file.exists()
     table, name = key.split(".")
     file.write_text(stood := tomlkit.dumps({table: {name: bad}}))
     for command in _NEEDS[key]:
         refused(*command)
-    refused("config", key, typed)
+    refused("config", "set", key, "--", typed)
     assert file.read_text() == stood
-    for rest in ((), (key,), (key, f"--value={good}")):
+    for rest in ((), ("get", key), ("set", key, str(good))):
         assert _siftd(where[0], "config", *rest)[0] == 0
     assert tomlkit.parse(file.read_text()).unwrap() == {table: {name: good}}
     if key == "device.name" and isinstance(bad, str):
@@ -2277,6 +2248,175 @@ def test_a_value_that_cannot_be_used_is_refused_where_it_is_set_and_said_where_i
         refused(f"--device={bad}", "query")
         monkeypatch.setenv("SIFTD_DEVICE", bad)
         refused("query")
+
+
+_NAMED = st.text(string.ascii_letters + "日 .-_", min_size=1, max_size=8)
+_LISTED = st.lists(_NAMED, min_size=1, max_size=3)
+_WORDED = st.text(string.printable.replace("\r", "") + "日", max_size=12)
+#: For each kind of value that a key takes, some that are one, and some that are none, as config.toml has them.
+_OF_KIND: dict[str, tuple[st.SearchStrategy[Any], st.SearchStrategy[Any]]] = {
+    "text": (_WORDED, st.just(5)),
+    "a path": (_WORDED, st.just(["a"])),
+    "an address, https://...": (
+        st.sampled_from(["https://siftd.example.com", "http://box:8484/siftd"]),
+        st.sampled_from(["box", "ssh://box", "/srv/siftd.db", "https://", ""]),
+    ),
+    "a name": (st.sampled_from(["homelab", "Ada's laptop", 7]), st.sampled_from(["---", "日本", ["a"], ""])),
+    "a port": (st.integers(0, 65535), st.sampled_from([-1, 65536, "eighty", 80.5, True, [80]])),
+    "true or false": (st.booleans() | st.sampled_from(["yes", "No", "0"]), st.sampled_from(["maybe", "", 5, [True]])),
+    "minutes, or 0": (st.integers(0, 90) | st.just(0.5), st.sampled_from([-1, "5 minutes", True, [5]])),
+    "a list of names": (_LISTED, st.sampled_from(["siftd.lan", 5, [5], [""], {"a": 1}])),
+    "a list of folders": (_LISTED.map(lambda names: [f"/{name}" for name in names]), st.sampled_from(["~/logs", [5]])),
+    'a list of names, or "everyone"': (_LISTED | st.just("everyone"), st.sampled_from(["everything", [], [5], True])),
+    'a list of names, or "everything"': (_LISTED | st.just("everything"), st.sampled_from(["siftd", [], [""], True])),
+}
+
+
+@st.composite
+def _a_setting(draw: st.DrawFn) -> tuple[str, Any, Any]:
+    """A key of siftd's, with names of somebody's own in it, a value for it, and one that is none."""
+    entry = draw(st.sampled_from(KEYS))
+    own = st.sampled_from([harness.name for harness in HARNESSES]) if entry.name.startswith("adapters.") else _NAMED
+    key = dotted([draw(own) if part == "NAME" else part for part in entry.name.split(".")])
+    good, bad = _OF_KIND[entry.kind.says]
+    return key, draw(good), draw(bad)
+
+
+@settings(max_examples=150, deadline=None)
+@given(setting=_a_setting(), slip=st.integers(0, 60))
+def test_config_writes_what_siftd_reads_and_nothing_else(setting: tuple[str, Any, Any], slip: int) -> None:
+    """Every key in the table takes what is said of it and gives it back. A value of another kind, and a key with a
+    letter left out, change nothing, and are said by their names, in a file that somebody else wrote too."""
+    key, good, bad = setting
+
+    def typed(value: Any) -> str:
+        return value if isinstance(value, str) else tomlkit.item(value).as_string()
+
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "config.toml"
+
+        def config(*argv: str) -> tuple[int, str, str]:
+            return _siftd(f"--config={file}", "config", *argv)
+
+        assert config("set", key, "--", typed(good))[0] == 0
+        stood, said = file.read_text(), tomllib.loads(file.read_text())
+        assert unknown_keys(said) == misread(said) == {}
+        assert json.loads(config("get", key, "--json")[1]) == {"key": key, "found": True, "value": good}
+        assert config("get", key)[1] == f"{good if isinstance(good, str) else json.dumps(good, ensure_ascii=False)}\n"
+
+        text = isinstance(good, str) and not isinstance(bad, str)  # what is typed for a text is one, whatever it says
+        if not text:
+            rc, out, err = config("set", key, "--", typed(bad))
+            assert (rc, out) == (2, "") and err.startswith(f"error: {key}: ")
+        table = functools.reduce(lambda under, part: under[part], (parts := parts_of(key))[:-1], said)
+        table[parts[-1]] = bad
+        assert list(misread(said)) == ([] if parts[0] == "adapters" else [key])
+
+        short = parts[-1][: (cut := slip % len(parts[-1]))] + parts[-1][cut + 1 :]
+        if (wrong := dotted([*parts[:-1], short])) != key and short and key_for(wrong) is None:
+            rc, out, err = config("set", wrong, "--", typed(good))
+            assert (rc, out) == (2, "") and err.startswith(f"error: {wrong}: there is no such key")
+            table[short] = table.pop(parts[-1])
+            assert list(unknown_keys(said)) == ([] if parts[0] == "adapters" else [wrong])
+        assert file.read_text() == stood
+
+
+@pytest.mark.parametrize(
+    ("typed", "named"),
+    [("serve.prot", "serve.port"), ("sync.remotes.lab.psuh", "sync.remotes.lab.push"), ("auth.tokn", "auth.token")],
+)
+def test_a_key_that_is_none_is_told_the_nearest(typed: str, named: str) -> None:
+    assert _siftd("config", "set", typed, "1")[2].startswith(
+        f"error: {typed}: there is no such key, but there is `{named}`."
+    )
+
+
+@pytest.mark.parametrize("key", ["serve", "serve.port.x", "", "serve..port", "serve port", "a = 1\nb", "nobody.s"])
+def test_what_is_no_key_is_refused_and_nothing_is_written(key: str) -> None:
+    assert _siftd("config", "set", key, "1")[0] == 2 and not config_file().exists()
+
+
+#: Every key that siftd 0.17.1 read, but for some of [embed].
+_KEYS_0_17 = """
+db.path query.limit query.chars query.tool_chars ui.theme ui.ascii embed.backend embed.model
+embed.db_path ingestion.filter_binary search.log serve.delegate serve.url serve.timeout serve.db serve.host serve.hosts
+serve.port serve.ui_dir serve.request_max_body_size serve.rate_limit_per_minute serve.allow_live_endpoints
+serve.trusted_proxies serve.auth.static_token serve.auth.identity serve.auth.issuer serve.auth.audience
+serve.auth.identity_claim serve.auth.jwks_url serve.auth.introspection_url serve.auth.client_id
+serve.auth.client_secret serve.auth.scope_claims serve.auth.required_scopes serve.auth.write_scopes
+serve.auth.annotate_scopes serve.auth.read_all_scopes serve.auth.browser_client_id serve.auth.browser_scopes auth.token
+auth.issuer auth.client_id auth.scope auth.device_authorization_endpoint auth.token_endpoint adapters.aider.locations
+adapters.aider.enabled sync.connect_timeout_s sync.command_timeout_s sync.ssh.options sync.ssh.connect_timeout_s
+sync.ssh.command_timeout_s sync.http.connect_timeout_s sync.http.command_timeout_s sync.remotes.lab.host
+sync.remotes.lab.path sync.remotes.lab.last_push sync.remotes.lab.last_pull sync.remotes.lab.last_sent
+sync.remotes.lab.last_push_filters sync.remotes.lab.last_pull_filters sync.remotes.lab.last_sent_filters
+sync.remotes.lab.connect_timeout_s sync.remotes.lab.command_timeout_s sync.remotes.lab.ssh.options
+sync.remotes.lab.ssh.connect_timeout_s sync.remotes.lab.ssh.command_timeout_s
+sync.remotes.lab.http.connect_timeout_s sync.remotes.lab.http.command_timeout_s sync.strategy
+sync.remotes.lab.strategy sync.remotes.lab.filters.workspace sync.remotes.lab.filters.tag
+sync.remotes.lab.filters.no_tag sync.remotes.lab.filters.owner update.check tag_prefixes.research
+""".split()
+
+
+def test_a_key_of_the_old_release_is_read_or_said_what_took_its_place(tmp_path: Path) -> None:
+    """And stops nothing: a timer that ran with it goes on."""
+    said: dict[str, Any] = {}
+    for key in _KEYS_0_17:
+        table, last = said, key.split(".")
+        for part in last[:-1]:
+            table = table.setdefault(part, {})
+        table[last[-1]] = "x"
+    gone = unknown_keys(said)
+    assert {*gone} == {key for key in _KEYS_0_17 if key_for(key) is None} and len(gone) > 40
+    assert not any("no such key" in note for note in gone.values())
+    for key in gone:
+        assert "it was a key of siftd 0.17" in _siftd("config", "set", key, "1")[2]
+
+    config_file().parent.mkdir(parents=True, exist_ok=True)
+    config_file().write_text('[query]\nlimit = 5\n[serve]\nprot = 1\nport = "eighty"\n[ui]\nascii = true\n')
+    rc, out, _ = _siftd("ingest", "--no-atlas", "--json")
+    (line,) = json.loads(out)["remainder"]
+    assert (rc, line["kind"], line["count"]) == (0, "config-keys", 3)
+    assert f"{config_file()} sets 3 keys that siftd does not have: query.limit, serve.prot, ui.ascii. " in line["note"]
+    assert _siftd("ingest", "--no-atlas", "--quiet") == (0, "", "")
+    told = json.loads(_siftd("doctor", "--json")[1])
+    assert {entry["key"]: entry["note"] for entry in told["unknown_keys"]["keys"]}.keys() == {
+        "query.limit",
+        "serve.prot",
+        "ui.ascii",
+    }
+    (wrong,) = told["findings"]  # and none of the keys: they are no fault
+    assert wrong["kind"] == "config-value" and wrong["note"].startswith(
+        f"serve.port in {config_file()}: 'eighty' is no"
+    )
+    assert "- `query.limit`: `siftd query -n N` says how many\n" in _siftd("doctor")[1]
+
+
+def test_the_readme_sets_nothing_that_siftd_does_not_read() -> None:
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    blocks = re.findall(r"^```toml\n(.*?)^```", readme, flags=re.MULTILINE | re.DOTALL)
+    assert len(blocks) >= 4
+    for block in blocks:
+        assert unknown_keys(said := tomllib.loads(block)) == misread(said) == {}, block
+
+
+def test_a_secret_is_shown_only_to_whoever_asks_for_it_by_its_whole_key() -> None:
+    assert _siftd("config", "set", "sync.remotes.lab.auth.token", "hush")[1] == (
+        f"Set sync.remotes.lab.auth.token = (set) in {config_file()}.\n"
+    )
+    assert _siftd("config", "get", "sync.remotes.lab.auth.token")[1] == "hush\n"
+    shown = "sync.remotes.lab.auth.token = (set)\n"
+    assert _siftd("config", "get", "sync.remotes.lab.auth")[1] == _siftd("config")[1] == shown
+    assert "hush" not in _siftd("config", "--json")[1] and _siftd("config", "path")[1] == f"{config_file()}\n"
+
+
+@pytest.mark.parametrize(
+    ("key", "answer"), [("serve.port", "8484\n"), ("serve.host", "127.0.0.1\n"), ("embed.model", ""), ("nobody.s", "")]
+)
+def test_a_key_that_is_not_set_answers_with_what_siftd_goes_by(key: str, answer: str) -> None:
+    rc, out, err = _siftd("config", "get", key)
+    assert (rc, out, bool(err)) == (0 if answer else 1, answer, not answer)
+    assert _siftd("config", "get", "db.path")[1] == f"{data_dir() / 'siftd.db'}\n"
 
 
 @pytest.mark.parametrize(
@@ -3052,11 +3192,20 @@ READS_UNTOLD = {
 
 
 @pytest.mark.serve
-@pytest.mark.parametrize("said", [None, True, False])
+@pytest.mark.parametrize(
+    ("live", "said"),
+    [
+        ("", None),
+        ("live = true", True),
+        ("live = 'no'", False),
+        ("allow_live_endpoints = false", False),  # of siftd 0.17, whose no still holds, and no yes
+        ("allow_live_endpoints = true", None),
+    ],
+)
 @pytest.mark.parametrize("stands", STANDS)
 @pytest.mark.parametrize("sign_in", [False, True])
 def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: bool, stands: str, said: bool | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: bool, stands: str, live: str, said: bool | None
 ) -> None:
     """``serve.live`` decides; unsaid, a server people sign in to reads nothing, on loopback (behind a proxy) too."""
     from siftd.serve import app as serve_app_mod
@@ -3066,9 +3215,8 @@ def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
     monkeypatch.setattr(serve_app_mod, "create_app", lambda **kw: given.append(kw["live"]) or real(**kw))
     config = tmp_path / "config.toml"
-    live = "" if said is None else f"live = {str(said).lower()}\n"
     auth = '[serve.auth]\nstatic_token = "not-a-real-token"\nread_scopes = "everyone"\n' if sign_in else ""
-    config.write_text(f"[device]\nname = 'hub'\n[serve]\n{live}{auth}", encoding="utf-8")
+    config.write_text(f"[device]\nname = 'hub'\n[serve]\n{live}\n{auth}", encoding="utf-8")
     err = io.StringIO()
     argv = ["serve", *STANDS[stands], "--config", str(config), "--index", str(tmp_path / "index.db")]
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
@@ -3113,7 +3261,7 @@ def test_serve_takes_in_this_machines_logs_only_into_its_own_archive_or_when_tol
             assert every != 5 or "every 5 minutes; --ingest-every 0 turns that off\n" in err
     for wrong in ("-1", "nan", "inf", "true", '"often"'):
         rc, err = serve(f"[serve]\ningest_every = {wrong}\n")
-        assert (rc, started) == (2, []) and "ingest_every must be a number of minutes" in err
+        assert (rc, started) == (2, []) and "ingest_every: " in err and "is no number of minutes" in err
 
 
 @pytest.mark.serve
@@ -3259,7 +3407,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     rc_ua, out_ua, _ = _run("search", "kubernetes", "--mode", "auto", "--json", cfg=unconf)
     assert rc_ua == 0 and json.loads(out_ua)["mode"] == "fts" and json.loads(out_ua)["remainder"] == []
     rc_us, _, err_us = _run("search", "kubernetes", "--mode", "semantic", cfg=unconf)
-    assert rc_us == 2 and "siftd config embed.backend --value fastembed" in err_us
+    assert rc_us == 2 and "siftd config set embed.backend fastembed" in err_us
 
     for name, raw_toml, snippet in (
         ("missing_extra", '[embed]\nbackend = "fastembed"\n', "embed-local"),
@@ -4398,13 +4546,13 @@ def test_what_is_wrong_in_the_config_about_a_harness_is_said_by_its_key(wrong: t
         store += ["--index", f"{folder}/index.db", "--legacy-db", f"{folder}/siftd.db", "--device", "laptop", *by]
         config.write_text("")
         assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
-        refused = _siftd("config", key, f"--value={tomlkit.item(value).as_string()}", *by)
+        refused = _siftd("config", "set", key, tomlkit.item(value).as_string(), *by)
         assert refused[0] == 2 and f"{key}: " in refused[2] and config.read_text() == ""
 
         config.write_text(tomlkit.dumps(said))
         if tables:  # one is mended after the other
             other = next(name for name in LOG_FOLDERS if name not in key)
-            assert _siftd("config", f"adapters.{other}.enabled", "--value", "false", *by)[0] == 0
+            assert _siftd("config", "set", f"adapters.{other}.enabled", "false", *by)[0] == 0
         for command in (("peek", *by), ("capture", *store), ("ingest", *store), ("show", "s_nobody", *store)):
             code, _, err = _siftd(*command)
             assert code == 2 and err.startswith(f"error: {key} in {config}: "), (command, err)

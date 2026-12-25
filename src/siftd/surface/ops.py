@@ -37,7 +37,7 @@ from rawcask import Address, Vault, VaultError
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.config import device_name as default_device_name
-from siftd.config import get_config, harnesses, load_config, set_config, without_secrets
+from siftd.config import harnesses
 from siftd.ids import parse_session_ref
 from siftd.index import (
     EmbedderConfigError,
@@ -68,6 +68,7 @@ from siftd.surface.doctor import (
     examine,
     left_out,
     no_account,
+    no_such_keys,
     not_captured,
     not_recognized,
     unread,
@@ -200,19 +201,6 @@ def _harness_of(ctx: CallContext, path: Path) -> Harness:
     if (name := next((harness.name for harness in HARNESSES if harness.claims(path)), None)) is None:
         raise BadInput(f"could not infer harness for {path}; pass --harness explicitly")
     return harnesses(ctx.config_path, name=name)[0]
-
-
-def _parse_config_value(raw: str) -> Any:
-    s = raw.strip()
-    if s.lower() in ("true", "false"):
-        return s.lower() == "true"
-    try:
-        parsed = json.loads(s)
-        if isinstance(parsed, (int, float, bool, list, dict)):
-            return parsed
-    except ValueError:
-        pass
-    return raw
 
 
 def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> dict[str, Any]:
@@ -635,7 +623,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             index_data["first_index"] = True
         return Answer(
             data={"capture": cap_summary, "index": index_data},
-            remainder=(*_with_not_captured(failed), *_with_not_recognized(index_data, remainders)),
+            remainder=(
+                *_with_not_captured(failed),
+                *_with_not_recognized(index_data, remainders),
+                *no_such_keys(ctx.config_path),
+            ),
         )
 
     def doctor_op(caller: Caller = Caller("python")) -> Answer[dict[str, Any]]:
@@ -927,34 +919,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             )
         )
 
-    def config_op(
-        key: Annotated[str | None, Arg(positional=True, help="Dotted config key (omit to show full config)")] = None,
-        value: Annotated[str | None, Arg(help="Value to write for key in config.toml")] = None,
-        caller: Caller = Caller("python"),
-    ) -> Answer[dict[str, Any]]:
-        """Read or update siftd configuration keys in config.toml.
-
-        A secret is shown as "(set)", not as what it is, unless it is asked for by its own key.
-        """
-        ctx = _ctx(caller)
-        if value is not None:
-            if not key:
-                raise BadInput("cannot set a config value without a key")
-            parsed = _parse_config_value(value)
-            path = str(set_config(key, parsed, path=ctx.config_path))
-            return Answer(data={"key": key, "value": without_secrets(parsed, key), "path": path})
-        if key is not None:
-            sentinel = object()
-            found = get_config(key, default=sentinel, path=ctx.config_path)
-            value = None if found is sentinel else found
-            if isinstance(value, (dict, list)):  # one secret asked for by name is given
-                value = without_secrets(value, key)
-            return Answer(data={"key": key, "found": found is not sentinel, "value": value})
-        data = {"config": without_secrets(load_config(ctx.config_path))}
-        if ctx.tell is not None and not data["config"]:
-            data["path"] = str(ctx.config_path or siftd_paths.config_file())
-        return Answer(data=data)
-
     ops: tuple[Op, ...] = (
         command(capture_op, name="capture", idempotent=True, destructive=False),
         command(erase_op, name="erase", idempotent=True, destructive=True),
@@ -967,7 +931,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         command(tag_op, name="tag", idempotent=True, destructive=False),
         query(export_op, name="export"),
         query(stats_op, name="stats"),
-        command(config_op, name="config", idempotent=True, destructive=False),
     )
     return Faces(name="siftd", ops=ops, translate=translate_error)
 

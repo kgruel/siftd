@@ -18,7 +18,7 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
 - `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. It holds what it copied before against the vault by size, and copies again what was cut short; `--verify` reads all of it, which takes a few times as long, so it is one for once a month. Where text is missing or damaged in the vault and in the backup it copies the rest, names the logs that are not whole and exits with 1; so it does when the vault, the tags or the accounts are gone altogether, as when a disk is not mounted. `config.toml` and `pricing.toml` (in `~/.config/siftd`) are not in it: keep a copy of them yourself, since a restored machine has only what was kept. A backup folder on NFS was not tried. `siftd db backup --help` says how to restore.
 - `siftd db import` — take what only the old `siftd.db` has into the vault, once, so that the file can go; `--dry-run` says how much that is.
-- `siftd config` — read and update `~/.config/siftd/config.toml`.
+- `siftd config` — print what `~/.config/siftd/config.toml` sets; `siftd config get serve.port` and `siftd config set serve.port 8485` read and write one key of it, a list as TOML has it (`'["siftd.lan"]'`), and `siftd config keys` lists every key there is, with what it means and takes. `set` writes no other. What the file has besides, as one from 0.17 may, stops nothing: `siftd ingest` names it in a line, and `siftd doctor` says what took its place.
 
 ## Keeping it up to date
 

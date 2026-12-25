@@ -19,7 +19,7 @@ from siftd.surface.skill import put_skill, skill_file, skill_folders, skill_stat
 COMMANDS = ("skill", "install", "upgrade")
 _NEWEST = "https://pypi.org/pypi/siftd/json"
 _SEMANTIC_NEXT = (
-    "Next: `siftd config embed.backend --value fastembed`, then `siftd rebuild`, which fetches the model and makes "
+    "Next: `siftd config set embed.backend fastembed`, then `siftd rebuild`, which fetches the model and makes "
     "every conversation ready for search by meaning."
 )
 
