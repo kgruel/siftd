@@ -546,7 +546,8 @@ def test_a_log_that_cannot_be_read_is_left_out_and_said_each_time(
         (named,) = [path for path in folder.rglob("*.jsonl") if str(path) in entry["why"]]
         named.unlink()
     else:
-        siftd(*shlex.split(entry["erase"])[1:])
+        done = siftd(*shlex.split(entry["erase"])[1:])
+        assert ("may show the text until the next `siftd ingest`" in done) is (whose is not None)
     assert ingest() == (whole - (how in ("manifest", "facts")), [])
     assert json.loads(siftd("--json", "doctor"))["ok"]
 
@@ -1601,6 +1602,13 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     assert listed() == {one, two}
     shown = _siftd(*paths, "show", one, "--md")[1]
     assert "a new day" in shown and "words of s-one" not in shown
+
+    # Named as it is in the vault it goes from the index as well, and there need be none for that
+    assert _siftd(*paths, "erase", f"cap:{device_name()}/claude_code/s-two@1:1", "--quiet") == (0, "", "")
+    assert listed() == {one}
+    (tmp_path / "index.db").unlink()
+    assert _siftd(*paths, "erase", f"cap:{device_name()}/claude_code/s-one", "--quiet") == (0, "", "")
+    assert not (tmp_path / "index.db").exists()
 
 
 def test_siftd_erase_takes_one_conversation_out_of_a_session_kept_in_one_file(

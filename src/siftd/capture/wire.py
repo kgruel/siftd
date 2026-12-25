@@ -14,6 +14,7 @@ from siftd.capture.exchange import (
     MAX_ABOUT_ALL,
     MAX_CHUNK,
     PARCEL_LOG_BYTES,
+    Damaged,
     Diverged,
     ExchangeError,
     Held,
@@ -42,6 +43,7 @@ MAX_HELD, MAX_WHOLE, MAX_WORDS = 1 << 26, 2 * MAX_ABOUT_ALL + MAX_PARCEL, 1 << 2
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _REFUSALS: dict[str, type[ExchangeError]] = {
     "diverged": Diverged,
+    "damaged": Damaged,  # before what it is one of
     "unexplained": Unexplained,
     "too-large": TooLarge,
     "exchange": ExchangeError,

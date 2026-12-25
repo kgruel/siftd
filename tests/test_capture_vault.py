@@ -1476,17 +1476,20 @@ def test_exchange_restores_a_lost_machine_and_never_joins_two_histories(tmp_path
         pull(again, hub)
 
 
-def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) -> None:
+@pytest.mark.parametrize("instead", [None, b"no zstd", rawcask_zstd.compress(b"another text\n")])
+def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path, instead: bytes | None) -> None:
+    """Whether its file is gone or damaged, and it is taken in once that is mended."""
     hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
     log = tmp_path / "laptop" / "t.jsonl"
     log.write_bytes(b"three\n")
     Vault(laptop.vault, "laptop").capture("claude_code/t", log, force=True)
     lost = next(p for p in laptop.vault.glob("chunks/*/*.zst") if b"three" in rawcask_zstd.decompress(p.read_bytes()))
     kept = lost.read_bytes()
-    lost.unlink()
+    lost.unlink() if instead is None else lost.write_bytes(instead)
     for _ in range(2):
         (left,) = push(laptop, hub).left_out
         assert left[:2] == ("laptop", "sources/claude_code/t.jsonl") and isinstance(left.why, Unexplained)
+        assert "laptop: " in str(left.why) and "sources/claude_code/t.jsonl" in str(left.why)
         assert list(hub.held("laptop")) == ["sources/claude_code/s.jsonl"]
     lost.write_bytes(kept)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")

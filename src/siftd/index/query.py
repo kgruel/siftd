@@ -190,6 +190,14 @@ def require_none_newer(index_path: Path) -> None:
     leave_a_newer(index_path, own_stamp())
 
 
+def is_made_of(index_path: Path, vault_dir: Path) -> bool:
+    """Whether this siftd's index stands there, with the logs of ``vault_dir`` as this machine's own."""
+    with contextlib.suppress(IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+        with ro_connection(index_path) as conn:
+            return json.loads(read_index_meta(conn)["build_stamp"])["vault_key"] == str(vault_dir.resolve())
+    return False
+
+
 def get_index_state(index_path: Path) -> IndexState:
     """Look at the index, whatever stands there. IndexBusyError alone is raised: then nobody can say."""
     if not index_path.is_file():

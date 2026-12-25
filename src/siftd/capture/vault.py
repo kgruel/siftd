@@ -1153,21 +1153,26 @@ def _read_erasures(vault: Reader) -> _Erasures:
 
 
 def parts_read(vault: Reader) -> Iterator[tuple[Address, str | None]]:
-    """Every part of every generation in ``vault`` that is not erased whole, by its source: the chunk that it is read
-    from (``Reader.read_from``), by its sha256; None for one with something erased in it of which nothing is left. It
-    does not look whether a chunk that nothing was erased from is there."""
+    """:func:`parts_of` every generation in ``vault``, by its source."""
     for at in vault.sources():
         for gen in _generations(vault, at):
-            if not gen.erased:
-                yield from ((at, chunk.sha256) for chunk in gen.chunks)
-                continue
-            read: dict[int, str] = {}
-            with _unless_altered():
-                read = {chunk.first_line: chunk.sha256 for chunk in vault.read_from(gen.address)}
-            for chunk in gen.chunks:
-                first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
-                if sum(max(0, min(end, start + n) - max(first, start)) for start, n in gen.erased) < chunk.bytes:
-                    yield at, read.get(chunk.first_line)
+            yield from ((at, sha) for sha in parts_of(vault, gen))
+
+
+def parts_of(vault: Reader, gen: Generation) -> Iterator[str | None]:
+    """Every part of ``gen`` that is not erased whole: the chunk that it is read from (``Reader.read_from``), by its
+    sha256; None for one with something erased in it of which nothing is left. It does not look whether a chunk that
+    nothing was erased from is there."""
+    if not gen.erased:
+        yield from (chunk.sha256 for chunk in gen.chunks)
+        return
+    read: dict[int, str] = {}
+    with _unless_altered():
+        read = {chunk.first_line: chunk.sha256 for chunk in vault.read_from(gen.address)}
+    for chunk in gen.chunks:
+        first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
+        if sum(max(0, min(end, start + n) - max(first, start)) for start, n in gen.erased) < chunk.bytes:
+            yield read.get(chunk.first_line)
 
 
 def chunks_read(vault: Reader) -> dict[Address, str]:
