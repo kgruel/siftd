@@ -4217,11 +4217,13 @@ def test_no_agent_makes_a_project_known_nor_speaks_over_a_person(
     own: list[Facts], lines: list[AnnotationEvent]
 ) -> None:
     """Whatever agents say, beside what people do: what is known then was known without them, and what people said
-    stands. So no server is sent more, and nothing a person said is undone."""
+    stands. So no server is sent more, and nothing a person said is undone. An agent that says what is known makes no
+    guess of it."""
     people = [line for line in lines if not line.by_agent]
     alone, placed = _placed(own, people), _placed(own, lines)
     for ref, place in placed.items():
         assert place == alone[ref] or (place.by not in KNOWN and alone[ref].by not in ("said", "place"))
+        assert place.project != alone[ref].project or alone[ref].by not in KNOWN or place == alone[ref]
 
 
 @given(

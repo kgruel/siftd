@@ -1696,14 +1696,19 @@ def _words(draw: st.DrawFn) -> list[tuple[Any, ...]]:
     return draw(st.lists(step, min_size=3, max_size=16))
 
 
+_PUSH = ("push", "laptop")
+
+
 def _moved(target: str) -> list[tuple[Any, ...]]:
-    push = ("push", "laptop")
-    return [("say", "laptop", target, "open"), push, ("say", "laptop", target, "secret"), push]
+    return [("say", "laptop", target, "open"), _PUSH, ("say", "laptop", target, "secret"), _PUSH]
 
 
 @given(steps=_words())
 @example(steps=_moved("session:claude_code/mine"))
 @example(steps=_moved(folder_ref("/w/open")))
+@example(  # What the person takes back is told there, and what an agent does is not, though it is of the same one.
+    steps=[*_moved("session:claude_code/mine")[:3], ("agent", "laptop", "session:claude_code/mine", None), _PUSH]
+)
 @settings(max_examples=200, deadline=None)
 def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(steps: list[tuple[Any, ...]]) -> None:
     """Two machines hold three conversations and say of them, and of what they ran in, which project they are in, or an

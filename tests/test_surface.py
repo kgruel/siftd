@@ -2330,6 +2330,8 @@ def test_an_agent_says_where_a_conversation_is_and_a_person_has_the_last_word(tm
     shown = _siftd("show", named["lone"], *data)[1]
     assert "Project: kit (an agent said it; not sent to a server for this project)" in shown
     assert "1 said by an agent, and by no person" in _siftd("project", "kit", *data)[1]
+    person("--forget", named["lone"])
+    assert agent("lone", None) == (0, "lone", "folder", [])  # the person had said nothing, and undid what it said
     assert agent("kit", "home") == (1, "home", "agent", [])
     assert agent("kit", None) == (1, "kit", "repository", []) and agent("kit", None)[0] == 0
 
