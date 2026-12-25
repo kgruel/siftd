@@ -18,7 +18,7 @@ from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
 
-INC_STATE_KEYS = ("derived", "legacy_derived", "legacy_tags", "sources", "unsaid", "ws_remotes")
+INC_STATE_KEYS = ("derived", "legacy_derived", "legacy_tags", "sources", "unsaid")
 
 #: Where a session comes from, the best last: ``siftd.db``, its rows in a vault (`siftd db import`), or a log.
 _SOURCE_KINDS = ("legacy", "imported", "vault")
@@ -286,7 +286,6 @@ def source_fingerprints_from_state(sources: Mapping[str, Any]) -> dict[str, str]
 def encode_inc_state(
     *,
     sources: Mapping[str, Any],
-    ws_remotes: Mapping[str, Sequence[str]],
     derived: Mapping[str, Iterable[str]],
     legacy_derived: Mapping[str, Iterable[str]],
     legacy_tags: Sequence[Sequence[str]],
@@ -300,7 +299,6 @@ def encode_inc_state(
             "legacy_tags": sorted([str(x) for x in row] for row in legacy_tags),
             "sources": dict(sources),
             "unsaid": {ref: [u.why, int(u.legacy), int(u.kept)] for ref, u in unsaid.items()},
-            "ws_remotes": {str(wid): [str(v[0]), str(v[1])] for wid, v in ws_remotes.items()},
         }
     )
 
@@ -340,7 +338,7 @@ def parse_inc_state(raw: str | None) -> dict[str, Any] | None:
         return None
     if not isinstance(obj, dict) or not all(k in obj for k in INC_STATE_KEYS):
         return None
-    if not isinstance(obj["sources"], dict) or not isinstance(obj["ws_remotes"], dict):
+    if not isinstance(obj["sources"], dict):
         return None
     if not isinstance(obj["derived"], dict) or not isinstance(obj["legacy_derived"], dict):
         return None

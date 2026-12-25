@@ -84,7 +84,7 @@ from siftd.index.lineage import LinkRow, SessionIdentity, build_identity_lookup,
 from siftd.index.placing import place_sessions, tags_of_projects
 from siftd.index.projects import Said
 from siftd.index.reading import LogReader
-from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
+from siftd.index.schema import insert_folded_session, insert_many, insert_workspace, refresh_workspaces
 from siftd.index.stamp import FOLD_VERSION, canonical_json
 from siftd.index.tags import (
     SessionTagTarget,
@@ -95,7 +95,6 @@ from siftd.index.tags import (
     fold_tag_events,
     person_tagged,
 )
-from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace
 from siftd.legacy import reader as legacy_reader
 from siftd.paths import account_dirs, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
@@ -122,16 +121,6 @@ _STAGE_TABLES_DDL = (
         chunks_json TEXT NOT NULL
     )
     """,
-    """
-    CREATE TABLE stage_scratch._stage_ws (
-        session_id    TEXT PRIMARY KEY,
-        workspace_id  TEXT NOT NULL,
-        git_remote    TEXT,
-        first_seen_at TEXT NOT NULL,
-        last_seen_at  TEXT NOT NULL
-    )
-    """,
-    "CREATE INDEX stage_scratch.idx_stage_ws_wid ON _stage_ws(workspace_id, session_id)",
 )
 
 
@@ -328,7 +317,6 @@ class AccountBuild:
     ranks: dict[str, SessionRank] = field(default_factory=dict)  # of the copy indexed, by canonical ref
     nothing_in: dict[str, str] = field(default_factory=dict)  # why nothing is in one, by canonical ref
     unsaid: dict[str, Unsaid] = field(default_factory=dict)
-    ws_remotes: dict[str, list[str]] = field(default_factory=dict)
     derived: dict[str, set[str]] = field(default_factory=dict)  # tags, by session id
     legacy_derived: dict[str, set[str]] = field(default_factory=dict)
     legacy_tags: list[AnnotationEvent] = field(default_factory=list)
@@ -375,7 +363,6 @@ class _StagingIndex:
     def _delete(self, account: AccountBuild, session_id_val: str) -> None:
         # Relies on ON DELETE CASCADE across every child table of sessions (see schema._DDL).
         self.conn.execute("DELETE FROM sessions WHERE id = ?", (session_id_val,))
-        self.conn.execute("DELETE FROM stage_scratch._stage_ws WHERE session_id = ?", (session_id_val,))
         self.conn.execute("DELETE FROM stage_scratch._stage_search WHERE session_id = ?", (session_id_val,))
         account.derived.pop(session_id_val, None)
 
@@ -393,11 +380,6 @@ class _StagingIndex:
 
         if (ws := folded.workspace) is not None:
             insert_workspace(self.conn, ws)
-            self.conn.execute(
-                "INSERT OR REPLACE INTO stage_scratch._stage_ws "
-                "(session_id, workspace_id, git_remote, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
-                (folded.session_id, ws["id"], ws["git_remote"], ws["first_seen_at"], ws["last_seen_at"]),
-            )
 
         insert_folded_session(self.conn, folded)
 
@@ -530,46 +512,6 @@ def _leave_out_unsaid(stage: _StagingIndex, account: AccountBuild, *, server: st
         if cref not in tagged:
             stage.drop(account, cref)
     stage.commit()
-
-
-def _finalize_workspaces(conn: sqlite3.Connection, account: AccountBuild) -> None:
-    conn.execute(
-        "DELETE FROM workspaces WHERE owner IS ? "
-        "AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.workspace_id = workspaces.id)",
-        (account.name,),
-    )
-    updates: list[tuple[str, str, str | None, str]] = []
-    cur = conn.execute(
-        "SELECT f.workspace_id, f.session_id, f.git_remote, f.first_seen_at, f.last_seen_at "
-        "FROM stage_scratch._stage_ws f JOIN workspaces w ON w.id = f.workspace_id WHERE w.owner IS ? "
-        "ORDER BY f.workspace_id, f.session_id",
-        (account.name,),
-    )
-    try:
-        for wid, group in itertools.groupby(cur, key=lambda r: str(r[0])):
-            span = aggregate_workspace(
-                SessionWorkspaceFact(
-                    session_id=str(r[1]),
-                    git_remote=str(r[2]) if r[2] is not None else None,
-                    started_at=str(r[3]),
-                    ended_at=str(r[4]),
-                )
-                for r in group
-            )
-            if span is None:
-                continue
-            remote: str | None = None
-            if span.remote_provider is not None:
-                remote = span.remote_provider.git_remote
-                account.ws_remotes[wid] = [span.remote_provider.session_id, remote]
-            updates.append((span.first_seen_at, span.last_seen_at, remote, wid))
-    finally:
-        cur.close()
-    if updates:
-        conn.executemany(
-            "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
-            updates,
-        )
 
 
 def _resolve_lineage(conn: sqlite3.Connection, account: AccountBuild) -> None:
@@ -932,7 +874,6 @@ def _replay_annotations(conn: sqlite3.Connection, accounts: Iterable[AccountBuil
 def _write_inc_state(conn: sqlite3.Connection, account: AccountBuild) -> None:
     record = encode_inc_state(
         sources=account.sources,
-        ws_remotes=account.ws_remotes,
         derived=account.derived,
         legacy_derived=account.legacy_derived,
         legacy_tags=events_to_legacy_tags(account.legacy_tags),
@@ -1101,7 +1042,7 @@ def rebuild_index(
         # Phase 2: finalize relational tables, an account at a time, and drop what only the streaming needed.
         for account in accounts.values():
             _leave_out_unsaid(stage, account, server=server)
-            _finalize_workspaces(staged_conn, account)
+            refresh_workspaces(staged_conn, account.name)
             _resolve_lineage(staged_conn, account)
             _put_old_names(staged_conn, account, device=normalize_device(server))
             account.place(staged_conn, server=server)  # The atlas names what it draws by the projects.
@@ -1141,7 +1082,6 @@ def rebuild_index(
             if inc_state_valid:
                 _write_inc_state(staged_conn, account)
             account.sources.clear()
-            account.ws_remotes.clear()
 
         # Phase 5: under index_write_lock, replay live annotations and atomically swap, unless the index knows more now.
         def _on_before_swap(conn: sqlite3.Connection) -> None:
