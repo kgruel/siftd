@@ -604,9 +604,9 @@ def _doctor(ctx: CallContext) -> dict[str, Any]:
     return to_json(faceplate_call(catalog, op, {}, source="json", caller=Caller("python", context=ctx)))
 
 
-def _everything_under(root: Path) -> dict[Path, tuple[int, int, bytes]]:
+def _everything_under(*roots: Path) -> dict[Path, tuple[int, int, bytes]]:
     """Each file and folder with when it last changed: a file that came and went leaves its mark on the folder."""
-    paths = [root, *root.rglob("*")]
+    paths = [path for root in roots if root.exists() for path in (root, *root.rglob("*"))]
     return {p: (p.stat().st_mtime_ns, p.stat().st_mode, p.read_bytes() if p.is_file() else b"") for p in paths}
 
 
@@ -636,9 +636,7 @@ def _replies_log(path: Path, sid: str, *replies: tuple[str | None, int]) -> Path
     return path
 
 
-def test_doctor_says_what_an_ingest_said_and_touches_nothing(
-    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_doctor_says_what_an_ingest_said_and_touches_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On a server with an account: from before there is an index until an unknown record is erased, the doctor names
     each kind once with where to look, and what an ingest has to say besides. It writes no file anywhere, asks for no
     embedder and opens no connection, and nothing that a log says is in its answer or in the index's rows. It names
@@ -651,13 +649,13 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
         with monkeypatch.context() as cut_off:
             cut_off.setattr(socket.socket, "connect", lambda *_: pytest.fail("the doctor opened a connection"))
             cut_off.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: pytest.fail("the doctor asked for an embedder"))
-            before = _everything_under(tmp_path_factory.getbasetemp())
+            before = _everything_under(tmp_path, Path.home())
             out, err = io.StringIO(), io.StringIO()
             paths = {"index": ctx.index_path, "vault": ctx.vault_dir, "annotations": ctx.annotations_dir}
             paths |= {"accounts": ctx.accounts_dir, "vectors": ctx.vectors_dir, "config": ctx.config_path}
             given = [f"--{name}={path}" for name, path in paths.items() if path]
             assert cli_main([*given, "--device=hub", *flags, "doctor"], stdout=out, stderr=err) == 0, err.getvalue()
-            assert _everything_under(tmp_path_factory.getbasetemp()) == before
+            assert _everything_under(tmp_path, Path.home()) == before
         assert not any(word in out.getvalue() for word in (*_ODD.split(), "marzipan"))
         return out.getvalue()
 
