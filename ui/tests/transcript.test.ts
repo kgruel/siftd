@@ -578,3 +578,8 @@ test('by what its project is known, in words, and whether it is a guess', () => 
     ['', 'In no project that siftd knows of.', false],
   ]);
 });
+
+test('a copy that nobody but a server for some projects vouches for says so, in the words of `siftd show`', () => {
+  expect(run(conv([TURN], { came_from: { server: 'work', device: 'laptop' } })).came).toBe('from work, which says it is laptop’s');
+  expect(run(conv([TURN])).came).toBe('');
+});

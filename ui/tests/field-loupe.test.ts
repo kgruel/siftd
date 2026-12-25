@@ -1,5 +1,5 @@
 // Under the pointer: which conversation it is on, what the loupe shows of it, and the card that names it.
-import { beforeAll, beforeEach, describe as group, expect, test } from 'bun:test';
+import { beforeAll, beforeEach, describe as group, expect, test, setDefaultTimeout } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { DIAMOND, targetsFor, type Targets } from '../lib/field/store';
 import { fieldLens, took } from '../lib/field/sources';
@@ -47,6 +47,9 @@ const settled = (t: Targets, o: ConstructorParameters<typeof Stage>[0] = {}) => 
 
 /** The answers a pointer is moved over: the pan dense and in beads, by when and on the plate. */
 const answers = async () => Promise.all(([['dense', {}], ['beads', { stack: '-by:google|-by:openai' }], ['plate', { stack: '-by:google|-by:openai', arrange: 'plate' }], ['by where', { stack: '-by:google|-by:openai', arrange: 'ws' }]] as const).map(async ([name, o]) => [name, targetsFor((await sieve(o)).fieldSeq)!] as const));
+
+// They try thousands of places, which takes more than Bun's 5 s when others are at work on the machine.
+setDefaultTimeout(30_000);
 
 group('the grain under the pointer', () => {
   test('is the nearest the loupe shows, ringed where it is shown, and it is the one the card names', async () => {
