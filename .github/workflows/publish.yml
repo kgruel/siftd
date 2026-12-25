@@ -37,7 +37,9 @@ jobs:
         with:
           skip-existing: true
 
+  # Not for a release candidate: the tap has one formula, and `brew upgrade` takes whatever it says.
   update-homebrew:
+    if: ${{ !contains(github.ref_name, 'rc') }}
     runs-on: ubuntu-latest
     needs: publish
     steps:
