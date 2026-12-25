@@ -1104,15 +1104,17 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
         return {tail.log: frozenset(_lines(tail.data)) for tail in tails if tail.log in _ABOUT_ALL}
 
     def unsaid(device: str, log: str, is_for_them: Callable[[bytes], bool]) -> Iterator[tuple[str, Parcel]]:
-        """The lines of a log about every session that are for the other side and that it lacks."""
+        """The lines of a log about every session that are for the other side and that it lacks. Of what it wrote itself
+        it lacks some when it was put back from an older backup: this machine says that again, under its own name."""
         lines = [line for line in ours.said(device, log) if is_for_them(line)]
-        if lines and Held.of(b"".join(lines), log) != (there := held(device).get(log)):
-            known = said_there(device).get(log, frozenset()) if there else frozenset()
+        if lines and Held.of(b"".join(lines), log) != held(device).get(log):
+            says = me if device == theirs.device else device
+            known = {line for name in {device, says} if log in held(name) for line in said_there(name).get(log, ())}
             for tail in _cut(log, b"".join(line for line in lines if line not in known)):
-                yield device, Parcel((tail,))
+                yield says, Parcel((tail,))
 
     # Erasures first, others' too: this machine may have no more of a log than they left of it.
-    for device in [d for d in ours.erased_by() if d != theirs.device]:
+    for device in ours.erased_by():
         yield from unsaid(device, ERASURES, erasure_goes)
     manifests = [log for log in here if log not in _ABOUT_ALL and goes(me, source_of(log))]
     yield from ((me, parcel) for parcel in ours.parcels(me, held(me), manifests))

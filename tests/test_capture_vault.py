@@ -1656,6 +1656,29 @@ def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> Non
     assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None, b"three\n"]
 
 
+@pytest.mark.parametrize("backup", ["an older one", "none"])
+def test_a_server_that_is_put_back_hears_again_of_what_it_erased_itself(tmp_path: Path, backup: str) -> None:
+    """The machines have the server's erasures from it, and say them under their own names, as nobody may write under
+    the server's. Once is enough, and what no machine erased stays."""
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+    push(laptop, hub)
+    if backup == "an older one":
+        shutil.copytree(hub.vault, tmp_path / "backup")
+    source = Address("laptop", "claude_code/s", 1)
+    erase_source(Vault(hub.vault, "hub"), replace(source, line=2), reason='by "ada"')
+    pull(laptop, hub)
+    shutil.rmtree(hub.vault)
+    if backup == "an older one":
+        shutil.copytree(tmp_path / "backup", hub.vault)
+
+    assert push(laptop, hub).left_out == ()
+    assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None]
+    assert not any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+    assert not (hub.vault / "devices" / "hub").exists()
+    pull(laptop, hub)
+    assert push(laptop, hub) == pull(laptop, hub) == Moved()
+
+
 def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_path: Path) -> None:
     hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
     Vault(hub.vault, "hub")
