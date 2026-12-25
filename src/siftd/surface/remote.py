@@ -20,7 +20,7 @@ from itertools import islice
 from pathlib import Path
 from threading import Lock
 from typing import Any, NamedTuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from rawcask import TARGET
@@ -41,9 +41,8 @@ from siftd.capture.wire import (
     refusal_from_json,
 )
 from siftd.config import load_config
+from siftd.keys import EVERYTHING, as_address, names_or
 from siftd.surface.credentials import Issuer, SignInError, current
-
-EVERYTHING = "everything"  # ``push`` set to this instead of a list: every session on this machine
 
 _AT_ONCE = 8  # chunks on their way at a time: one after the other, a first push waits for the network all day
 ASKED_AT_ONCE = 256  # logs in one question
@@ -93,12 +92,15 @@ class Remote:
             known = f"; there is {', '.join(sorted(remotes))}" if remotes else ""
             raise RemoteError(f"no server is called {name!r}: add [sync.remotes.{name}] to config.toml{known}")
         said, where = _table(remotes, name), f"[sync.remotes.{name}]"
-        url = str(said.get("path") or "")
-        if said.get("host") or not _is_address(url):
+        try:
+            if said.get("host"):
+                raise ValueError
+            url = as_address(said.get("path"))
+        except ValueError:
             raise RemoteError(
                 f'{where} must say path = "https://...", the address of a siftd server: siftd no longer goes over '
                 "SSH or to a file"
-            )
+            ) from None
         if said.get("filters"):
             raise RemoteError(
                 f"{where} has filters, which siftd 0.18 does not read. Delete them, and say in push what the server "
@@ -117,14 +119,6 @@ class Remote:
         return cls(name, url.rstrip("/"), _push(said.get("push"), where), auth, table)
 
 
-def _is_address(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-        return parts.scheme in ("http", "https") and bool(parts.hostname)
-    except ValueError:
-        return False
-
-
 def _table(config: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     value = config.get(key)
     return value if isinstance(value, dict) else {}
@@ -133,11 +127,11 @@ def _table(config: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _push(said: object, where: str) -> str | tuple[str, ...] | None:
     if said is None:
         return None
-    if said == EVERYTHING:
-        return EVERYTHING
-    if isinstance(said, list) and said and all(isinstance(name, str) and name for name in said):
-        return tuple(dict.fromkeys(said))
-    raise RemoteError(f'{where} push must be "{EVERYTHING}" or a list of project names, as in ["siftd"]; got {said!r}')
+    try:
+        projects = names_or(EVERYTHING, said)
+    except ValueError as exc:
+        raise RemoteError(f"{where} push says what a server is sent, and {exc}") from None
+    return EVERYTHING if projects is None else tuple(dict.fromkeys(projects))
 
 
 class _Token:

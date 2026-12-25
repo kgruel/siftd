@@ -12,10 +12,12 @@ from urllib.parse import urlparse
 from ftsvec import EmbedderUnavailable
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
+from litestar.connection import ASGIConnection
 from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
 from litestar.exceptions import HTTPException, NotFoundException, PermissionDeniedException
+from litestar.handlers import BaseRouteHandler, HTTPRouteHandler
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
@@ -174,6 +176,33 @@ class _OwnPagesOnly(ASGIMiddleware):
         await next_app(scope, receive, send)
 
 
+class _KnownParametersOnly:
+    """Of every route of siftd's own: a parameter that it does not know, or a second one where it takes one, is refused
+    by name. Passed over, a filter that is spelled wrong, or that some version of siftd does not have, would answer
+    with everything it was to leave out. What a route knows is what its function takes. A page of the UI reads its own
+    address, so those take any."""
+
+    def __init__(self) -> None:
+        self._known: dict[BaseRouteHandler, tuple[frozenset[str], frozenset[str]]] = {}
+
+    def __call__(self, connection: ASGIConnection, handler: BaseRouteHandler) -> None:
+        asked = connection.query_params
+        if not asked or connection.scope["type"] != ScopeType.HTTP or not isinstance(handler, HTTPRouteHandler):
+            return
+        if not connection.scope["path"].startswith("/api/") or "OPTIONS" in handler.http_methods:
+            return
+        if handler not in self._known:
+            takes = handler.create_kwargs_model(connection.path_params)
+            names = frozenset(parameter.field_alias for parameter in takes.expected_query_params)
+            self._known[handler] = names, frozenset(takes.sequence_query_parameter_names)
+        known, several = self._known[handler]
+        if unknown := sorted(set(asked) - known):
+            takes = f"it takes {', '.join(sorted(known))}" if known else "it takes none"
+            raise ValueError(f"no parameter {' or '.join(map(repr, unknown))} here: {takes}")
+        if twice := sorted(name for name in set(asked) - several if len(asked.getall(name)) > 1):
+            raise ValueError(f"one {' and one '.join(map(repr, twice))} at a time")
+
+
 class _CompressOnce(CompressionMiddleware):
     """Gzip what goes out plain. An answer that comes with a coding of its own (``KeptColumns``) passes as it is.
 
@@ -278,6 +307,7 @@ def create_app(
 
     return Litestar(
         route_handlers=route_handlers,
+        guards=[_KnownParametersOnly()],
         lifespan=[runs.running for runs in (refresher, replaced, incoming) if runs is not None],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),

@@ -36,7 +36,7 @@ from siftd.index._rules import dump_json, person_opening
 from siftd.index.schema import survey_turn
 
 ATLAS_BASIS = "conversation-mean-centred"
-ATLAS_HINT = "siftd config embed.backend --value fastembed && siftd rebuild"
+ATLAS_HINT = "siftd config set embed.backend fastembed && siftd rebuild"
 ATLAS_NN = 3
 DUPLICATE_AT = 0.99
 _KIN_RANK = {"parent": 0, "child": 1, "fork": 2, "sibling": 3}

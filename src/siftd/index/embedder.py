@@ -181,8 +181,7 @@ def _unconfigured_embedder_message(mode: str, *, disabled: bool = False) -> str:
         else f"mode {mode!r} requires configured embeddings"
     )
     return (
-        f"{prefix}; run 'siftd install embed-local', 'siftd config embed.backend --value fastembed', "
-        "then 'siftd rebuild'"
+        f"{prefix}; run 'siftd install embed-local', 'siftd config set embed.backend fastembed', then 'siftd rebuild'"
     )
 
 

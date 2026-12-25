@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -87,7 +88,7 @@ from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
-from siftd.index.tags import legacy_tags_to_events
+from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
 from siftd.index.workspaces import project_names
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
 from siftd.paths import account_dirs, pricing_override_file
@@ -214,6 +215,17 @@ def get_index_state(index_path: Path) -> IndexState:
         return IndexState("unreadable")
 
 
+_HAS_A_TAG = (
+    "(EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = s.id AND st.tag GLOB ?) OR EXISTS "
+    "(SELECT 1 FROM session_tool_tags stt WHERE stt.session_id = s.id AND stt.tag GLOB ?))"
+)
+
+
+def _tag_pattern(tag: str) -> str:
+    """The GLOB pattern of ``tag`` to the letter, or of every tag that begins so where it ends in ":"."""
+    return re.sub(r"([*?[])", r"[\1]", tag) + ("*" if tag.endswith(":") else "")
+
+
 def _build_session_filters(
     *,
     owner: str | None = None,
@@ -221,7 +233,7 @@ def _build_session_filters(
     workspace_id: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
@@ -264,13 +276,14 @@ def _build_session_filters(
             "EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.id AND e.timestamp >= ? AND e.timestamp < ?)"
         )
         params.extend((first, last))
-    if tag:
-        t_op, t_val = ("LIKE ?", f"{tag}%") if tag.endswith(":") else ("= ?", tag)
-        clauses.append(
-            f"(EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = s.id AND st.tag {t_op}) OR EXISTS "
-            f"(SELECT 1 FROM session_tool_tags stt WHERE stt.session_id = s.id AND stt.tag {t_op}))"
-        )
-        params.extend((t_val, t_val))
+    for names, joined, none in (
+        (tags.any_of, " OR ", False),
+        (tags.all_of, " AND ", False),
+        (tags.none_of, " OR ", True),
+    ):
+        if names:
+            clauses.append(f"{'NOT ' if none else ''}({joined.join(_HAS_A_TAG for _ in names)})")
+            params.extend(pattern for name in names for pattern in (_tag_pattern(name),) * 2)
     for name, changed in ((file, False), (wrote, True)):
         if name:
             means, m_params = files_sql(name, wrote=changed)
@@ -310,7 +323,7 @@ def _list_conversations_conn(
     workspace_id: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
@@ -335,7 +348,7 @@ def _list_conversations_conn(
         workspace_id=workspace_id,
         model=model,
         harness=harness,
-        tag=tag,
+        tags=tags,
         since=since,
         before=before,
         file=file,
@@ -533,7 +546,7 @@ def list_conversations(
     workspace_id: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
@@ -556,7 +569,7 @@ def list_conversations(
                 workspace_id=workspace_id,
                 model=model,
                 harness=harness,
-                tag=tag,
+                tags=tags,
                 since=since,
                 before=before,
                 file=file,
@@ -607,6 +620,14 @@ def get_event_detail(index_path: Path, event_id: str, *, neighbors: bool = False
     with ro_connection(index_path) as conn:
         row = resolve_event_row(conn, event_id)
         return build_event_detail(conn, row, neighbors=neighbors) if row is not None else None
+
+
+def turn_of_event(index_path: Path, event_id: str) -> tuple[str, int] | None:
+    """The conversation and the turn that an event is in, by its ID, the one it had with siftd 0.17, or the beginning of
+    either."""
+    with ro_connection(index_path) as conn:
+        row = resolve_event_row(conn, event_id)
+        return (str(row["session_id"]), int(row["turn"])) if row is not None else None
 
 
 def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
@@ -750,7 +771,7 @@ def search_index(
     workspace: str | None = None,
     model: str | None = None,
     harness: str | None = None,
-    tag: str | None = None,
+    tags: TagFilter = NO_TAGS_ASKED,
     since: str | None = None,
     before: str | None = None,
     file: str | None = None,
@@ -792,7 +813,7 @@ def search_index(
             if embedder is None:
                 raise ValueError(
                     f"mode {mode!r} requires configured embeddings; run 'siftd install embed-local', "
-                    "'siftd config embed.backend --value fastembed', then 'siftd rebuild'"
+                    "'siftd config set embed.backend fastembed', then 'siftd rebuild'"
                 )
             raise ValueError(f"mode {mode!r} requires a vectors directory")
 
@@ -802,7 +823,7 @@ def search_index(
             workspace=workspace,
             model=model,
             harness=harness,
-            tag=tag,
+            tags=tags,
             since=since,
             before=before,
             file=file,

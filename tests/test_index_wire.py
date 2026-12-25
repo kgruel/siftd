@@ -66,6 +66,7 @@ from siftd.index.query import (
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tags import TagFilter
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
 from siftd.paths import account_dirs
@@ -551,9 +552,11 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     id_only = list_conversations(idx, search='"sqlite"* "fts5"*', fields=frozenset({"id"}))["conversations"]
     assert id_only and all(set(r) == {"id"} for r in id_only)
     assert sids["s01"] in {r["id"] for r in id_only}
-    no_cov = list_conversations(idx, omit=frozenset({"token_coverage"}), tag="topic:", n=50)["conversations"]
+    no_cov = list_conversations(idx, omit=frozenset({"token_coverage"}), tags=TagFilter(("topic:",)), n=50)[
+        "conversations"
+    ]
     assert no_cov and all("token_coverage" not in r for r in no_cov)
-    shell_filtered = list_conversations(idx, tag="shell:test", n=50)["conversations"]
+    shell_filtered = list_conversations(idx, tags=TagFilter(("shell:test",)), n=50)["conversations"]
     assert sids["s01"] in {r["id"] for r in shell_filtered}
     assert list_conversations(idx, workspace="github.com:org/beta", n=50)["conversations"]
 
@@ -994,7 +997,7 @@ def test_embedder_lazy_imports_without_fastembed() -> None:
 @pytest.mark.parametrize(
     ("raw_toml", "expected_identity", "resolve_err", "snippet"),
     [
-        pytest.param(None, None, None, "siftd config embed.backend --value fastembed", id="missing"),
+        pytest.param(None, None, None, "siftd config set embed.backend fastembed", id="missing"),
         pytest.param('[embed]\nbackend = " OFF "\n', None, None, "off", id="off"),
         pytest.param('[embed]\nbackend = "fastembed"\n', None, EmbedderExtraMissingError, "embed-local", id="no_extra"),
         pytest.param('[embed]\nbackend = "voyage"\n', None, EmbedderConfigError, "voyage", id="unknown_backend"),
@@ -1191,10 +1194,10 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
 
     atlas = get_atlas(idx)
     assert atlas["status"] == "no_index"
-    assert atlas["hint"] == "siftd config embed.backend --value fastembed && siftd rebuild"
+    assert atlas["hint"] == "siftd config set embed.backend fastembed && siftd rebuild"
 
     # Direct callers without embedder or vectors_dir get actionable ValueErrors
-    with pytest.raises(ValueError, match="siftd config embed.backend --value fastembed"):
+    with pytest.raises(ValueError, match="siftd config set embed.backend fastembed"):
         search_index(idx, "sqlite", mode="semantic")
     with pytest.raises(ValueError, match="vectors directory"):
         search_index(idx, "sqlite", mode="hybrid", embedder=_StubEmbedder(), vectors_dir=None)

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from siftd.annotations import (
     AnnotationEvent,
@@ -15,6 +15,28 @@ from siftd.annotations import (
 )
 from siftd.ids import annotation_edge_ref
 
+
+class TagFilter(NamedTuple):
+    """Which conversations somebody asks for by their tags. A name that ends in ":" is every tag that begins so."""
+
+    any_of: tuple[str, ...] = ()  # one of these at least
+    all_of: tuple[str, ...] = ()
+    none_of: tuple[str, ...] = ()
+
+    def keeps(self, tags: Collection[str]) -> bool:
+        """Whether a conversation with these ``tags`` is one of them."""
+
+        def has(name: str) -> bool:
+            return any(tag.startswith(name) for tag in tags) if name.endswith(":") else name in tags
+
+        return (
+            (not self.any_of or any(map(has, self.any_of)))
+            and all(map(has, self.all_of))
+            and not any(map(has, self.none_of))
+        )
+
+
+NO_TAGS_ASKED = TagFilter()
 _EMPTY_DERIVED: Mapping[str, Iterable[str]] = {}
 
 

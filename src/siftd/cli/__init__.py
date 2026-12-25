@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -25,12 +24,15 @@ from harnesslog import Harness
 
 from siftd import __version__
 from siftd.cli import auth as cli_auth
+from siftd.cli import config as cli_config
 from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
-from siftd.config import as_port, given_device_name, harnesses
+from siftd.cli import tag as cli_tag
 from siftd.config import auth_config as load_auth_config
+from siftd.config import given_device_name, harnesses
 from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.keys import as_minutes, as_port, as_switch
 from siftd.paths import config_file
 from siftd.peek import (
     LAST_TURNS,
@@ -44,6 +46,7 @@ from siftd.peek import (
 )
 from siftd.surface import journal
 from siftd.surface.backup import in_backup
+from siftd.surface.doctor import no_such_keys
 from siftd.surface.mcp_server import run_mcp_stdio
 from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context
 from siftd.surface.outline import render_show
@@ -58,6 +61,7 @@ from siftd.surface.render import (
 # The flags by which the command line names another archive than this machine's own. A config says where one lies too.
 _STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db", "config_path")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_UNKNOWN = "the command line is not one that this siftd knows"
 _OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
 
@@ -86,12 +90,9 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, of_a_command: bool) ->
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=said(help_txt))
     g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
     g.add_argument("--md", "--markdown", dest="out_md", action="store_true", default=bd, help="Emit Markdown output")
-    g.add_argument("--quiet", action="store_true", default=bd, help=said("Print nothing when a command succeeds"))
-    color = g.add_mutually_exclusive_group()
-    color.add_argument("--color", dest="force_color", action="store_true", default=d, help=said("Force ANSI colors"))
-    color.add_argument(
-        "--no-color", dest="force_color", action="store_false", default=d, help=said("Disable ANSI colors")
-    )
+    g.add_argument("-q", "--quiet", action="store_true", default=bd, help=said("Print nothing when a command succeeds"))
+    when = said("Print in colour: auto, where a terminal reads it and NO_COLOR is not set; always; or never")
+    g.add_argument("--color", choices=("auto", "always", "never"), default=d or "auto", help=when)
 
 
 def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op]]:
@@ -118,17 +119,12 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
             description=op.doc,
             parents=[shared],
         )
-        faceplate_cli.add_args(op, sub)
         if op.name == "tag":
-            sub.add_argument(
-                "words", nargs="*", metavar="ID TAG", help="The conversation and the tags to put on it: ID review"
-            )
-            sub.add_argument(
-                "--current",
-                action="store_true",
-                help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
-                "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
-            )
+            cli_tag.add_args(sub)
+        else:
+            faceplate_cli.add_args(op, sub)
+        if op.name != "tag" and any(p.name == "tag" for p in op.params):
+            sub.add_argument("-l", dest="tag", action="append", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         if op.name == "show":
             sub.add_argument("--full", action="store_true", help="Print all of it, however long it is")
         ops_by_cmd[op.name] = op
@@ -174,6 +170,7 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
         "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
     )
 
+    cli_config.add_parser(subparsers, shared)
     cli_auth.add_parser(subparsers, shared)
     cli_db.add_parser(subparsers, shared)
     cli_install.add_parsers(subparsers)
@@ -312,10 +309,14 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
 
     With sign-in (``[serve.auth]``) it takes ``serve.live = true``, on loopback too, where such a server stands behind
     a reverse proxy. It shows every session this machine runs, as it runs, to whoever may read: also projects nobody
-    pushed, and a log does not say whose it is.
+    pushed, and a log does not say whose it is. Until siftd 1.0 it reads none either where the config of a 0.17 says no
+    under the name the setting had there, ``serve.allow_live_endpoints``.
     """
-    said = cfg.get("live")
-    return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
+    if (said := cfg.get("live")) is not None:
+        return as_switch(said)
+    if str(cfg.get("allow_live_endpoints", True)).strip().lower() not in ("true", "1", "yes", "on"):  # yes, to 0.17
+        return False
+    return not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
 def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: bool) -> float:
@@ -326,9 +327,7 @@ def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: b
     real log is to get into that unasked.
     """
     every = given if given is not None else cfg.get("ingest_every", 5 if own_archive else 0)
-    if isinstance(every, bool) or not isinstance(every, (int, float)) or not 0 <= every < math.inf:
-        raise ValueError(f"ingest_every must be a number of minutes, or 0 for never, and not {every!r}")
-    return every
+    return as_minutes(every)
 
 
 def _python(code: str, *given: str) -> list[str]:
@@ -408,12 +407,16 @@ def _run_serve(
         hosts = configured_hosts(cfg.get("hosts"))
     except ValueError as exc:
         problems.append(str(exc))
-    every = 0.0
+    every, live = 0.0, False
     own_archive = not (auth_cfg or in_backup(ctx.vault_dir) or any(_opt_path(ns, store) for store in _STORES))
     try:
         every = ingests_every(cfg, given=ns.ingest_every, own_archive=own_archive)
     except ValueError as exc:
-        problems.append(str(exc))
+        problems.append(f"ingest_every: {exc}")
+    try:
+        live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
+    except ValueError as exc:
+        problems.append(f"live: {exc}")
     if problems:
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
@@ -432,7 +435,6 @@ def _run_serve(
         _err(f"siftd serve does not start: {exc}", stderr=stderr)
         return 1
 
-    live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
     ui_dir = Path(str(ui_raw)).expanduser() if ui_raw else packaged_page()
     replaced = Replaced(command) if command else None
@@ -468,6 +470,8 @@ def _run_serve(
 
     if ui_dir is None:
         stderr.write(f"{NO_PAGE}\n")
+    for left in no_such_keys(ctx.config_path):  # its own ingests say nothing
+        stderr.write(f"{left.note}\n")
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
     if every:
         often = "every minute" if every == 1 else f"every {every:g} minutes"
@@ -519,7 +523,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
 
     Once nobody reads the output any more, as after `| head`, it ends without a word, with the code a shell gives a
-    program that a closed pipe has ended.
+    program that a closed pipe has ended; and so it does at Ctrl-C.
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
@@ -533,6 +537,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         for stream in (out, err):
             os.dup2(nowhere, stream.fileno())  # for what is still to be flushed when Python ends
         return 128 + signal.SIGPIPE
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
 
 
 def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: bool) -> int:
@@ -551,18 +557,24 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         return 2
 
     try:
-        ns = parser.parse_args(args_list)
+        ns, more = parser.parse_known_args(args_list)
+        if ns.command == "tag" and not any(word.startswith("-") for word in more):
+            ns.words += more  # argparse has done with the words at the first option: `siftd tag remove --current NAME`
+        elif more:
+            parser.error(f"unrecognized arguments: {' '.join(more)}")
     except SystemExit as exc:
-        return refused("the command line is not one that this siftd knows") if exc.code else 0
+        return refused(_UNKNOWN) if exc.code else 0
     if not ns.command:
         parser.print_help(out)
         return 0
 
-    use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
-    config, makes_it = _opt_path(ns, "config_path"), ns.command == "config" and getattr(ns, "value", None) is not None
+    use_ansi = resolve_ansi(stream=out, force_color={"always": True, "never": False}.get(ns.color))
+    config, makes_it = _opt_path(ns, "config_path"), getattr(ns, "config_command", None) in ("set", "path")
     if config is not None and not config.exists() and not makes_it:
         _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
         return refused(f"there is no config at {config}")
+    if ns.command == "config":
+        return cli_config.run(ns, config, stdout=out, stderr=err)
     if ns.command in cli_install.COMMANDS:
         return cli_install.run(ns, stdout=out, stderr=err)
     try:
@@ -574,11 +586,8 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
         return refused(f"{config or config_file()} cannot be read")
     except ValueError as exc:
-        if ns.command != "config":
-            _err(str(exc), stderr=err)
-            return refused("something in the config cannot be used")
-        ns.device = "local"  # it needs none, and is what mends one that cannot be used
-        ctx = _context_from_args(ns)
+        _err(str(exc), stderr=err)
+        return refused("something in the config cannot be used")
     if ns.command == "peek":
         return _run_peek(ns, there, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":
@@ -596,10 +605,12 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
-    if words := getattr(ns, "words", None):  # `siftd tag ID NAME…`, and after --current names alone
-        if "entity_id" not in raw and not ns.current:
-            raw["entity_id"], *words = words
-        raw["tags"] = [*raw.get("tags", ()), *words]
+    if op.name == "tag":
+        try:
+            raw = cli_tag.asked(ns.words, current=ns.current, force=ns.force)
+        except ValueError as exc:
+            _err(str(exc), stderr=err)
+            return refused(_UNKNOWN)
     try:
         answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
     except Exception as exc:
@@ -620,15 +631,11 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         out.flush()
         return 0
     if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
-        part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
+        said = answer.data["conversation"]
+        asked = raw.keys() & {"at_turn", "around", "from_end", "turns"}
+        part = bool(asked) or len(said["turns"]) < said.get("turn_count", 0)  # of an event, its turn alone
         print_rendered(
-            render_show(
-                answer.data["conversation"],
-                part=part,
-                full=ns.full,
-                tools=raw.get("tools", False),
-                around=raw.get("around") or "",
-            ),
+            render_show(said, part=part, full=ns.full, tools=raw.get("tools", False), around=raw.get("around") or ""),
             stream=out,
             use_ansi=use_ansi,
         )
