@@ -958,8 +958,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self.cc_meta_erased = True
 
     @rule(text=st.sampled_from(["alpha", "beta", "gamma"]), with_ws=st.booleans())
-    @precondition(lambda self: not self.vs_whole_erased)
     def capture_vscode_snapshot(self, text: str, with_ws: bool) -> None:
+        """The harness writes all of a chat anew when it goes on. So once one is erased, nothing of it is captured, or
+        what was erased would be back."""
         patch = {
             "kind": 0,
             "v": {
@@ -991,8 +992,11 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
         # Snapshot direct assemble BEFORE capture/any later mutation
         self.vs_expected_convs = assemble(open_file(vscode.HARNESS, self.vs_path)).conversations
+        there = set(self.vault_root.rglob("*.*"))
         res = capture_source(self.vault, vscode.HARNESS, self.vs_path)
+        assert self.vs_source in (None, res.source)
         self.vs_source = res.source
+        assert not self.vs_whole_erased or (res.primary.bytes, set(self.vault_root.rglob("*.*"))) == (0, there)
 
     @rule()
     @precondition(lambda self: self.vs_source is not None and not self.vs_whole_erased)
