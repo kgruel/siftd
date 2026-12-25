@@ -589,11 +589,11 @@ wheels = [
 
 [[package]]
 name = "harnesslog"
-version = "0.3.0"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/78/75/bb898fe56424cae69d249b15b771c29102a7826678919d9be3ed5ada4699/harnesslog-0.3.0.tar.gz", hash = "sha256:84fe71f6eecdc0bd023d4dd87fb660c501dd1b90d945af32222eb17c2401f8ca", size = 427668, upload-time = "2026-12-24T16:28:49.653Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/78/80/a24cba5e34ff4f682a0903a3f1d5971856b6b3fc9c01269e29408afd79df/harnesslog-0.4.0.tar.gz", hash = "sha256:13e5ee4f589a1ea73221097a6d49dadca679c3aef100c7e660fa0c1188f9500c", size = 432485, upload-time = "2026-12-25T03:09:37.195Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/c3/4f3b95f4bd24e3a3599065afa571bd9f7afa259a01bb2000afe0b1d943cc/harnesslog-0.3.0-py3-none-any.whl", hash = "sha256:44e7580493ce1820e642d65533805370f3e6a8dd4e2f71a34f920777af06cb22", size = 126132, upload-time = "2026-12-24T16:28:48.335Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/c9/3c2808abd4ee11d963b81d5d114497152ad4b545435f7483fe838573003e/harnesslog-0.4.0-py3-none-any.whl", hash = "sha256:9d514097dd8db8fc19aebea81b4328656b6b5e78292fdd88b0c2c539602e618a", size = 127115, upload-time = "2026-12-25T03:09:35.417Z" },
 ]
 
 [[package]]
@@ -1841,14 +1841,14 @@ wheels = [
 
 [[package]]
 name = "rawcask"
-version = "0.2.1"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8e/84/8ff8e88c658ae5e20c3f8da928e5f818a3dd31d776304ade9044cd72e302/rawcask-0.2.1.tar.gz", hash = "sha256:b24f6f14c687e47be50f4ee860cb40d23ae5e6064e347fa0e15b2ad3f14fc369", size = 128566, upload-time = "2026-12-24T16:28:39.829Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/c7/ec0094acb1f29679562d6e7b6a2b3e958365fd4c196de024b8390b24143c/rawcask-0.3.0.tar.gz", hash = "sha256:1366da4f3e2ffc7d9ecb0e87ed6bfe1d32afa91776a04c5cd9ced487f294a56e", size = 144334, upload-time = "2026-12-25T03:09:37.587Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/dc/3d61fd94e02aeff6280c2c10b8547f08edb9b28c3b0e94cf9d188782506d/rawcask-0.2.1-py3-none-any.whl", hash = "sha256:b80a624e1486fca717b09b1f4798262b07b63de1eefedec3ba5fa99ef67d24f2", size = 19766, upload-time = "2026-12-24T16:28:38.479Z" },
+    { url = "https://files.pythonhosted.org/packages/49/bf/cb8286214bc5b482a029297be57a86f6ac233357ee5c7c1a1cb9907da3c8/rawcask-0.3.0-py3-none-any.whl", hash = "sha256:e4493a568a01ca86be909f9b57850ff642c62c638eaaa017255afb33c2aab779", size = 24535, upload-time = "2026-12-25T03:09:36.556Z" },
 ]
 
 [[package]]
@@ -2188,7 +2188,7 @@ requires-dist = [
     { name = "fastembed", marker = "extra == 'embed'" },
     { name = "fastembed", marker = "extra == 'embed-local'" },
     { name = "ftsvec", specifier = ">=0.2.0" },
-    { name = "harnesslog", specifier = ">=0.3.0" },
+    { name = "harnesslog", specifier = ">=0.4.0" },
     { name = "httpx" },
     { name = "huggingface-hub", marker = "extra == 'embed'" },
     { name = "huggingface-hub", marker = "extra == 'embed-local'" },
@@ -2206,7 +2206,7 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"] },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'" },
-    { name = "rawcask", specifier = ">=0.2.1" },
+    { name = "rawcask", specifier = ">=0.3.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "tokenizers", marker = "extra == 'embed'" },
     { name = "tokenizers", marker = "extra == 'embed-local'" },
