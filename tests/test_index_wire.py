@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import types
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -56,6 +57,7 @@ from siftd.index.embedder import (
     presets,
     resolve_embedder,
     resolve_search_embedder,
+    sent_to,
 )
 from siftd.index.query import (
     AmbiguousPrefixError,
@@ -2174,6 +2176,7 @@ def _of_custom(base_url: str) -> RemoteEmbedder:
         ('backend = "custom"\nmodel = "m"\nbase_url = "https://ada:HUSH@box.lan/v1"', "embed.base_url"),
         ('backend = "custom"\nmodel = "m"\nbase_url = "https://box.lan/v1?key=HUSH"', "embed.base_url"),
         ('backend = "custom"\nmodel = "m"\nbase_url = "https://box.lan:x/v1"', "embed.base_url"),
+        ('backend = "custom"\nmodel = "m"\nbase_url = "http://example.com/v1"\napi_key = "HUSH"', "embed.base_url"),
         ('backend = "ollama"\nmodel = "m"\ndimensions = "many"', "embed.dimensions"),
         ('backend = "ollama"\nmodel = "m"\ndimensions = true', "embed.dimensions"),
         ('backend = "ollama"\nmodel = "m"\ndimensions = 0', "embed.dimensions"),
@@ -2352,6 +2355,65 @@ def test_no_proxy_stands_between_siftd_and_this_machine(
     assert _remote(server).embed(["x"]).shape == (1, 8)
     with pytest.raises(EmbedderUnavailable):
         _remote(server, base_url=f"http://0.0.0.0:{server.port}/v1").embed(["x"])
+
+
+@pytest.mark.parametrize(
+    ("host", "near"),
+    [
+        *((host, True) for host in ("localhost", "127.0.0.1", "[::1]", "10.0.0.4", "192.168.1.4", "172.16.0.1")),
+        *((host, True) for host in ("100.101.102.103", "[fd00::4]", "gpu", "box.lan", "gpu.local", "gpu.home.arpa")),
+        *((host, False) for host in ("34.120.0.7", "[2600::7]", "172.32.0.1", "example.com", "box.lan.example.com")),
+    ],
+)
+def test_no_key_goes_over_the_internet_in_clear(host: str, near: bool) -> None:
+    """Whoever asks for no key, as an Ollama on another machine does, goes on being asked, and it is said that what is
+    sent can be read on the way."""
+    for keyed in ({"api_key": "HUSH"}, {"api_key_command": "echo HUSH"}):
+        there = {"backend": "custom", "model": "m", **keyed}
+        safe = RemoteEmbedder.from_settings(EmbedderSettings(base_url=f"https://{host}", **there))
+        assert "http://" not in str(sent_to(safe))
+        try:
+            RemoteEmbedder.from_settings(EmbedderSettings(base_url=f"http://{host}/v1", **there))
+        except EmbedderConfigError as exc:
+            assert not near and "HUSH" not in str(exc) and "embed.api_key" in str(exc)
+        else:
+            assert near
+    embedder = _of_custom(f"http://{host}")
+    assert embedder.sends_to is None or "over http://, where everybody on the way" in str(sent_to(embedder))
+
+
+@pytest.mark.parametrize("thing", ["{},", "[],", '{"a":1},', '"a",', "0.5,", "1,", "[[]],"])
+@pytest.mark.parametrize("many", ["as fit", "as there are numbers"])
+def test_an_answer_takes_no_more_memory_than_the_vectors_would(server: EmbeddingServer, thing: str, many: str) -> None:
+    """The bytes say little of it: an empty object is three, and takes over twenty times that."""
+    texts = [f"text {nr}" for nr in range(16)]
+    numbers = len(texts) * 8192  # of a model that nobody knows the length of
+    times = (numbers * 48) // len(thing) if many == "as fit" else numbers
+    full = b'{"data": [' + (thing * times)[:-1].encode() + b"]}"
+    _fresh(server, lambda _nr, _asked: (200, {}, full))
+    embedder = _remote(server)
+    tracemalloc.start()
+    try:
+        with pytest.raises(EmbedderUnavailable, match="answers with"):
+            embedder.embed(texts)
+        assert tracemalloc.get_traced_memory()[1] < 3 * len(full) + 100 * numbers
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_full_answer_is_read_however_it_is_written(server: EmbeddingServer) -> None:
+    """With a line for each number, as Google writes them, and more said of each row than anybody needs."""
+
+    def wordy(_nr: int, asked: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
+        said = json.loads(server.good(asked))
+        said["data"] = [{"object": "embedding", "meta": {"tokens": [1, 2]}, **row} for row in said["data"]]
+        return 200, {}, json.dumps({**said, "usage": {"total_tokens": 5}}, indent=2).encode()
+
+    _fresh(server, wordy)
+    server.dimension = 3072
+    texts = [f"text {nr}" for nr in range(64)]
+    vectors = _remote(server, "gemini", model="gemini-embedding-001").embed(texts)
+    np.testing.assert_allclose(vectors[7], server.vector(texts[7]), rtol=1e-6)
 
 
 def test_nobody_answers_where_nothing_runs() -> None:

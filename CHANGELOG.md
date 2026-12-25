@@ -54,7 +54,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 - `--since` and `--before` mean the days of this machine, and let through what went on in that time, not only what began in it.
 - IDs begin with `s_`. An old one still finds its conversation.
 - `siftd doctor` is one report: what could not be read, what is set and not read, what siftd did last. It changes nothing and exits with 0; a script reads `ok` in `--json`.
-- When whoever makes the vectors for search by meaning takes no key or cannot be reached, `siftd ingest` finishes, says so, and goes on from there the next time. A command can print the key: `embed.api_key_command`.
+- When whoever makes the vectors for search by meaning takes no key or cannot be reached, `siftd ingest` finishes, says so, and goes on from there the next time. A command can print the key: `embed.api_key_command`. No key goes over `http://` any more, except to this machine and your own network.
 - `siftd config` shows a secret as `(set)`, and `siftd config get auth.token` the secret itself. `set` refuses a value of the wrong kind, and writes a list whole: `siftd config set serve.hosts '["siftd.lan"]'`.
 - `siftd db backup FOLDER` copies the vault, the tags and `siftd.db`, while siftd runs, and adds what is new when it runs again.
 - `[adapters.NAME]` with a value of the wrong kind stops the ingest, and so does `enabled = false` for a harness siftd does not know; 0.17 passed over both.
