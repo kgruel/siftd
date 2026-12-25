@@ -1262,7 +1262,8 @@ def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> 
     assert capture(idle_after=0) == "appended"
     roam.ask(1, "and more")
     os.utime(roam.path, (1796637600, 1796637600))
-    assert capture() == "appended"
+    assert not opencode.HARNESS.claims(roam.path) and roam.path.with_name("store.sqlite-wal").stat().st_size == 0
+    assert capture() == "appended", "who only reads it with SQLite leaves an empty log beside it"
     with contextlib.closing(sqlite3.connect(roam.path)) as reader:  # so that what follows stays in the log beside it
         reader.execute("SELECT count(*) FROM chord_tables").fetchone()
         roam.ask(1, "just now")
