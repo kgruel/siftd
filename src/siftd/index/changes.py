@@ -138,7 +138,7 @@ def rank_for_folded(folded: FoldedSession) -> SessionRank:
         activity_at=str(folded.catalog.get("ended_at") or folded.catalog.get("started_at") or ""),
         source_device=str(folded.catalog.get("source_device") or ""),
         source_ref=str(folded.catalog.get("source_ref") or ""),
-        received=bool(folded.catalog.get("received")),
+        received=folded.catalog.get("received") is not None,
     )
 
 
@@ -151,7 +151,7 @@ def rank_from_catalog(
     ended_at: str | None,
     source_device: str | None,
     source_ref: str | None,
-    received: bool = False,
+    received: str | None = None,
 ) -> SessionRank:
     """Build a :class:`SessionRank` from stored catalog columns and event count."""
     return SessionRank(
@@ -161,7 +161,7 @@ def rank_from_catalog(
         activity_at=str(ended_at or started_at or ""),
         source_device=str(source_device or ""),
         source_ref=str(source_ref or ""),
-        received=bool(received),
+        received=received is not None,
     )
 
 

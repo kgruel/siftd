@@ -1528,6 +1528,10 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
         assert [row["project"] for row in listed] == ["api"]
+        shown = json.loads(siftd("bench", "show", listed[0]["id"], "--json")[1])["conversation"]
+        assert shown["came_from"] == {"server": "hub", "device": "laptop"}
+        assert "- **Came from:** hub, which says it is laptop's" in siftd("bench", "show", listed[0]["id"], "--md")[1]
+        assert "came_from" not in json.loads(siftd("laptop", "show", listed[0]["id"], "--json")[1])["conversation"]
 
         # What that server says of projects would have the diary sent to it. What the person says has the guess sent.
         widening = AnnotationEvent.placing(folder_ref("/code"), "api", at="2026-12-21T10:00:00Z", by="ada")

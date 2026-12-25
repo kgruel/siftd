@@ -272,6 +272,7 @@ def _md_conversation(conv: Mapping[str, Any]) -> str:
     meta = [
         ("ID", cid),
         ("Project", _project_and_why(conv)),
+        ("Came from", _came_from(conv)),
         ("Workspace", workspace),
         ("Harness", conv.get("harness")),
         ("Model", conv.get("model")),
@@ -301,6 +302,12 @@ def _tag_and_whose(conv: Mapping[str, Any]) -> Callable[[object], str]:
     """How a tag of a conversation is written: with a word for one that it has by its project."""
     by_project = frozenset(conv.get("project_tags") or ())
     return lambda tag: f"{tag} (its project's)" if tag in by_project else str(tag)
+
+
+def _came_from(conv: Mapping[str, Any]) -> str | None:
+    """Who alone vouches for what a conversation says, if that is a server that is sent some projects only."""
+    came = conv.get("came_from")
+    return f"{came['server']}, which says it is {came['device']}'s" if isinstance(came, Mapping) else None
 
 
 def _project_and_why(conv: Mapping[str, Any]) -> str | None:

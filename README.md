@@ -148,7 +148,7 @@ A server that gets named projects has no say in what it is sent, nor over what y
 - more of a session that is here from this machine itself or from another server;
 - that a session was erased which it was not sent.
 
-What a pull does take in from it, the sessions of your other machines and their tags, is listed like any other, but says nothing about where your folders belong. On a new disk siftd has nothing of its own yet, and takes back what it once sent to such a server, on the same terms; it is pushed to nobody as this machine's own. A pull from a server that gets everything, or a capture of the logs themselves, puts these sessions on a level with the others. Your tags come back as that server's word. So pull from the server that gets everything first, where you have one.
+What a pull does take in from it, the sessions of your other machines and their tags, is listed like any other, but says nothing about where your folders belong. `siftd show` says of each that it came from there and whose the server says it is, for whoever keeps that server can change it. On a new disk siftd has nothing of its own yet, and takes back what it once sent to such a server, on the same terms; it is pushed to nobody as this machine's own. A pull from a server that gets everything, or a capture of the logs themselves, puts these sessions on a level with the others. Your tags come back as that server's word. So pull from the server that gets everything first, where you have one.
 
 ## Erasing
 

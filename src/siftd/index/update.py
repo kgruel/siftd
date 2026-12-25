@@ -533,7 +533,7 @@ def _plan_incremental_vault(
         }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
-        if any(logs[key].received and not was_received(prev_info[key].fingerprint) for key in modified):
+        if any(logs[key].received is not None and not was_received(prev_info[key].fingerprint) for key in modified):
             return None  # A copy in siftd.db goes before it now.
         if _staying_there(account, expansion.decoded) != _staying_there(account, prev_info):
             return None
