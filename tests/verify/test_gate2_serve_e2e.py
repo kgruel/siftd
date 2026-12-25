@@ -655,17 +655,17 @@ def _claude_log(home: Path, sid: str, turns: int, *, agent: str | None = None) -
 @pytest.mark.serve
 @pytest.mark.slow
 def test_what_a_person_was_told_to_keep_is_all_that_siftd_needs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: contextlib.ExitStack
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two machines of one person and a server, with the commands as they are typed. After each command siftd begins
     again: with the index gone; from the backup, copied into an empty home as ``siftd db backup --help`` says; and on a
     new machine that pulls. Each time it says what it said before of every conversation, its text, tags, project and
     cost, and every count; and of what was erased nothing, on no disk. ``of_the_machine`` is what may be otherwise."""
-    port, secret = free_port(), "made-up"
+    secret = "made-up"
     of_the_machine = {
         "query": ["not_taken_in"],  # logs of the harnesses there
         "stats": ["db_path", "db_size_bytes"],  # where the index is, and how many of its pages are free just now
-        "doctor": ["index"],
+        "doctor": ["index", "last_runs"],  # and what siftd noted in siftd.log of how its last runs went
     }
     gone: set[str] = set()  # what was said and is erased
 
@@ -736,24 +736,6 @@ def test_what_a_person_was_told_to_keep_is_all_that_siftd_needs(
         assert says("new") == says(place), "on a new machine"
         shutil.rmtree(tmp_path / "new")
 
-    for place in ("laptop", "bench"):
-        config(place).write_text(
-            f'[device]\nname = "{place}"\n[sync.remotes.home]\npath = "http://127.0.0.1:{port}"\npush = "everything"\n'
-            f'[sync.remotes.home.auth]\ntoken = "{secret}"\n'
-        )
-    config("hub").write_text(
-        f'[device]\nname = "hub"\n[serve.auth]\nstatic_token = "{secret}"\nidentity = "ada"\n'
-        'read_scopes = ["read"]\nwrite_scopes = ["write"]\n'
-    )
-    server = subprocess.Popen(
-        [SIFTD_BIN, "serve", "--port", str(port)],
-        env={"PATH": os.environ["PATH"], **own_home(tmp_path / "hub")},
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )  # fmt: skip
-    held.callback(server.wait, 30)
-    held.callback(server.terminate)
-    _wait_health(f"http://127.0.0.1:{port}", timeout=30)
-
     def home(place: str) -> Path:
         return Path(own_home(tmp_path / place)["HOME"])
 
@@ -792,7 +774,7 @@ def test_what_a_person_was_told_to_keep_is_all_that_siftd_needs(
 
     def erase_on_the_server() -> None:
         request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/v1/conversations/{of('hub', 'theirs')}/erase",
+            f"{base}/api/v1/conversations/{of('hub', 'theirs')}/erase",
             data=b"{}", headers={"Authorization": f"Bearer {secret}"},
         )  # fmt: skip
         with urllib.request.urlopen(request, timeout=60) as answer:
@@ -811,14 +793,14 @@ def test_what_a_person_was_told_to_keep_is_all_that_siftd_needs(
         )
         siftd("laptop", "ingest")
 
-    for place, does in (
+    steps = (
         ("laptop", ingest_first),
         ("bench", the_other_ingests),
         ("laptop", upgrade),
         ("laptop", put_the_old_database_away),
         ("laptop", lambda: siftd("laptop", "tag", of("laptop", "both"), "keep")),
         ("bench", lambda: siftd("bench", "tag", of("bench", "theirs"), "keep")),
-        ("bench", lambda: siftd("bench", "tag", "-a", "rename", "--old-name", "keep", "--new-name", "kept")),
+        ("bench", lambda: siftd("bench", "tag", "rename", "keep", "kept")),
         ("laptop", a_log_goes_on),
         ("bench", the_harness_deletes_a_log),
         ("bench", lambda: erase("bench", "mine", "mine asks 0", "mine answers 3", "mine-a1 asks 0")),
@@ -826,14 +808,25 @@ def test_what_a_person_was_told_to_keep_is_all_that_siftd_needs(
         ("laptop", lambda: erase("laptop", "First", "First pre-v13 prompt about vector embeddings")),
         ("laptop", the_erased_one_goes_on),
         ("laptop", prices_change),
-        ("laptop", lambda: siftd("laptop", "tag", "-a", "delete", "--tag-name", "kept")),
-    ):
-        does()
-        begins_again(place)
-        exchange()
-        for each in ("laptop", "bench"):
-            pulls(each)
-        begins_again("hub")
+        ("laptop", lambda: siftd("laptop", "tag", "delete", "kept", "--force")),
+    )
+    config("hub").write_text(
+        f'[device]\nname = "hub"\n[serve.auth]\nstatic_token = "{secret}"\nidentity = "ada"\n'
+        'read_scopes = ["read"]\nwrite_scopes = ["write"]\n'
+    )
+    with _served(SIFTD_BIN, own_home(tmp_path / "hub")) as (base, _):
+        for place in ("laptop", "bench"):
+            config(place).write_text(
+                f'[device]\nname = "{place}"\n[sync.remotes.home]\npath = "{base}"\npush = "everything"\n'
+                f'[sync.remotes.home.auth]\ntoken = "{secret}"\n'
+            )
+        for place, does in steps:
+            does()
+            begins_again(place)
+            exchange()
+            for each in ("laptop", "bench"):
+                pulls(each)
+            begins_again("hub")
 
 
 @pytest.mark.slow
