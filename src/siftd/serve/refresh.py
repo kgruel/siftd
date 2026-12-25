@@ -75,6 +75,7 @@ class Refresher:
         self._pushed, self._hurry, self._went_well = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
         self._failing: dict[tuple[str, str], str] = {}  # what does not go well, and what was said of it
+        self._first = at_start or bool(every)
         if at_start and not every:
             self._pushed.set()
 
@@ -82,6 +83,12 @@ class Refresher:
     def failed(self) -> bool:
         """Whether the last update did, or the last capture, so that the index lacks what came in since."""
         return not self._failing.keys().isdisjoint((_UPDATE, _CAPTURE))
+
+    @property
+    def begins(self) -> bool:
+        """Whether it is about the first update since the server started. Where there is no index yet, or only one that
+        another siftd wrote, that makes one, for minutes where there is much to read."""
+        return self._first and not self.failed
 
     def pushed(self) -> None:
         """Something came in. To be called on the server's event loop."""
@@ -128,6 +135,7 @@ class Refresher:
                     if not done.done():
                         done.set_result(went_well)
             if went_well:
+                self._first = False
                 self._went_well.set()
             wait = None if went_well else min(2 * wait if wait else soonest, latest)
 

@@ -1405,6 +1405,28 @@ test "an archive that does not answer is said in words, and can be tried again"
   clock data
   expect text "kept" == "5"
 
+test "while siftd makes its first index the page says what it is waiting for, and fills by itself"
+  clock data
+  request POST "/__fault" {"list": "making"}
+  reload
+  clock data
+  clock settle
+  expect text "unreachable-head" == "siftd is reading your conversations."
+  expect tree missing "retry"
+  request POST "/__fault" {"list": "unmade"}
+  clock +5000
+  clock data
+  expect text "unreachable-head" == "siftd could not read your conversations."
+  request POST "/__fault" {"list": "behind"}
+  clock +20000
+  clock data
+  expect text "unreachable-head" == "This siftd is older than its index."
+  expect tree has "retry"
+  request POST "/__fault" {"list": ""}
+  clock +20000
+  clock data
+  expect text "kept" == "5"
+
 // A canvas has no text: the field's draw answers what it knows through the `fieldProbe`
 // source, re-asked by the hidden `field-probe` control. `clock settle` neither waits for
 // nor moves the canvas (it asks for frames only in rAF), so a landing is a `clock +N`.

@@ -159,11 +159,11 @@ fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 999 ? 
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
 // Why there is nothing to show: what the page says large, and the line under it. `who` is signed in; "" is nobody by name.
 fn refusedHead(refusal: string): string =
-  refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : refusal == "barred" ? "You may not read this siftd." : "siftd isn’t answering."
+  refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : refusal == "barred" ? "You may not read this siftd." : refusal == "making" ? "siftd is reading your conversations." : refusal == "unmade" ? "siftd could not read your conversations." : refusal == "behind" ? "This siftd is older than its index." : "siftd isn’t answering."
 fn refusedWhy(refusal: string, on: bool, who: string): string =
-  refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : refusal == "barred" and on ? `You are signed in${who != "" ? ` as ${who}` : ""}, and that account may not read here. Ask whoever runs this siftd for access, then sign out and sign in again.` : refusal == "barred" ? "It answered, and refused to show its conversations. Ask whoever runs it for access." : "The page loaded, but siftd did not reply."
+  refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : refusal == "barred" and on ? `You are signed in${who != "" ? ` as ${who}` : ""}, and that account may not read here. Ask whoever runs this siftd for access, then sign out and sign in again.` : refusal == "barred" ? "It answered, and refused to show its conversations. Ask whoever runs it for access." : refusal == "making" ? "It does this the first time it runs, and after some updates. Where there are many, it takes minutes. They show here by themselves when it is done." : refusal == "unmade" ? "It goes on trying by itself. If this stays, run siftd ingest where siftd runs: it says what is wrong." : refusal == "behind" ? "A newer siftd made the index. Start siftd serve again where it runs. If that does not help, update that siftd." : "The page loaded, but siftd did not reply."
 fn troubleSaid(trouble: string): string =
-  trouble == "barred" ? "You may no longer read this siftd. What is shown is from before. Ask again." : trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
+  trouble == "barred" ? "You may no longer read this siftd. What is shown is from before. Ask again." : trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : trouble == "making" ? "siftd is reading every conversation again, after an update. What is shown is from before. What is new shows here by itself." : trouble == "unmade" ? "siftd could not read what is new, and goes on trying. What is shown is from before. Ask again." : trouble == "behind" ? "This siftd is older than its index, which a newer one made. What is shown is from before. Start siftd serve again where it runs, then ask again." : "siftd did not answer. What is shown is its last answer. Ask again."
 
 fn noRow(): Row = Row(at=-1, id="", workspace="", who="", owner="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], own="", why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost="", agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
 fn rowSaid(r: Row): string =
@@ -432,6 +432,8 @@ component App
   derive signinAsked = failed(pour) and refusal == "signin"
   // siftd answers, and shows nothing until its reader signs in, or may read.
   derive turnedAway = failed(pour) and (refusal == "signin" or refusal == "barred")
+  // It has no index yet, or only another version's, and is making one: there is nothing to do but wait.
+  derive making = refusal == "making"
   // siftd and this page are of two versions: asking again changes nothing until one of them is replaced.
   derive unread = refusal == "older" or refusal == "newer"
   resource account = signin(signinAsked or pour.trouble == "signin", sieve.ready or turnedAway) as shape Account else empty()
@@ -672,13 +674,16 @@ component App
     live = draft
     toTop()
 
-  // What the archive took in since: asked for when the page is come back to, and every 20 s while it is in view.
+  // What the archive took in since: asked for when the page is come back to, and every 20 s while it is in view (every
+  // 5 s while siftd makes the index it is to come from).
   // It is taken at once unless a hand is on the list (it is scrolled, a row is selected or pointed at, the field is
   // being brushed, a conversation is open): then the hopper says how many wait, and a press takes them.
   derive watched = page.visibilityState != "hidden"
   derive hand = (listY > 0 and not weighing and not mapping) or sel >= 0 or hot != "" or down or reading or tmoves
-  task listens when watched and not unread and (pour.shown > 0 or (failed(pour) and not signinAsked))
+  task listens when watched and not unread and not making and (pour.shown > 0 or (failed(pour) and not signinAsked))
     every(20000, listen)
+  task awaits when watched and making
+    every(5000, listen)
   task leaves when not left and not (watched and page.hasFocus)
     after(1, goAway)
   task returns when left and watched and page.hasFocus
@@ -1849,7 +1854,7 @@ component App
       header appearance="none" display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") padding=(wide ? "0 28px 0 16px" : "0 16px") height=(wide ? 52 : 94) box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         row align-items="center" gap=(wide ? 20 : 10) flex=(wide ? 1 : "none") min-width=0 height=(wide ? 52 : 48)
           link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the pan" testId="wordmark"
-            PanMark(size=(wide ? 25 : 24), state=(turnedAway ? "empty" : failed(pour) or pour.trouble != "" ? "dashed" : not bare and sieve.kept == 0 ? "empty" : "kept"))
+            PanMark(size=(wide ? 25 : 24), state=(turnedAway or (failed(pour) and making) ? "empty" : failed(pour) or pour.trouble != "" ? "dashed" : not bare and sieve.kept == 0 ? "empty" : "kept"))
             text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1.2 letter-spacing="0.01em"
           nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Views"
             KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas), still=still)
@@ -1918,10 +1923,11 @@ component App
           else
             column gap=14 padding=48 align-items="flex-start" flex=1 testId="unreachable"
               row align-items="center" gap=14 color="ink.soft"
-                PanMark(size=48, state=(turnedAway ? "empty" : "dashed"))
+                PanMark(size=48, state=(turnedAway or making ? "empty" : "dashed"))
                 text refusedHead(refusal) class=Display font-size=26 color="ink" role="heading" aria-level=1 testId="unreachable-head"
               text refusedWhy(refusal, account.on, account.who) font-size=13.5 color="ink.soft" testId="unreachable-why"
-              KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=listen)
+              if not making
+                KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=listen)
         else
           if geo.width > 0
             if wide
@@ -2414,8 +2420,8 @@ component News
       else if trouble != ""
         button press=ask class=KeyHeavy testId="trouble" title=troubleSaid(trouble) aria-label=troubleSaid(trouble)
           flex-direction="column" gap=2 width=w height=34 padding=0 flex="none" border-style="dashed"
-          text (trouble == "silent" or trouble == "barred" ? "no" : "old")
-          text (trouble == "older" ? "siftd" : trouble == "newer" ? "page" : trouble == "barred" ? "access" : "answer")
+          text (trouble == "older" or trouble == "newer" or trouble == "behind" ? "old" : trouble == "making" ? "being" : "no")
+          text (trouble == "older" or trouble == "behind" ? "siftd" : trouble == "newer" ? "page" : trouble == "barred" ? "access" : trouble == "making" ? "read" : "answer")
 
 // What is waited for, said small where the answer will stand.
 component Waits

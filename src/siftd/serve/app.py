@@ -268,13 +268,20 @@ def create_app(
         told.add(why)
         return Response(content={"error": why, "kind": "newer_index"}, status_code=503)
 
+    def _no_index(request: Any, exc: Any) -> Response:
+        """There is no index to read, and what this server does about it: whoever asks may wait for one."""
+        answer = _err_handler(503, "index unavailable")(request, exc)
+        if refresher is not None and (refresher.begins or refresher.failed):
+            answer.content["kind"] = "making_index" if refresher.begins else "index_not_made"
+        return answer
+
     return Litestar(
         route_handlers=route_handlers,
         lifespan=[runs.running for runs in (refresher, replaced) if runs is not None],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             NewerIndexError: _of_a_newer_siftd,
-            IndexUnavailableError: _err_handler(503, "index unavailable"),
+            IndexUnavailableError: _no_index,
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
             ExchangeError: refused,
