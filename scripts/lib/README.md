@@ -37,9 +37,30 @@ main "$@"
 |----------|-------|-------------|
 | `ensure_venv` | `ensure_venv [--embed]` | Auto-setup venv if missing |
 | `require_command` | `require_command jq "brew install jq"` | Check command exists |
+| `run_pytest` | `run_pytest tests/architecture/ -q` | Run pytest with private scratch space when available |
 | `pytest_lane` | `pytest_lane "dev embed" "embeddings" 0 embedding` | Run a pytest lane with optional extras |
 
 Also sets `DEV_ROOT` to the project root directory.
+
+### Test runs
+
+During iteration, run the case you changed, for example:
+
+```bash
+./dev test -- tests/test_index_concurrency.py::test_pre_swap_replay_preserves_mid_rebuild_tag
+```
+
+After `--`, pytest gets the selection directly, without the base marker filter or
+worker startup. Use `./dev check` before handing off. A failed step prints its
+original output, not the result of a second run.
+
+Local `./dev` pytest runs on Linux use a fresh directory in `/dev/shm` when
+it is an executable tmpfs with at least 1 GiB free. This avoids making every
+SQLite fixture wait for disk writes. These runs use at most four workers and
+remove their temporary files on exit. Set `TMPDIR` explicitly to choose the
+filesystem and keep pytest's usual retention, e.g. `TMPDIR=/tmp ./dev test`.
+CI, direct pytest invocations and machines without suitable tmpfs are unchanged.
+Do not use a memory-backed run as evidence of on-disk durability.
 
 ### log.sh
 
