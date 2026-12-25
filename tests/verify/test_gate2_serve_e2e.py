@@ -698,13 +698,16 @@ def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
         _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools_res = _recv(2)
         tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-        assert tool_names == {"doctor", "search", "query", "show", "export", "stats"}
+        assert tool_names == {"doctor", "search", "list_conversations", "show"}
 
-        _send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "query", "arguments": {"n": 10}}})
+        asked = {"name": "list_conversations", "arguments": {"n": 10}}
+        _send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": asked})
         q_res = _recv(3)
         assert not q_res["result"].get("isError", False)
         payload = json.loads(q_res["result"]["content"][0]["text"])
         assert len(payload["conversations"]) == 7
+        proc.stdin.close()
+        assert (proc.wait(timeout=30), proc.stderr.read() if proc.stderr else "") == (0, "")
     finally:
         proc.stdin.close()
         try:

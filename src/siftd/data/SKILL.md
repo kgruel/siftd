@@ -6,6 +6,7 @@ description: Find and tag past conversations with coding agents on this machine.
     siftd search queue postgres sqlite    # two to four telling words that were asked or said
     siftd search "retry budget" -w tidepool --since 30d
     siftd query -w tidepool --since yesterday    # what was done, newest first
+    siftd query --wrote core/retry.py    # who changed a file
     siftd show ID --at-turn 10    # the turn that a hit names, with those beside it
     siftd show ID    # all of it, or an outline where it is long
     siftd peek    # the sessions that run now
