@@ -289,6 +289,14 @@ export function dropConversations(ids: readonly string[]): void {
   shown = edition(shown.all.filter((c) => !gone.has(c.id)), '');
 }
 
+/** After something was said that many conversations go by: the list as siftd has it now, shown at once. */
+export async function renewCorpus(): Promise<void> {
+  // One that was asked for before may still say what held then.
+  await asking?.catch(() => {});
+  await askList();
+  takeEdition(Infinity);
+}
+
 /** What was found in one edition says nothing of the next. */
 function forgetAnswers(): void {
   forgetSearches();

@@ -583,6 +583,8 @@ shape Transcript
   // By what its project is known, in words, and whether that is a guess.
   known: string
   guess: bool
+  // Where a copy came from that nobody but a server for some projects vouches for, in words; '' of any other.
+  came: string
   model: string
   via: string
   viaName: string
@@ -680,6 +682,8 @@ shape May
   // Put tags on it and take them off.
   tag: bool
   erase: bool
+  // Say which project it is in.
+  project: bool
   // siftd knows who asks, and keeps a record of who erased what.
   signed: bool
   // Somebody else's, and who that is; '' for one's own, and where nobody signs in or nobody is recorded.
@@ -719,6 +723,38 @@ shape Erased
   late: bool
   // Nothing was erased: it sent so many sub-agents, and nobody said whether they go too.
   agents: number
+  error: string
+
+// Which project a conversation is in and what may be said of that (`projectAt`, lib/project.ts).
+shape ProjectAt
+  id: string
+  // Which time of asking this answers (`projectAsks`, app.contract).
+  ask: number
+  // Its name, '' for none; and by what that is known, in words.
+  project: string
+  known: string
+  // What was said that one may take back: "it", of the conversation itself, "place", of where it ran, or ''.
+  back: string
+  // The sub-agents it sent, and those that they sent: they go with it.
+  agents: number
+  // Where it ran, of which one may say that all there is in a project: a folder with those below it, or the address of
+  // a repository; '' for nowhere that one may speak of.
+  place: string
+  // How many ran there, this one included; how many of these are in other projects than this one, and which ("siftd",
+  // "3 other projects").
+  ran: number
+  away: number
+  others: string
+  // Projects to pick from, for what is typed; and nothing is called that yet.
+  names: string[]
+  fresh: bool
+
+// What came of saying it (`sayProject`, lib/project.ts).
+shape ProjectSaid
+  id: string
+  ask: number
+  // What is so now, or why nothing was said; one of the two is ''.
+  said: string
   error: string
 
 // Who is signed in (`signin`, lib/auth.ts): whether this page can send someone to sign in,

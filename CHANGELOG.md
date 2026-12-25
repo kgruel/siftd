@@ -36,7 +36,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 - `siftd db push` and `siftd db pull` compare the two ends and send only what is missing, erasures too. A server that gets projects by name hears of no other. A conversation whose project siftd only guesses is held back, and `--dry-run` says which, and what would go. Each server can have a sign-in of its own, with `siftd auth login NAME`.
 - A server keeps what each person pushed in an account of their own, and indexes all of it as one pool. `admin_scopes` under `[serve.auth]` says who may erase what others pushed.
 - A project goes by its name everywhere, and its worktrees and the folders in it count as the project.
-- `siftd project NAME ID` says which project a conversation is in, where siftd does not know or you know better; `--folder` and `--repo` say it of all that runs there. `siftd tag --project NAME TAG` tags a whole project.
+- `siftd project NAME ID` says which project a conversation is in, where siftd does not know or you know better; `--folder` and `--repo` say it of all that runs there. `siftd tag --project NAME TAG` tags a whole project. On the page, `PROJECT` over a conversation says it.
 - `siftd query --wrote core/retry.py` lists the conversations that changed a file.
 - `siftd skill` prints how an agent finds, reads and tags with siftd.
 - `siftd mcp` lets an agent tag as well as read, say which project a conversation is in, and ask whether a log is missing. `--read-only` leaves the first two out.

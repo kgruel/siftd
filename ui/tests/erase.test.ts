@@ -3,7 +3,7 @@ import { makeErase, namesOf, type Deps } from '../lib/erase';
 import { configure, corpusNow, dropConversations, postJson, pourNews, Refusal, seedCorpus } from '../lib/corpus';
 import { encodeRows } from '../tools/columns';
 import { useAuth, type PageAuth } from '../lib/auth';
-import { conv } from './fixtures';
+import { conv, wireRow } from './fixtures';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -61,12 +61,20 @@ test('who may erase what: one\'s own, anybody\'s, nothing; and where nobody sign
 
 test('whose it is said of somebody else\'s alone, and only where siftd knows who asks', async () => {
   const admin = setup(signed('bob', 'any'));
-  expect(await admin.may('a')).toEqual({ id: 'a', tag: true, erase: true, signed: true, whose: 'ada', machines: "ada's" });
+  expect(await admin.may('a')).toEqual({ id: 'a', tag: true, erase: true, project: false, signed: true, whose: 'ada', machines: "ada's" });
   expect(await admin.may('b')).toMatchObject({ whose: '', machines: 'your' });
   // Nobody is recorded: no machine of anybody's pulls it.
   expect(await admin.may('n')).toMatchObject({ whose: '', machines: '' });
   expect(await setup({ name: null, may: { tag: true, erase: 'any' } }).may('a')).toMatchObject({ signed: false, whose: '', machines: '' });
   expect((await setup(signed('eve', 'none', false)).may('a')).tag).toBe(false);
+});
+
+test('who may say its project: whoever may of their own, also an admin, and everybody where nobody signs in; a siftd that does not say it has no such keys', async () => {
+  const over = async (me: unknown) => { const { may } = setup(me); return Promise.all(['a', 'b', 'n', 'running'].map(async (id) => (await may(id)).project)); };
+  expect(await over({ name: 'ada', may: { tag: true, erase: 'any', project: 'own' } })).toEqual([true, false, false, false]);
+  expect(await over({ name: 'ada', may: { tag: false, erase: 'none', project: 'none' } })).toEqual([false, false, false, false]);
+  expect(await over({ name: null, may: { tag: true, erase: 'any', project: 'any' } })).toEqual([true, true, true, false]);
+  expect(await over({ name: null, may: { tag: true, erase: 'any' } })).toEqual([false, false, false, false]);
 });
 
 test('one that only runs, and is not in the archive, has nothing to erase', async () => {
@@ -136,15 +144,11 @@ test('erased, they are out of the list at once, and what is left stands in its o
 });
 
 test('a list that was asked for before an erasure is not shown after it: it is asked for again', async () => {
-  const row = (id: string) => ({ id, workspace: '/w', project: 'w', model: 'm', started_at: '2026-11-20T10:00:00Z', prompts: 1, responses: 1, tokens: 1, cost: null, tags: [], harness: 'claude_code', title: id,
-    ended_at: '2026-11-20T10:01:00Z', error_count: 0, tool_calls: {}, tool_errors: {}, tool_tags: {}, input_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0,
-    cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, output_tokens: 0, reasoning_tokens: null, cost_uncached_input: null, cost_cache_read: null,
-    cost_cache_write: null, cost_output: null, cache_dividend: null });
   const real = globalThis.fetch, held: (() => void)[] = []; let asks = 0;
   globalThis.fetch = (async () => {
     const first = ++asks === 1;
     if (first) await new Promise<void>((go) => { held.push(go); });
-    return new Response(encodeRows(first ? [row('a'), row('b')] : [row('b')]), { headers: { etag: `"v${asks}"` } });
+    return new Response(encodeRows(first ? [wireRow({ id: 'a' }), wireRow({ id: 'b' })] : [wireRow({ id: 'b' })]), { headers: { etag: `"v${asks}"` } });
   }) as unknown as typeof fetch;
   configure('http://siftd.test');
   try {
