@@ -303,9 +303,15 @@ def create_app(
 
     def _no_index(request: Any, exc: Any) -> Response:
         """There is no index to read, and what this server does about it: whoever asks may wait for one."""
+        if refresher is not None and refresher.begins:
+            why = "siftd is making the index, which takes minutes where there is much to read: ask again then"
+            if why not in told:
+                log.warning(why)
+            told.add(why)
+            return Response(content={"error": why, "kind": "making_index"}, status_code=503)
         answer = _err_handler(503, "index unavailable")(request, exc)
-        if refresher is not None and (refresher.begins or refresher.failed):
-            answer.content["kind"] = "making_index" if refresher.begins else "index_not_made"
+        if refresher is not None and refresher.failed:
+            answer.content["kind"] = "index_not_made"
         return answer
 
     return Litestar(
