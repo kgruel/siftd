@@ -591,7 +591,8 @@ def test_a_copy_that_cannot_be_held_against_what_was_erased_is_said(
         assert not listed
     else:
         assert said.keys() == {"erasure-unsure", "log-unread"} and f"{copy} " in said["log-unread"]
-        assert (str(copy) if ails == "chunk-missing" else "what was erased") in said["erasure-unsure"]
+        command = f"`siftd erase cap:bench/{copy.source}{f' --vault {folder}' if whose else ''}`"
+        assert (command if ails == "chunk-missing" else "what was erased") in said["erasure-unsure"]
         assert len(listed) == 4
 
 

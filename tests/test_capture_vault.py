@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import fcntl
 import functools
 import gc
@@ -84,7 +85,15 @@ from siftd.capture.exchange import (
     push,
 )
 from siftd.capture.host import Git
-from siftd.capture.vault import LogTooLarge, NotCaptured, Owing, UnknownFormat, note_received, received_logs
+from siftd.capture.vault import (
+    LogTooLarge,
+    NotCaptured,
+    Owing,
+    UnknownFormat,
+    find_erased_copies,
+    note_received,
+    received_logs,
+)
 from siftd.capture.wire import parcel_to_json
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
@@ -1348,6 +1357,65 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("a", facts)) == homelab.read(Address("b", facts))
     erase_source(homelab, Address("a", facts), reason="facts")
     assert homelab.read(Address("b", facts))
+
+
+@pytest.mark.parametrize(
+    ("harness", "captured", "turns", "erased", "goes"),
+    [
+        ("claude_code", ["10:00"], 2, "whole", True),
+        ("claude_code", ["10:00"], 7, "whole", True),
+        ("vscode", ["10:00"], 2, "whole", True),
+        ("claude_code", ["10:00", "13:00"], 2, "whole", False),  # some was captured since, and may have been said since
+        ("vscode", ["10:00", "13:00"], 2, "whole", False),
+        ("claude_code", ["10:00"], 2, "all but a line", False),  # the conversation is still there
+        ("claude_code", ["10:00"], 2, "by siftd", False),  # as a person did in another copy, some time before
+        ("claude_code", ["10:00"], 2, "by a clock ahead", False),  # by which all is older that is ever captured
+    ],
+)
+def test_an_older_copy_goes_with_a_conversation_that_is_erased_whole(
+    tmp_path: Path, harness: str, captured: list[str], turns: int, erased: str, goes: bool
+) -> None:
+    """Whether it ends sooner, so that nothing proves its lines to be among those that were erased, or later. What
+    stands beside it goes too, and what is captured of it after that is new."""
+    claude, chat = harness == "claude_code", tmp_path / "chatSessions" / "s.json"
+
+    def capture(device: str, count: int, at: str) -> Address:
+        now = datetime.datetime.fromisoformat(f"2025-12-08T{at}:00Z").timestamp()
+        texts, path = [f"SECRET {n}" for n in range(count)], tmp_path / "s.jsonl" if claude else chat
+        path.parent.mkdir(exist_ok=True)
+        if claude:
+            asks = [{"type": "user", "uuid": text, "message": {"content": text}} for text in texts]
+            path.write_bytes(_jsonl_bytes([{**ask, "timestamp": "2025-12-08T09:00:00Z"} for ask in asks]))
+        else:
+            asks = [{"requestId": text, "timestamp": 1, "message": {"text": text}} for text in texts]
+            path.write_text(json.dumps({"version": 3, "sessionId": "s", "creationDate": 1, "requests": asks}))
+        source = claude_code.HARNESS if claude else vscode.HARNESS
+        return capture_source(Vault(tmp_path / "vault", device, now=lambda: now), source, path, force=True).address
+
+    gone = replace(capture("laptop", 5, "11:00"), generation=None)
+    twelve = datetime.datetime.fromisoformat(
+        "9999-12-08T12:00:00Z" if erased == "by a clock ahead" else "2025-12-08T12:00:00Z"
+    ).timestamp()
+    noon = Vault(tmp_path / "vault", "laptop", now=lambda: twelve)
+    reason = "erased in another copy" if erased == "by siftd" else "whole"
+    lines = [replace(gone, generation=1, line=n) for n in range(1, 5)] if erased == "all but a line" else [gone]
+    erase_sources(noon, lines, reason=reason)
+    for more, at in enumerate(captured):  # which comes from there later
+        copy = replace(capture("bench", turns + more, at), generation=None)
+
+    unsure = {replace(at, generation=None) for at in spread_erasures(noon).held_by}
+    left = [
+        zst for zst in (tmp_path / "vault").rglob("*.zst") if b"SECRET" in rawcask_zstd.decompress(zst.read_bytes())
+    ]
+    assert (unsure, bool(left)) == (set() if goes else {copy}, not goes)
+    beside = Address("bench", f"{copy.source}/facts.json")
+    assert (noon.generation(beside).erased != ()) is goes
+    if goes:
+        assert find_erased_copies(noon) == ([], [])
+    if goes and claude:
+        capture("bench", turns + 2, "14:00")
+        assert find_erased_copies(noon) == ([], [])
+        assert [line.data is None for line in noon.lines(copy)] == [True] * turns + [False] * 2
 
 
 def test_a_journal_loses_what_was_said_and_never_what_names_it(tmp_path: Path) -> None:
