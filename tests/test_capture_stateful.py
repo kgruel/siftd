@@ -2084,7 +2084,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         by_name = {source for source in self.made_up_logs if any(text in self.erased for text in self.made_up_texts)}
         gone = gone.union(*(said for (_, source), said in self.written.items() if source in by_name))
         gone |= of_it[_OPEN] if self.work_says_it_is_gone else set()
-        if by_name & set(_SHARED) or gone & (of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]):
+        shared = of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]
+        if self.work_says_it_is_gone or by_name & set(_SHARED) or gone & shared:
             gone = gone.union(*(of_it[source] for source in _IMPORTS))  # they may go with it
         for (_, source), said in self.written.items():
             if source == _OLD_NAMES and gone.intersection(said):
