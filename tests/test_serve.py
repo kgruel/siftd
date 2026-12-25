@@ -1398,8 +1398,9 @@ def test_who_may_push_and_what_a_server_refuses(tmp_path: Path) -> None:
 
         # A machine that started again under the name of an old one is told at the other end what it would be told here
         again = _machine(tmp_path / "again", "laptop", "something else")
+        assert [type(left.why) for left in push(again, _as(client, "ada")).left_out] == [Diverged]
         with pytest.raises(Diverged):
-            push(again, _as(client, "ada"))
+            pull(again, _as(client, "ada"))
         with pytest.raises(ExchangeError, match="damaged"):
             _as(client, "ada").stage([("0" * 64, b"junk")])
 

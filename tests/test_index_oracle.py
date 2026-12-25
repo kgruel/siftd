@@ -2757,12 +2757,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
     @in_a_store()
     def begin_again_on_a_new_machine(self) -> None:
         """It pulls what a server has in this store, and says what an index of the store alone says, but for a log that
-        cannot be read there and was left out."""
+        cannot be read there and was left out. No server has a log only by the word of another: what it has, whoever
+        gets everything from it takes for sure."""
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             new, there = Path(tmp), Store(self.here.vault_dir, self.here.ann_dir, SERVER)
             left_out = {left.log for left in pull(Store(new / "vault", new / "tags", "new"), there).left_out}
             pulled = self._made_of(new / "vault", new / "tags")
-            here = self._made_of(self.here.vault_dir, self.here.ann_dir)
+            for noted in (server := shutil.copytree(self.here.vault_dir, new / "server")).rglob("received.jsonl"):
+                noted.unlink()
+            here = self._made_of(server, self.here.ann_dir)
         here["source_ledger"] = [row for row in here["source_ledger"] if log_of(row[2]) not in left_out]
         assert [what for what in here if pulled[what] != here[what]] == []
 

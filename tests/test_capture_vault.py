@@ -1680,6 +1680,7 @@ def test_a_log_that_says_something_else_on_the_server_holds_no_other_back(tmp_pa
     vault = Vault(laptop.vault, "laptop")
     vault.capture("claude_code/s", log, force=True)
     vault.capture("claude_code/t", log, force=True)
+    vault.put("claude_code/s/facts.json", b"{}")
     append_annotation(laptop.annotations, "laptop", target=ref, tag="keep", state="present", by="me")
     was = hub.held("laptop")
     for again in (False, True):
@@ -1697,7 +1698,7 @@ def test_a_log_that_says_something_else_on_the_server_holds_no_other_back(tmp_pa
             None if again else b"two\n",
             b"three\n",
         ]
-    assert hub.held("laptop")[log_of("claude_code/s")] == was[log_of("claude_code/s")]
+    assert {log: held for log, held in hub.held("laptop").items() if "/s" in log} == was
     assert push(laptop, hub).size == 0
 
 
