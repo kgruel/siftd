@@ -1810,22 +1810,22 @@ class ExchangeMachine(RuleBasedStateMachine):
             note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
         self._note_captured(device, source)
 
-    def _erased_by(self, name: str, texts: list[bytes]) -> None:
-        """They may be gone from now on, and in the end they are; but for what a server says that makes things up."""
-        self.erased.update(texts)
-        if name == "work" and not self.is_honest:
-            self.not_for_sure.update(texts)
-
     def _note_captured(self, device: str, source: str) -> None:
         self.captured.setdefault((device, source), []).append((self.now, len(self.written[device, source])))
 
-    def _note_erased(self, name: str) -> None:
-        """What says less than another copy, or something else, goes once all that there was of the other is erased."""
+    def _note_erased(self, name: str, texts: list[bytes]) -> None:
+        """They may be gone from now on, and in the end they are; but for what a server says that makes things up. What
+        says less than another copy, or something else, goes once all that there was of the other is erased. Of a copy
+        of the machine's own that is now, only where one of these is in it: else others had erased it before."""
+        self.erased.update(texts)
+        if name == "work" and not self.is_honest:
+            self.not_for_sure.update(texts)
         shared = {at: said for at, said in self.written.items() if at[1] in (_OPEN, _ROWS, _MORE)}
         whole = {at for at, said in shared.items() for _, n in self.captured[at] if self.erased.issuperset(said[:n])}
         if whole:
             self.may_go.update(*shared.values())
-        own = {at for at in whole if at[0] == name and self.erased.issuperset(shared[at])}
+        mine = {at for at in whole if at[0] == name and not set(texts).isdisjoint(shared[at])}
+        own = {at for at in mine if self.erased.issuperset(shared[at])}
         if own - self.own_whole:
             self.whole_at = self.now
         self.own_whole |= own
@@ -1842,8 +1842,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             line = lines[pick % len(lines)]
             assert line.data is not None
             erase_source(vault, line.address, reason="exchange")
-            self._erased_by(name, [line.data])
-            self._note_erased(name)
+            self._note_erased(name, [line.data])
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1865,8 +1864,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         lines = [line.data for line in itertools.islice(vault.lines(at), chunk.lines)]
         if lines[0] is not None and any(line is not None for line in lines[1:]):
             erase_source(vault, at, reason="exchange")
-            self.erased.add(lines[0])
-            self._note_erased(name)
+            self._note_erased(name, [lines[0]])
             lines[0] = None
         if None not in lines or not any(lines):
             return
@@ -1923,9 +1921,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         """Everything this store has of the one that all hold copies of."""
         vault = Vault(self.stores[name].vault, name)
         there = [at for at in vault.sources() if at.source in _SHARED]
-        self._erased_by(name, [text for at in there for text in self._texts(vault, at) if text is not None])
+        texts = [text for at in there for text in self._texts(vault, at) if text is not None]
         erase_sources(vault, there, reason="exchange")
-        self._note_erased(name)
+        self._note_erased(name, texts)
 
     @precondition(lambda self: not self.is_honest)
     @rule(
@@ -1990,12 +1988,12 @@ class ExchangeMachine(RuleBasedStateMachine):
     @rule(by=st.sampled_from(["work", *_SPOKES]), heard_by=st.none() | st.sampled_from(_SPOKES))
     def work_erases_what_it_was_sent(self, by: str, heard_by: str | None) -> None:
         """In whose name it likes. It may erase that, but only by its own word."""
-        vault = Reader(self.stores["work"].vault)
+        vault, texts = Reader(self.stores["work"].vault), []
         for at in [at for at in vault.sources() if at.source in _SHARED]:
-            self._erased_by("work", [text for text in self._texts(vault, at) if text is not None])
+            texts += [text for text in self._texts(vault, at) if text is not None]
             self._work_erases(by, vault.generation(at).address)
             self.work_says_it_is_gone = True
-        self._note_erased("work")
+        self._note_erased("work", texts)
         if heard_by:
             self._exchange(heard_by, "work")
 
