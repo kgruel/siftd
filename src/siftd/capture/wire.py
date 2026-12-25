@@ -41,6 +41,9 @@ MAX_PARCEL, MAX_QUESTION, MAX_PACKED = 4 * PARCEL_LOG_BYTES, 1 << 21, MAX_CHUNK 
 #: (:data:`siftd.surface.remote.TEXT_FOR_ONE`), and says less.
 MAX_HELD, MAX_WORDS = 1 << 26, 1 << 20
 
+#: How many erasures one refusal names, so that it stays below that: the others come once more, and are named then.
+MAX_NAMED = 10_000
+
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _HELD = re.compile(r"(0|[1-9][0-9]{0,18}) ([0-9a-f]{64})\Z")
 _REFUSALS: dict[str, type[ExchangeError]] = {
@@ -131,11 +134,14 @@ def _is_place(raw: Any) -> bool:
 
 
 def refusal_to_json(exc: ExchangeError) -> dict[str, str]:
-    return {"error": str(exc), "kind": next(kind for kind, cls in _REFUSALS.items() if isinstance(exc, cls))}
+    said = {"error": str(exc), "kind": next(kind for kind, cls in _REFUSALS.items() if isinstance(exc, cls))}
+    return said | ({"lines": " ".join(sorted(exc.lines)[:MAX_NAMED])} if isinstance(exc, Misplaced) else {})
 
 
 def refusal_from_json(raw: Any) -> ExchangeError | None:
     """The refusal a side answered with, to be raised here as that side raised it; None for any other answer."""
-    if isinstance(raw, dict) and isinstance(raw.get("error"), str) and raw.get("kind") in _REFUSALS:
-        return _REFUSALS[raw["kind"]](raw["error"])
-    return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("error"), str) or raw.get("kind") not in _REFUSALS:
+        return None
+    if (refusal := _REFUSALS[raw["kind"]]) is Misplaced:
+        return Misplaced(raw["error"], str(raw.get("lines") or "").split())
+    return refusal(raw["error"])

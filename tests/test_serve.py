@@ -59,10 +59,12 @@ from siftd.annotations import (  # noqa: E402
 from siftd.capture import HostFacts, capture_source, erase_source  # noqa: E402
 from siftd.capture.exchange import (  # noqa: E402
     ANNOTATIONS,
+    ERASURES,
     PARCEL_LOG_BYTES,
     Diverged,
     ExchangeError,
     Held,
+    Misplaced,
     Moved,
     Parcel,
     Store,
@@ -1403,6 +1405,22 @@ def test_who_may_push_and_what_a_server_refuses(tmp_path: Path) -> None:
             pull(again, _as(client, "ada"))
         with pytest.raises(ExchangeError, match="damaged"):
             _as(client, "ada").stage([("0" * 64, b"junk")])
+
+        # Of the erasures it names the false one, and has the others
+        eve = _machine(tmp_path / "eve", "eve")
+        record = {"v": 1, "when": "2026-12-22T10:00:00Z", "reason": "", "lines": 1, "first_byte": 0}
+        said = [
+            json.dumps(record | {"erase": f"cap:{at}", "bytes": 5}).encode() + b"\n"
+            for at in ("laptop/claude_code/both@1:1", "nobody/claude_code/s@1:1")
+        ]
+        Vault(eve.vault, "eve")
+        (eve.vault / "devices" / "eve").mkdir(parents=True)
+        (eve.vault / "devices" / "eve" / ERASURES).write_bytes(b"".join(said))
+        for _ in range(2):
+            (left,) = push(eve, _as(client, "ada")).left_out
+            assert isinstance(left.why, Misplaced)
+            assert str(left.why).endswith("gives other bytes for cap:laptop/claude_code/both@1:1 than are on hub")
+            assert _as(client, "ada").held("eve")[ERASURES] == Held.of(said[1], ERASURES)
 
 
 class _Counted(httpx.Client):

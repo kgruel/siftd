@@ -283,7 +283,8 @@ def sync_lock(vault_root: Path) -> Iterator[None]:
 
 
 def beside(vault_root: Path) -> Path:
-    """The folder for what is no part of a vault yet: chunks that wait for their logs, and what :class:`Owing` notes."""
+    """The folder for what is no part of a vault: chunks that wait for their logs, what :class:`Owing` notes, and which
+    erasures were not taken in (:data:`siftd.capture.exchange.REFUSED`)."""
     return vault_root.with_name(f"{vault_root.name}-incoming")
 
 
