@@ -1261,15 +1261,16 @@ def _noted(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def conversations_in(index_path: Path, logs: Collection[tuple[str, str]]) -> frozenset[str]:
     """The conversations that are in ``logs``, each of these by its device and its source: as the index has read it, and
-    of one that it has not read, the one that it is named after."""
+    of one that it has not read, the one that it is named after. None is in a log that is erased altogether."""
     sources: Mapping[str, Any] = {}
     with contextlib.suppress(IndexUnavailableError, IndexBusyError), ro_connection(index_path) as conn:
         sources = _noted(conn)["sources"]
     found: set[str] = set()
     for device, source in logs:
         read = sources.get(source_key(device, source))
-        refs = decode_source_entry(source, read).refs if read is not None else ()
-        found.update(refs or (conversation_named(source),))
+        entry = decode_source_entry(source, read) if read is not None else SourceEntry("", (), erased=False)
+        if not entry.erased:
+            found.update(entry.refs or (conversation_named(source),))
     return frozenset(found)
 
 

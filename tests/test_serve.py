@@ -16,7 +16,7 @@ import shutil
 import sys
 import time
 import tomllib
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -1621,9 +1621,19 @@ def _siftd_of(root: Path, machine: str, *argv: str) -> tuple[int, str, str]:
     return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
 
 
-def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool, reply: str = "") -> dict[str, Any]:
-    """Have the laptop capture a conversation that ran in ``folder``, and say what is asked in its log. Only with
-    ``git`` does anything say that this is a repository."""
+def _capture_one(
+    root: Path,
+    sid: str,
+    folder: str,
+    text: str,
+    *,
+    git: bool,
+    reply: str = "",
+    on: str = "laptop",
+    names: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Have the laptop, or the machine ``on``, capture a conversation that ran in ``folder``, by each of the ``names``
+    that it had, and say what is asked in its log. Only with ``git`` does anything say that this is a repository."""
     log = root / "logs" / f"{sid}.jsonl"
     log.parent.mkdir(exist_ok=True)
     said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
@@ -1637,7 +1647,8 @@ def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool, rep
     }
     replied |= {"message": {"id": "m1", "model": "claude-opus-5", "content": [{"type": "text", "text": reply}]}}
     log.write_text("".join(json.dumps(line) + "\n" for line in (said, *([replied] if reply else []))))
-    assert _siftd_of(root, "laptop", "capture", "--path", str(log), "--force")[0] == 0
+    for name in names or (on,):
+        assert _siftd_of(root, on, f"--device={name}", "capture", "--path", str(log), "--force")[0] == 0
     return said
 
 
@@ -1871,6 +1882,58 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         rc, out, err = siftd("bench", "db", "pull", "home")
         assert (rc, out) == (1, "") and str(tmp_path / "bench" / "vault") in err
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
+
+
+def test_a_push_says_what_is_here_under_a_name_that_this_machine_had_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The laptop was called attic. What it has captured again since goes, and of the rest each push says how many the
+    server lacks, and the command that sends them. What came from another machine, by way of the hub, is not among it.
+    """
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    config, siftd = tmp_path / "config.toml", functools.partial(_siftd_of, tmp_path)
+    for sid, folder, names in (
+        ("one", "api", ["attic"]),
+        ("two", "diary", ["attic"]),
+        ("three", "api", ["attic", "laptop"]),
+    ):
+        _capture_one(tmp_path, sid, f"/code/{folder}", sid, git=True, names=names)
+    _capture_one(tmp_path, "theirs", "/code/api", "theirs", git=True, on="bench")
+
+    def push(server: str, *how: str, name: str = "laptop") -> tuple[int, str]:
+        rc, out, err = siftd("laptop", f"--device={name}", "db", "push", server, "--json", *how)
+        assert rc == 0, err
+        return json.loads(out)["sessions"], err
+
+    def warning(what: str, server: str, them: str) -> str:
+        why = "here under the name attic, which this machine does not have now"
+        return f"warning: {what} {why}: `siftd --device attic db push {server}` sends {them}\n"
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        named = {
+            server: f'[sync.remotes.{server}]\npath = "{client.base_url}"\npush = {json.dumps(gets)}\n'
+            f'[sync.remotes.{server}.auth]\ntoken = "{_mint_jwt(server, scopes="siftd:write")}"\n'
+            for server, gets in (("hub", "everything"), ("work", ["api"]))
+        }
+        config.write_text('[device]\nname = "laptop"\n' + named["hub"] + named["work"])
+        for machine in ("bench", "laptop"):
+            assert siftd(machine, "ingest", "--skip-capture", "--no-atlas", "--quiet") == (0, "", "")
+        assert siftd("bench", "db", "push", "hub")[0] == siftd("laptop", "db", "pull", "hub")[0] == 0
+
+        two = warning("2 conversations not sent, as they are", "hub", "them")
+        assert [push("hub", *how) for how in (["--dry-run"], [], [])] == [(1, two), (1, two), (0, two)]
+        assert push("hub", name="attic") == (3, "") and push("hub") == (0, "")
+
+        # A server for some projects does not know every machine: where the hub is there to say, it is not asked
+        assert push("work") == (1, "")
+        one = warning("1 conversation not sent, as it is", "work", "it")
+        with monkeypatch.context() as here:
+            here.setattr("socket.gethostname", lambda: "Attic")  # but this is what the machine was called at first
+            assert push("work", "--dry-run") == (0, one)
+        config.write_text('[device]\nname = "laptop"\n' + named["work"])
+        assert one in push("work")[1]
+        assert push("work", name="attic")[0] == 1 and one not in push("work")[1]
 
 
 @pytest.mark.parametrize("has_more", [False, True])

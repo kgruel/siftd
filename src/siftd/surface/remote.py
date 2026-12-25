@@ -76,6 +76,7 @@ class Remote:
     push: str | tuple[str, ...] | None  # EVERYTHING, the names of projects, or None where it does not say
     auth: Mapping[str, Any]
     auth_table: str  # what the table with ``auth`` is called
+    beside_one_of_all: bool = False  # whether another server here gets everything
 
     @property
     def issuer(self) -> Issuer:
@@ -119,7 +120,8 @@ class Remote:
                     f"the other's token. Give all but one of them a table of its own, as in "
                     f"[sync.remotes.{shared[-1]}.auth]"
                 )
-        return cls(name, url.rstrip("/"), _push(said.get("push"), where), auth, table)
+        of_all = any(n != name and _table(remotes, n).get("push") == EVERYTHING for n in remotes)
+        return cls(name, url.rstrip("/"), _push(said.get("push"), where), auth, table, of_all)
 
 
 def _table(config: Mapping[str, Any], key: str) -> Mapping[str, Any]:
