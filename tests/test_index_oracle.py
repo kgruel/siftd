@@ -1700,6 +1700,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         conversation that something was erased from there: siftd.db, or what was imported of it, may still say that. An
         import goes on, and does not say that siftd.db is not needed for what it cannot see. After that all is as it
         was."""
+        for store in self.stores.values():
+            if (store.vault_dir / "vault.json").is_file():
+                spread_erasures(Vault(store.vault_dir, SERVER))
+        self._ingest()
         vault, erased_from = Reader(self.here.vault_dir), set()
         for log in self.here.vault_dir.glob("devices/*/erasures.jsonl"):
             records = [json.loads(line) for line in log.read_text().splitlines()]
@@ -1717,10 +1721,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
             there = [at for at in there if (at.device, at.source) in cut]
         if not there:
             return
-        for store in self.stores.values():
-            if (store.vault_dir / "vault.json").is_file():
-                spread_erasures(Vault(store.vault_dir, SERVER))
-        self._ingest()
         said = said_of_everything(self.index_path)
         at = there[pick % len(there)]
         if what == "text" or (at.device, at.source) in cut:
