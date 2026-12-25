@@ -36,6 +36,14 @@ export function conv(over: Partial<Conversation> & { at?: number } = {}): Conver
   };
 }
 
+/** A row as siftd answers it with every `visible` value on, for `encodeRows`. */
+export const wireRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id: 'a', workspace: '/w', project: 'w', model: 'm', started_at: '2026-11-20T10:00:00Z', prompts: 1, responses: 1, tokens: 1, cost: null, tags: [], harness: 'claude_code', title: String(over.id ?? 'a'),
+  ended_at: '2026-11-20T10:01:00Z', error_count: 0, tool_calls: {}, tool_errors: {}, tool_tags: {}, input_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0,
+  cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, output_tokens: 0, reasoning_tokens: null, cost_uncached_input: null, cost_cache_read: null,
+  cost_cache_write: null, cost_output: null, cache_dividend: null, ...over,
+});
+
 /** The field names of each shape in shapes.contract, for "answers exactly its shape". */
 export function shapeFields(source: string): Map<string, { name: string; type: string }[]> {
   const out = new Map<string, { name: string; type: string }[]>();

@@ -473,6 +473,13 @@ _CONTESTED_EVENTS_ST = st.lists(
         _SESSIONS_ST | st.just(folder_ref("/code")),
         st.sampled_from(["siftd", "notes", None]),
         **_CONTESTED_ST,
+    )
+    | st.builds(
+        AnnotationEvent.placing,
+        _SESSIONS_ST,
+        st.sampled_from(["siftd", "notes", None]),
+        by_agent=st.just(True),
+        **_CONTESTED_ST,
     ),
     max_size=12,
 )
@@ -482,15 +489,17 @@ _CONTESTED_EVENTS_ST = st.lists(
 @settings(max_examples=150)
 def test_annotation_fold_keeps_the_latest_then_present_then_greatest_actor(lines: list[AnnotationEvent]) -> None:
     """Of each tag of a target, and of the one project it is in: there the greatest name wins what is left of a tie. One
-    that was renamed is as good as two lines, that the new one is there and the old one not."""
+    that was renamed is as good as two lines, that the new one is there and the old one not. What agents say is no part
+    of that, and has a last word of its own."""
 
     def rank(ev: AnnotationEvent) -> tuple[datetime, bool, str, str]:
         return parse_utc_instant(ev.at), ev.state == "present", ev.by, ev.project or ev.was or ""
 
     events = lines + [AnnotationEvent(ev.target, ev.was, "absent", ev.at, ev.by) for ev in lines if ev.was is not None]
-    keys = {(ev.target, ev.tag) for ev in events}
-    winners = {k: max((ev for ev in events if (ev.target, ev.tag) == k), key=rank) for k in keys}
-    assert fold_annotations(lines) == winners
+    keys = {(ev.by_agent, ev.target, ev.tag) for ev in events}
+    last = {k: max((ev for ev in events if (ev.by_agent, ev.target, ev.tag) == k), key=rank) for k in keys}
+    winners, by_agents = ({k[1:]: ev for k, ev in last.items() if k[0] is agents} for agents in (False, True))
+    assert fold_annotations(lines) == winners and fold_annotations(lines, by_agents=True) == by_agents
     active: dict[str, dict[str, AnnotationEvent]] = {}
     for (target, tag), ev in winners.items():
         if ev.state == "present" and tag is not None and target.startswith("session:"):
@@ -545,7 +554,10 @@ _RENAMED_ST = st.builds(
     target=_SESSION_ST | _PROJECT_ST.map(project_ref),
     **_SAID_ST,
 )
-_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST | _RENAMED_ST
+_BY_AGENT_ST = st.builds(
+    AnnotationEvent.placing, _SESSION_ST, st.none() | _PROJECT_ST, by_agent=st.just(True), **_SAID_ST
+)
+_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST | _BY_AGENT_ST | _RENAMED_ST
 _NON_STR_ST = st.none() | st.integers() | st.booleans() | st.lists(st.integers(), min_size=1)
 
 
@@ -556,7 +568,8 @@ def test_annotation_event_round_trips_through_its_canonical_json_line(ev: Annota
     if ev.tag is not None:
         what = {"edge": annotation_edge_ref(ev.target, ev.tag), "tag": ev.tag}
     else:  # What takes a project back names none.
-        what = {"edge": placement_edge_ref(ev.target), "project": None if ev.state == "absent" else ev.project}
+        edge = f"edge:{'placed-by-agent' if ev.by_agent else 'placed'}:{ev.target}"
+        what = {"edge": edge, "project": None if ev.state == "absent" else ev.project}
     assert record == {
         **what,
         **({"was": ev.was} if ev.was is not None else {}),
@@ -599,7 +612,12 @@ def test_annotation_record_rejects_each_malformed_field(ev: AnnotationEvent, fie
     wrong_edge = data.draw(st.text().filter(lambda e: e != record["edge"]))
     with pytest.raises(ValueError):
         AnnotationEvent.from_dict({**record, "edge": wrong_edge})
-    assert AnnotationEvent.from_dict({k: v for k, v in record.items() if k != "edge"}) == ev
+    without = {k: v for k, v in record.items() if k != "edge"}
+    if ev.tag is not None:
+        assert AnnotationEvent.from_dict(without) == ev
+    else:  # Its edge alone tells whether an agent said so.
+        with pytest.raises(ValueError):
+            AnnotationEvent.from_dict(without)
     # A line says one thing: of a tag or of a project, and it names a project unless it takes one back.
     other = {"project": "api"} if ev.tag is not None else {"tag": "pin"}
     with pytest.raises(ValueError):
@@ -632,6 +650,9 @@ def test_each_thing_that_something_is_said_of_has_one_reference(name: str, folde
         kind, named = parse_target(str(ref))
         assert (kind, folder_ref(named)) == ("folder", ref) and named == normalize_workspace_path(folder)
         assert _built(annotation_edge_ref, ref, "pin") is None  # and a folder has no tags
+        for one, tag in ((str(ref), None), (session_ref("claude_code", "s"), "pin")):  # nor an agent a word on it
+            with pytest.raises(ValueError):
+                AnnotationEvent(one, tag, "absent", "2026-12-09T12:00:00Z", "mcp", by_agent=True)
 
 
 @given(address=_ADDRESS_ST, user=st.sampled_from(["", "git@", "x-token:abc@"]), port=st.sampled_from(["", ":2222"]))

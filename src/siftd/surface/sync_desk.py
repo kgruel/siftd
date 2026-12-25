@@ -12,7 +12,7 @@ from typing import Any, BinaryIO
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Arriving, ExchangeError, Moved, Store
+from siftd.capture.exchange import Arriving, ExchangeError, Moved, Store, device_named
 from siftd.capture.wire import (
     MAX_PACKED,
     MAX_PARCEL,
@@ -79,7 +79,7 @@ class SyncDesk:
         No machine writes a log of the server's name: what is said there the server said, whom it was signed in as
         included.
         """
-        if normalize_device(device) == self._device:
+        if device_named(device) == self._device:
             raise ExchangeError(
                 f"this server writes under the name {self._device!r} itself: give your machine another ([device] name "
                 "in its config.toml)"
@@ -87,7 +87,7 @@ class SyncDesk:
         parcel = parcel_from_json(raw)
         lacking = self._store(account).receive(device, parcel)
         size = sum(len(tail.data) for tail in parcel.tails)
-        came_in = Moved.of(normalize_device(device), parcel, size) if parcel.tails and not lacking else None
+        came_in = Moved.of(device_named(device), parcel, size) if parcel.tails and not lacking else None
         return {"lacking": list(lacking)}, came_in
 
     def open_chunk(self, account: str | None, sha256: str) -> BinaryIO:

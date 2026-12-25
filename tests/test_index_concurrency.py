@@ -31,7 +31,7 @@ import pytest
 from faceplate import Unavailable
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault, VaultError
 from test_index_oracle import assert_indexes_equal
@@ -1309,6 +1309,7 @@ def _whole(tmp_path_factory: pytest.TempPathFactory) -> _Whole:
     how=st.sampled_from(["zeroed", "garbled", "cut off there"]),
     of=st.sampled_from(["index", "index", "siftd.db", "embeddings.db"]),
 )
+@example(at=8191, length=1, how="zeroed", of="embeddings.db")  # what it says of its version is no number then
 @settings(max_examples=100, deadline=None)
 def test_a_damaged_file_is_made_anew_when_it_is_known_for_an_index_and_else_left_as_it_is(
     _whole: _Whole, at: int, length: int, how: str, of: str

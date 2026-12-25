@@ -44,6 +44,7 @@ class Guess:
     """A conversation that looks like one of a project a server is sent. Its log is not sent on that."""
 
     id: str
+    title: str
     project: str
     project_by: str
     folder: str | None
@@ -119,10 +120,9 @@ def choose(
         elif not projects <= set(names):
             mixed += 1
         elif guessed := [(ref, place) for ref, place in zip(log.refs, log.places) if place.by not in KNOWN]:
-            guesses += [
-                Guess(session_id(ref), place.project or "", place.by or "", conversations[ref].folder)
-                for ref, place in guessed
-            ]
+            for ref, place in guessed:
+                one = conversations[ref]
+                guesses.append(Guess(session_id(ref), one.title, place.project or "", place.by or "", one.folder))
         else:
             goes.add((device, log.source))
 

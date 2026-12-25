@@ -14,7 +14,7 @@ from faceplate import Answer, BadInput, NotFound, Remainder
 
 from siftd.ids import folder_ref, repository_ref
 from siftd.index import tagmut
-from siftd.index.projects import KNOWN
+from siftd.index.projects import BY_A_PERSON, KNOWN
 from siftd.index.query import list_projects
 from siftd.surface.current import current_session
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 KNOWN_BY: Mapping[str, str] = {
     "said": "said",
     "place": "by a folder or an address that is in it",
+    "agent": "said by an agent, and by no person",
     "repository": "by their repository",
     "sender": "guessed by the conversation that sent them",
     "files": "guessed by the files they worked on",
@@ -43,6 +44,8 @@ def why_there(conversation: Mapping[str, Any]) -> str:
             return f"said of {name}, which sent it" if kind == "conversation" else "said of it"
         case "place":
             return f"{name} is in it"
+        case "agent":
+            return f"an agent said it of {name}, which sent it" if kind == "conversation" else "an agent said it"
         case "repository":
             return f"its repository, {name}" if name else "its repository"
         case "sender":
@@ -100,6 +103,35 @@ def say_project(
     return Answer(data=told, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=_NOT_INDEXED),))
 
 
+def say_project_by_agent(
+    ctx: CallContext, conversation: str, project: str | None, *, own: bool = False
+) -> Answer[dict[str, Any]]:
+    """Say for an agent that one conversation is in ``project``; or with None, take back what agents said of it.
+    ``own``: it is named by its whole reference, as one of this machine's that need not be in the index yet.
+
+    It stands wherever the project of the conversation is shown, and is a guess to a server for some projects until a
+    person says so too: what an agent has read may have talked it into this. Where a person has put the conversation,
+    it stays, and the answer says so. No agent says anything of a folder, a repository or the tags of a project.
+    """
+    data = tagmut.say_project(
+        index_path=ctx.index_path,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        device=ctx.device,
+        actor=ctx.actor,
+        project=project,
+        conversations=() if own else [conversation],
+        own_ref=conversation if own else None,
+        by_agent=True,
+    )
+    notes = [] if data["indexed"] else [Remainder(kind="not-indexed", note=_NOT_INDEXED)]
+    for one in data["conversations"]:
+        if one["project_by"] in BY_A_PERSON and one["project"] != project:
+            note = f"it stays in {one['project']} ({why_there(one)}): a person said so, and only a person changes that"
+            notes.append(Remainder(kind="said-by-a-person", note=note))
+    return Answer(data={**data, "about": 1, "folders": 0, "repositories": 0}, remainder=tuple(notes))
+
+
 def tag_project(
     ctx: CallContext, project: str, tags: Sequence[str], action: Literal["apply", "remove"]
 ) -> Answer[dict[str, Any]]:
@@ -117,4 +149,4 @@ def tag_project(
     return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=_NOT_INDEXED),))
 
 
-__all__ = ["KNOWN_BY", "is_known", "projects", "say_project", "tag_project", "why_there"]
+__all__ = ["KNOWN_BY", "is_known", "projects", "say_project", "say_project_by_agent", "tag_project", "why_there"]

@@ -372,12 +372,16 @@ export function makeReader(deps: Deps) {
     calls.clear();
   };
 
-  return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget, drop };
+  /** Something was said that others may go by as well: what was read of any is asked for again, of this one at once. */
+  const renew = async (id: string): Promise<void> => { bases.clear(); await base(id); };
+
+  return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget, renew, drop };
 }
 
 const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
 export const dropReader: (ids: readonly string[]) => void = reader.drop;
+export const renewReader: (id: string) => Promise<void> = reader.renew;
 export const transcript: Sources['transcript'] = reader.transcript;
 export const sought: Sources['sought'] = reader.sought;
 export const fits: Sources['fits'] = reader.fits;

@@ -83,6 +83,7 @@ from siftd.capture.exchange import (
     log_of,
     pull,
     push,
+    words_of,
 )
 from siftd.capture.host import Git
 from siftd.capture.vault import (
@@ -2232,23 +2233,31 @@ def test_a_server_for_some_projects_erases_nothing_that_it_was_not_sent(tmp_path
     assert read("claude_code/s") == [b"four\n"]
 
 
-def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_its_own_word(tmp_path: Path) -> None:
+@pytest.mark.parametrize("called", ["work", "desk", "hub"])
+def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_its_own_word(
+    tmp_path: Path, called: str
+) -> None:
     """It may erase what it was sent, and tag it. But nobody else is to take that for what the other machine said, the
-    server least that gets everything. What that machine itself says there comes beside it."""
+    server least that gets everything, also where it calls itself by the name of one. What that machine itself says
+    there comes beside it."""
     laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
-    work, ref = _exchange_store(tmp_path, "work"), "session:claude_code/s"
+    work, ref = replace(_exchange_store(tmp_path, "work"), device=called), "session:claude_code/s"
+    words = words_of("work")
     push(laptop, work, chosen := Chosen({("laptop", "claude_code/s")}, {ref}))
     erase_source(Vault(work.vault, "desk"), Address("laptop", "claude_code/s", 1, 1), reason="mine", settle=False)
     seen = AnnotationEvent(ref, "seen", "present", "2026-12-22T10:00:00Z", "ada")
     append_annotations(work.annotations, "desk", [seen])
     told = {log: work.said("desk", log)[:1] for log in (ERASURES, ANNOTATIONS)}
-    assert [device for device, _ in pull(laptop, work, sent_some="work").erased] == ["work"]
-    assert {log: laptop.said("work", log)[:1] for log in told} == told and not laptop.held("desk")
+    assert [device for device, _ in pull(laptop, work, sent_some="work").erased] == [words]
+    assert {log: laptop.said(words, log)[:1] for log in told} == told and not laptop.held("desk")
     assert pull(laptop, work, sent_some="work") == Moved()
     push(laptop, work, chosen)
-    assert not {*told[ERASURES], *laptop.said("work", ERASURES)}.intersection(work.said("laptop", ERASURES))
+    assert not {*told[ERASURES], *laptop.said(words, ERASURES)}.intersection(work.said("laptop", ERASURES))
     push(laptop, hub)
-    assert hub.said("work", ERASURES) == laptop.said("work", ERASURES) and not hub.held("desk")
+    assert hub.said(words, ERASURES) == laptop.said(words, ERASURES)
+    assert told[ERASURES][0] not in [
+        line for by in ("laptop", "desk", "hub", "work") for line in hub.said(by, ERASURES)
+    ]
 
     (hub.vault / "devices" / "desk").mkdir()
     (hub.vault / "devices" / "desk" / ERASURES).write_bytes(told[ERASURES][0])
@@ -2259,7 +2268,7 @@ def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_
     assert pull(laptop, work, sent_some="work").in_our_name == 1
     shutil.rmtree(tmp_path / "laptop")
     new = _exchange_store(tmp_path / "new", "laptop")
-    assert pull(new, work, sent_some="work").in_our_name == 0 and len(new.said("work", ANNOTATIONS)) == 2
+    assert pull(new, work, sent_some="work").in_our_name == 0 and len(new.said(words, ANNOTATIONS)) == 2
     log = tmp_path / "t.jsonl"
     log.write_bytes(b"three\n")
     Vault(new.vault, "laptop").capture("claude_code/t", log, force=True)

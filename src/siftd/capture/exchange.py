@@ -47,7 +47,7 @@ from typing import BinaryIO, NamedTuple, Protocol
 from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Span, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
-from siftd.annotations import AnnotationEvent, of_another_kind, whole_lines
+from siftd.annotations import AnnotationEvent, is_said_by_agent, of_another_kind, whole_lines
 from siftd.capture.vault import (
     LINE_COSTS,
     MAX_LOG,
@@ -244,9 +244,11 @@ class Chosen:
     def may_hear(self, said: Mapping[str, object]) -> bool:
         """Whether a line of the tag log is for that server: it says something of what the server is meant to hold, and
         no line names a project that is not. A line that takes a project back names none, so that also goes where the
-        server heard what it takes back (:func:`offered`)."""
+        server heard what it takes back (:func:`offered`). What an agent says of projects is for no such server."""
         target, project = str(said.get("target")), said.get("project")
-        if of_another_kind(said) is not None or (project is not None and project not in self.projects):
+        if of_another_kind(said) is not None or is_said_by_agent(said):
+            return False
+        if project is not None and project not in self.projects:
             return False
         kind, name = parse_target(target)
         return target in self.refs or target in self.places or (kind == "project" and name in self.projects)
@@ -301,6 +303,23 @@ def holds_conversation(log: str) -> bool:
     """Whether ``log`` is the one a session is read from, and none of what stood beside it."""
     layout = classify_vault_source(source_of(log)) if log.startswith("sources/") else None
     return layout is not None and layout.holds_conversation
+
+
+def words_of(remote: str) -> str:
+    """The name under which the tags and erasures of a server for some projects are kept, by what it is called in this
+    machine's config. What it calls itself it chooses, and that may be another's name. This ends with a dash, which no
+    name of a machine does (:func:`siftd.keys.as_device`)."""
+    plain = normalize_device(remote)
+    return f"{plain}-" if plain == remote else f"{plain}-{hashlib.sha256(remote.encode()).hexdigest()[:12]}--"
+
+
+def _are_words(device: str) -> bool:
+    return device.endswith("-") and DEVICE.fullmatch(device) is not None
+
+
+def device_named(name: str) -> str:
+    """The device that somebody calls so, as a vault spells it: a machine, or whose :func:`words_of` it is."""
+    return name if _are_words(name) else normalize_device(name)
 
 
 def _is_manifest(log: str) -> bool:
@@ -538,7 +557,7 @@ class Store:
     def _annotation_logs(self, device: str) -> list[Path]:
         """``device``'s annotations. They go by the machine's name as it is spelled, and what is pulled of it by the
         plain form that the vault uses: where both are there, they are one log."""
-        spelled = [p for p in sorted(self.annotations.glob("*.jsonl")) if normalize_device(p.stem) == device]
+        spelled = [p for p in sorted(self.annotations.glob("*.jsonl")) if device_named(p.stem) == device]
         return spelled or [self.annotations / f"{device}.jsonl"]
 
     def _paths(self, device: str, log: str) -> list[Path]:
@@ -550,6 +569,8 @@ class Store:
             return self._annotation_logs(device)
         if log != ERASURES and not _is_manifest(log):
             raise ExchangeError(f"not a log of a device: {log!r:.120}")
+        if log != ERASURES and _are_words(device):
+            raise ExchangeError(f"no machine is called {device!r:.80}, and so none has a session")
         return [self.vault / "devices" / device / log]
 
     def _read(self, device: str, log: str) -> bytes:
@@ -572,7 +593,7 @@ class Store:
     def devices(self) -> list[str]:
         """The devices this store holds something of."""
         captured = {p.name for p in self.vault.glob("devices/*") if DEVICE.fullmatch(p.name)}
-        return sorted(captured | {normalize_device(p.stem) for p in self.annotations.glob("*.jsonl")})
+        return sorted(captured | {device_named(p.stem) for p in self.annotations.glob("*.jsonl")})
 
     def _erasure_logs(self) -> list[Path]:
         return [p for p in sorted(self.vault.glob(f"devices/*/{ERASURES}")) if DEVICE.fullmatch(p.parent.name)]
@@ -1321,7 +1342,8 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     def line_goes(line: bytes) -> bool:
         if chosen is None or chosen.may_hear(said := json.loads(line)):
             return True
-        return "project" in said and said["project"] is None and said["target"] in placed_there()
+        is_taken_back = "project" in said and said["project"] is None and not is_said_by_agent(said)
+        return is_taken_back and said["target"] in placed_there()
 
     @cache
     def placed_there() -> frozenset[str]:
@@ -1332,12 +1354,11 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
 
     def unsaid(device: str, log: str, is_for_them: Callable[[bytes], bool]) -> Iterator[tuple[str, Parcel]]:
         """The lines of a log about every session that are for the other side and that it lacks. Of what it wrote itself
-        it lacks some when it was put back from an older backup: this machine says that again, under its own name. But
-        what is here as the word of a server for some projects, that may have in anybody's name (:class:`_FromOne`)."""
+        it lacks some when it was put back from an older backup: this machine says that again, under its own name."""
         lines = [line for line in ours.said(device, log) if is_for_them(line)]
         if lines and Held.of(b"".join(lines), log) != held(device).get(log):
-            says, asked = (me, named) if device == theirs.device else (device, {device})
-            known = {line for name in asked if log in held(name) for line in said_there(name).get(log, ())}
+            says = me if device == normalize_device(theirs.device) else device
+            known = {line for name in {device, says} if log in held(name) for line in said_there(name).get(log, ())}
             for tail in _cut(log, b"".join(line for line in lines if line not in known)):
                 yield says, Parcel((tail,))
 
@@ -1367,9 +1388,9 @@ class _FromOne:
       may come from elsewhere. And nothing that is to stand in for an erased text: that would be read here also in
       place of what another copy has.
 
-    What does come from it is noted first. Its tags and erasures are kept as its own words, whichever machine it says
-    they are of, and an erasure goes on to other servers in its name. It hears nothing of what is here besides: neither
-    how much of a log that it may not add to, nor how long the logs about every session are.
+    What does come from it is noted first. Its tags and erasures are kept as its own words (:func:`words_of`), whichever
+    machine it says they are of, and an erasure goes on to other servers as such. It hears nothing of what is here
+    besides: neither how much of a log that it may not add to, nor how long the logs about every session are.
 
     A server that gets everything is heard on all of it. What this machine has yet to capture none of them erases: the
     vault passes over the numbers that an erasure names. Where it holds a log that is noted here, its copy stands in the
@@ -1381,6 +1402,7 @@ class _FromOne:
         self._me, self._them = normalize_device(ours.device), normalize_device(theirs.device)
         if some is not None and self._me == self._them:
             raise ExchangeError(f"the other side writes under the name {self._me} too: give this machine another")
+        self._them = self._them if some is None else words_of(some)
         self._there: dict[str, dict[str, Held]] = {}
         self._noted = received_logs(ours.vault)
         self._here = {device: ours.logs_of(device) for device in ours.devices()}
@@ -1423,7 +1445,7 @@ class _FromOne:
 
     def _is_ours(self, device: str) -> bool:
         """Whether a server that is not to speak for this machine does so."""
-        return self._some is not None and normalize_device(device) == self._me
+        return self._some is not None and device == self._me
 
     def _takes(self, device: str, log: str) -> bool:
         """Whether a log of a session may be more of what is here, or come in, by whom it is from."""

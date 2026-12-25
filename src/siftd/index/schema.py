@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     repository         TEXT,                      -- the folder that is at, as git said at capture; '' for none
     branch             TEXT,
     project            TEXT,                      -- the one it is in (index/projects.py), NULL for none
-    project_by         TEXT,                      -- by what that is known: said, place, repository, ...
+    project_by         TEXT,                      -- by what that is known: said, place, agent, ...
     project_at         TEXT,                      -- the reference of what says so
     model              TEXT,                      -- primary/display model name
     started_at         TEXT NOT NULL,             -- UTC Z
@@ -382,12 +382,15 @@ def ensure_index_schema(conn: sqlite3.Connection) -> SearchIndex:
 
 
 def read_schema_version(conn: sqlite3.Connection) -> int | None:
-    """Return the index schema version, or None if the database is uninitialized."""
+    """Return the index schema version, or None if the database is uninitialized. Where a damaged file says something
+    that is no number, that is version 0, which no siftd wrote."""
     row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_meta'").fetchone()
     if row is None:
         return None
     ver = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
-    return int(ver[0]) if ver is not None else None
+    if ver is None:
+        return None
+    return int(ver[0]) if str(ver[0]).isdecimal() else 0
 
 
 class NotAnIndexError(FileExistsError):

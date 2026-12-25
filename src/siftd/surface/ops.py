@@ -101,7 +101,7 @@ class CallContext:
     ``run_from`` is there when the command is for the conversation it runs in: its environment, and that of each
     process that started it. Only a command line has that: an MCP server keeps the environment it was started with,
     also when the harness has gone on to another conversation. And only a command line tags a project,
-    ``tagged_project``: other faces of siftd read which project things are in, and say nothing of it.
+    ``tagged_project``.
 
     ``tell`` says a line to a person before work that takes long. A command line has it unless its output is for a
     program (``--json``) or nobody (``--quiet``). Where there is one, an answer also has the little that only its words
