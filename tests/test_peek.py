@@ -558,6 +558,11 @@ def test_board_sees_what_a_database_holds_only_in_the_log_beside_it(tmp_path: Pa
             clock.now += 2
             os.utime(roam.path.with_name("store.sqlite-wal"), (clock.now, clock.now))
             assert (_only(board).said, _only(board).state) == (said, "grew")
+    os.utime(roam.path, (clock.now, clock.now))
+    clock.now += 7 * 60
+    (log := roam.path.with_name("store.sqlite-wal")).write_bytes(b"")  # as SQLite leaves it for one who only reads
+    os.utime(log, (clock.now, clock.now))
+    assert _only(board).minutes == 7
 
 
 def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -> None:
