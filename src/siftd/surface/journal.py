@@ -62,6 +62,8 @@ _DID: dict[str, tuple[str, ...]] = {
     "names": ("conversation given its old id", "conversations given their old ids"),
     "tags": ("tag",),
     "count": ("tag changed", "tags changed"),
+    "said_of": ("word on a project", "words on a project"),
+    "moved": ("conversation in another project", "conversations in another project"),
     "erased": ("conversation erased", "conversations erased"),
     "erasures": ("erasure",),
     "removed_chunks": ("chunk erased", "chunks erased"),

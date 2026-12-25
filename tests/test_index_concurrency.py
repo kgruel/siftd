@@ -67,7 +67,7 @@ from siftd.index.schema import (
     read_schema_version,
     refuse_early,
 )
-from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tagmut import apply_tag_mutation, say_project
 from siftd.index.update import make_due_survey, require_stores, update_index
 from siftd.legacy.reader import (
     LegacySession,
@@ -777,7 +777,13 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
 
     def tag() -> dict[str, object]:
         return apply_tag_mutation(
-            index_path=idx, annotations_dir=ann_dir, device="d", actor="a", action="apply", entity_id=sid, tags=["t"]
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="d",
+            actor="a",
+            action="apply",
+            entity_id=sid,
+            tags=["t"],
         )
 
     readers: list[Callable[[], Any]] = [
@@ -799,7 +805,13 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     assert not read_annotations(ann_dir)
     ref = session_ref("claude_code", "kill-seed-00")
     kept = apply_tag_mutation(
-        index_path=idx, annotations_dir=ann_dir, device="d", actor="a", action="apply", own_ref=ref, tags=["kept"]
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="d",
+        actor="a",
+        action="apply",
+        own_ref=ref,
+        tags=["kept"],
     )
     assert kept["indexed"] is False
     health = get_health(idx)
@@ -1811,6 +1823,50 @@ def test_a_survey_ends_however_steadily_conversations_come_in(tmp_path: Path) ->
     assert (surveyed, rounds) == ([10], ["beside", "beside", "beside", "held"])  # surveyed, drawn, drawn, and held
     assert after["layout"]["survey"] != before and len(after["points"]["ids"]) == 13
     assert {len(stop["x"]) for stop in after["dial"]["stops"]} == {13}
+
+
+def test_a_project_said_beside_a_survey_is_what_its_places_are_called_by(tmp_path: Path) -> None:
+    """Also when it comes in as the drawing is ready to be stored. It asks for no survey, and nobody waits for one: a
+    name said when none is due is on the atlas with the next update, which makes none."""
+    idx = tmp_path / "index.db"
+    say, where = _atlas_corpus(tmp_path)
+    for i in range(6):
+        say(f"first-{i}")
+    rebuild_index(index_path=idx, **where)
+    for i in range(4):
+        say(f"then-{i}")
+    update_index(index_path=idx, **where, survey=False)
+    ids = [row["id"] for row in list_conversations(idx, n=0)["conversations"]]
+
+    def name(project: str | None) -> None:
+        tags = where["annotations_dir"]
+        say_project(
+            index_path=idx, annotations_dir=tags, device="laptop", actor="me", project=project, conversations=ids
+        )
+
+    def places() -> set[str | None]:
+        return {(place["workspace"] or {"name": None})["name"] for place in get_atlas(idx)["clusters"]}
+
+    drawn, ready = [], platmap.dumps_neighbours
+
+    def as_it_is_ready(of: platmap.Neighbours) -> bytes:
+        drawn.append(len(drawn))
+        if len(drawn) == 1:
+            with ThreadPoolExecutor(1) as other:
+                other.submit(name, "loose").result(timeout=30)
+        return ready(of)
+
+    was = get_atlas(idx)["layout"]["survey"]
+    with patch("platmap.dumps_neighbours", side_effect=as_it_is_ready):
+        assert make_due_survey(idx) == "ready"
+    after = get_atlas(idx)["layout"]["survey"]
+    assert after != was and places() == {"loose"} and len(drawn) == 2
+    with patch("platmap.surveys", side_effect=AssertionError("a survey for a name")):
+        for project in ("other", None):
+            name(project)
+            update_index(index_path=idx, **where)
+            assert (places() == {project}) is (project is not None) and "loose" not in places()
+    assert get_atlas(idx)["layout"]["survey"] == after
 
 
 def test_an_updated_atlas_and_its_dial_are_what_a_rebuild_makes(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ an account, whole, or one log of it."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -22,7 +23,7 @@ from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
 from siftd.capture.exchange import BESIDES, UNPACKS_TO
 from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, kept_of, name_of
-from siftd.ids import imported_ref, parse_session_ref
+from siftd.ids import OLD_NAMES, imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
     OldNames,
@@ -128,6 +129,9 @@ def unread_because(exc: BaseException) -> Unread:
     return Unread(name_of(exc), "always" if isinstance(exc, (VaultError, OSError)) else "changed")
 
 
+_RECEIVED = ":received:"  # in the fingerprint of a log that is, before the name of the server
+
+
 @dataclass(frozen=True, slots=True)
 class Log:
     """A primary source as the scan of its vault found it, with why nothing can be read of it, if that shows already."""
@@ -139,6 +143,7 @@ class Log:
     unread: Unread | None = None
     beside: tuple[Address, ...] = ()  # the sources of what stood beside it
     cut: bool = False  # whether something was erased from it, or from any of these
+    received: str | None = None  # the server it came from, if that is sent some projects only
 
 
 class VaultScan(NamedTuple):
@@ -286,6 +291,7 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
     vault, device = Reader(vault_dir), normalize_device(device)
     logs: dict[str, Log] = {}
     fingerprints: dict[str, str] = {}
+    noted = {source_key(*at): server for at, server in cap_vault.received_logs(vault_dir).items()}
     said: dict[str, Mapping[str, int]] = {}
     for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
         key = source_key(item.address.device, item.address.source)
@@ -297,18 +303,26 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
             continue
         unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
         beside = tuple(Address(at.device, at.source) for at in (side.address for _, side in item.side_generations))
-        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut)
+        logs[key] = Log(
+            vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut, noted.get(key)
+        )
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
         )
         if unknown is None and erased_source(logs[key]) is None:
             said[key] = item.said
-    # An older generation may be what was erased from, which the current one does not show.
-    fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
+    for key in [key for key, log in logs.items() if log.cut]:
+        # An older generation may be what was erased from, which the current one does not show. Nor does it show what
+        # stands in for a chunk with something erased in it, which is another once the chunk itself comes in.
+        read_from = hashlib.sha256("".join(sorted(said.get(key, ()))).encode()).hexdigest()
+        fingerprints[key] = f"{fingerprints[key]}:cut:{read_from[:16]}"
+    fingerprints |= {
+        key: f"{fingerprints[key]}{_RECEIVED}{log.received}" for key, log in logs.items() if log.received is not None
+    }
     for key in say_too_much(
         said,
-        lambda key: _session_by_path(logs[key]) or key,
-        ours={key for key in said if split_source_key(key)[0] == device},
+        lambda key: (key in noted, _session_by_path(logs[key]) or key),  # no such server's copy counts with another one
+        ours={key for key in said if split_source_key(key)[0] == device and key not in noted},
         kept=partial(kept_of, vault),
         times=UNPACKS_TO,
         besides=BESIDES,
@@ -327,8 +341,16 @@ def lacking_a_part(vault_dir: Path | None) -> Iterator[Address]:
         return
     vault = Reader(vault_dir)
     for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
-        if item.generation is not None and any(kept_of(vault, sha) is None for sha in item.said):
-            yield item.generation.address
+        gens = [item.generation, item.facts_generation, *(gen for _, gen in item.side_generations)]
+        parts = (sha for gen in gens if gen is not None for sha in cap_vault.parts_of(vault, gen))
+        with contextlib.suppress(VaultError, OSError):  # what is damaged is met again by who reads the log
+            if item.generation is not None and any(sha is None or kept_of(vault, sha) is None for sha in parts):
+                yield item.generation.address
+
+
+def was_received(fingerprint: str) -> bool:
+    """Whether the log with this fingerprint was from a server that is sent some projects only."""
+    return _RECEIVED in fingerprint
 
 
 def _session_by_path(log: Log) -> SessionKey | None:
@@ -347,9 +369,10 @@ def require_vault(vault_dir: Path) -> None:
 
 
 def fold_conversations(
-    env: DecodedEnvelope, harness: Harness, addr: Address, pricing: PricingTable, asm: Any, *, account: str | None
+    env: DecodedEnvelope, harness: Harness, log: Log, pricing: PricingTable, asm: Any, *, account: str | None
 ) -> Iterator[FoldedSession]:
     """Lazily fold assembled conversations from one decoded vault envelope."""
+    addr = log.address
     ckey: str | None = None
     with contextlib.suppress(harnesslog.NotCacheable):
         ckey = harnesslog.cache_key(env.bundle)
@@ -364,9 +387,11 @@ def fold_conversations(
             source_kind="vault",
             source_device=addr.device,
             source_ref=addr.source,
+            received=log.received,
             cache_key=ckey,
             git_remote=env.host_facts.git_remote,
             fallback_branch=env.host_facts.branch,
+            repository=env.host_facts.repository,
             erased_lines=len(env.erased_lines),
             account=account,
         )
@@ -375,7 +400,14 @@ def fold_conversations(
 
 
 def fold_old_conversation(
-    old: LegacySession, pricing: PricingTable, *, ref: str, kind: str, at: tuple[str | None, str], account: str | None
+    old: LegacySession,
+    pricing: PricingTable,
+    *,
+    ref: str,
+    kind: str,
+    at: tuple[str | None, str],
+    account: str | None,
+    received: str | None = None,
 ) -> FoldedSession:
     """Fold a conversation of ``siftd.db``, whether it was read there or from its rows in a vault: the two come out
     alike but for where they are from, ``kind`` and ``at``."""
@@ -389,6 +421,7 @@ def fold_old_conversation(
         source_kind=kind,
         source_device=at[0],
         source_ref=at[1],
+        received=received,
         git_remote=old.git_remote,
         event_legacy_ids=old.event_legacy_ids,
         account=account,
@@ -417,16 +450,36 @@ def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account:
     if (ref := imported_ref(addr.source)) is None:
         raise RowsError(f"{addr} is not named as what siftd db import keeps is")
     found = read_rows(vault.read(log.generation.address if log.generation is not None else addr))
-    said = [OldNames(ref, (old.legacy_id,), old.derived_tags) for old in found]
+    of_what = 1 if addr.source.partition("/")[0] == OLD_NAMES else 2
+    said = [
+        OldNames(
+            ref,
+            (old.legacy_id,),
+            old.derived_tags,
+            ((of_what, addr.device, remote),) if (remote := old.git_remote) else (),
+            log.received is not None,
+        )
+        for old in found
+    ]
     sessions = (
-        fold_old_conversation(old, pricing, ref=ref, kind="imported", at=(addr.device, addr.source), account=account)
+        fold_old_conversation(
+            old,
+            pricing,
+            ref=ref,
+            kind="imported",
+            at=(addr.device, addr.source),
+            account=account,
+            received=log.received,
+        )
         for old in found
     )
     return DecodedVaultSource(
         "live",
         (),
         sessions if not beside_a_log(addr.source) else (),
-        old_names=tuple(join_old_names(said).values()),
+        old_names=tuple(
+            replace(names, received=log.received is not None) for names in join_old_names(said, {ref}).values()
+        ),
     )
 
 
@@ -467,6 +520,6 @@ def decode_vault_source(
     return DecodedVaultSource(
         "live",
         (),
-        fold_conversations(env, harness, addr, pricing, asm, account=account),
+        fold_conversations(env, harness, log, pricing, asm, account=account),
         tuple({**_ledger_columns(log, account), **asdict(entry)} for entry in entries),
     )

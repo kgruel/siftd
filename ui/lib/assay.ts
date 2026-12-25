@@ -1,12 +1,13 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { oreOf, sifted, splitStack, type Conversation } from './corpus';
+import { oreOf, projectsAmong, sifted, splitStack, type Conversation } from './corpus';
+import { projectSaid } from './columns';
 import { daysOf, isoWeek, PAGE_DAYS, rangeFacts, rangeToken, hitDays, type Days, type Dot } from './days';
 import { dayToken, dialOf, hitDial, hourToken, weekdayName, type Dial } from './dial';
 import { KIND_HATCH, ledger, weigh as weighUsage, type Economy, type Usage } from './economy';
 import { compact, dollars } from './format';
 import { toRow } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
-import { ASIDE_KINDS, exactly, parseFilter } from './filter';
+import { ASIDE_KINDS, exactly, inProject, parseFilter } from './filter';
 import { plates } from './plates';
 import { CARD_DAYS, CARD_W, type CardData, type Lead } from './plates/card';
 import { CROP, onFigure } from './plates/frame';
@@ -320,13 +321,14 @@ const projectsOf = (kept: readonly Conversation[], weigh: Weigh, zone: string): 
   const span = reach(kept, zone);
   return namedOf(kept, (c) => [c.name], weigh, (name, list) => {
     const model = most(list, (c) => c.model, (c) => measureOf(c, weigh))[0]!;
+    const token = inProject(name);
     return {
-      token: exactly('ws', name),
+      token, name: projectSaid(name),
       title: most(list, (c) => c.workspace)[0] ?? '',
       marks: most(list, (c) => c.harness).slice(0, 3).map((h) => known(HARNESS_MARKS, h)),
       ore: oreOf(most(list, (c) => c.vendor)[0] ?? 'unknown'),
       dots: strip(list, span!.first, span!.last, 24, weigh, zone),
-      mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: `${exactly('ws', name)}|${exactly('model', model)}`,
+      mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: `${token}|${exactly('model', model)}`,
     };
   });
 };
@@ -521,7 +523,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     ...hourSpots(dial, weigh),
 
     projects: projectsOf(kept, weigh, zone),
-    projectCount: new Set(kept.filter((c) => c.workspace !== '').map((c) => c.name)).size,
+    projectCount: projectsAmong(kept),
     models: modelsOf(kept, weigh),
     harnesses: harnessesOf(kept, weigh),
     tags: tagsOf(kept, weigh),

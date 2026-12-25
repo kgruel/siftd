@@ -37,6 +37,7 @@ from harnesslog.tree import (
 )
 
 from siftd.annotations import format_utc_instant
+from siftd.ids import clean_remote
 
 DERIVATIVE_TAG = "siftd:derivative"
 _BATCH_SIZE = 200
@@ -215,7 +216,7 @@ def _load_lookups(conn: sqlite3.Connection, tables: frozenset[str]) -> _Lookups:
         },
         workspaces=(
             {
-                r["id"]: (r["path"], r["git_remote"] or None)
+                r["id"]: (r["path"], clean_remote(r["git_remote"]) if isinstance(r["git_remote"], str) else None)
                 for r in conn.execute("SELECT id, path, git_remote FROM workspaces")
             }
             if "workspaces" in tables

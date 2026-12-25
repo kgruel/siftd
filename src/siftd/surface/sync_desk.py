@@ -43,10 +43,12 @@ class SyncDesk:
     def __init__(self, *, vault_dir: Path, annotations_dir: Path, accounts_dir: Path, device: str) -> None:
         self._own = vault_dir, annotations_dir
         self._accounts_dir, self._device = accounts_dir, normalize_device(device)
+        self._stores: dict[str | None, Store] = {}
 
     def _store(self, account: str | None) -> Store:
+        """One for each account, however many of its machines push at once: it knows what arrives of them all."""
         vault, annotations = self._own if account is None else account_dirs(self._accounts_dir, account)
-        return Store(vault, annotations, self._device)
+        return self._stores.setdefault(account, Store(vault, annotations, self._device))
 
     def devices(self, account: str | None) -> dict[str, Any]:
         store = self._store(account)

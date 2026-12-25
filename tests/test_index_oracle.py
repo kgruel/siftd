@@ -46,20 +46,25 @@ from verify.helpers import (
     seed_topic_vault,
 )
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
-from siftd.capture.vault import spread_erasures
+from siftd.capture.exchange import Store, log_of, pull
+from siftd.capture.vault import note_received, received_logs, spread_erasures
 from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
+    folder_ref,
     imported_ref,
     imported_source,
+    project_ref,
+    repository_ref,
     session_id,
     session_ref,
     session_with_agents,
 )
 from siftd.index import StoresGoneError
-from siftd.index.changes import erased_refs_for
+from siftd.index.changes import erased_refs_for, parse_inc_state, source_fingerprints_from_state, source_key
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
@@ -72,14 +77,16 @@ from siftd.index.query import (
     list_conversations,
     list_tags,
     list_workspaces,
+    logs_not_in,
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro, open_index_rw
-from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, list_accounts
+from siftd.surface.backup import back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext
 
@@ -101,6 +108,12 @@ REMOTES = (
     None,
 )
 BRANCHES = ("main", "feat/inc", "fix/peer", None)
+PROJECTS = ("alpha", "beta", "delta", "one work", None)  # two that folders give by themselves; None takes one back
+# What lines about projects are about, besides conversations: folders and addresses, some inside others.
+PLACES = (
+    *map(folder_ref, ("/work", "/work/alpha", "/work/alpha/.claude", "/work/gamma/.worktrees/w2", "/home/ada", "/")),
+    *map(repository_ref, ("example", "example/org", "example/org/alpha-a", "example/org/beta")),
+)
 TAGS = (
     "bug",
     "perf",
@@ -150,6 +163,7 @@ _SIFTD_DATA_TABLES = (
     "event_content",
     "session_tags",
     "source_ledger",
+    "project_lines",
 )
 _SIFTD_TABLES = (*_SIFTD_DATA_TABLES, "index_meta")
 
@@ -190,7 +204,8 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
 
 
 def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
-    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
+    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized. An ingest that finds
+    nothing to change does not note that it looked, as a rebuild does (``vault_as_of``)."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -199,8 +214,8 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
             out[tbl] = sorted(rows, key=_sort_key)
         out["index_meta"] = [
             (str(key), str(value))
-            for key, value in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
-            if not (ignore_inc_state and key.startswith("inc_state"))
+            for key, value in conn.execute("SELECT key, value FROM index_meta ORDER BY key")
+            if key not in ("db_id", "vault_as_of") and not (ignore_inc_state and key.startswith("inc_state"))
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
         out["searchidx_units"] = [
@@ -1660,12 +1675,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
         """Whether the index has two echoes of each store, this machine's own before any other, and names all that are
         left. Copies of one count as one."""
         for name, store in self.stores.items():
-            vault = Reader(store.vault_dir)
-            by_sid: dict[str, set[tuple[Any, ...]]] = {}
+            vault, noted = Reader(store.vault_dir), received_logs(store.vault_dir)
+            by_sid: dict[tuple[bool, str], set[tuple[Any, ...]]] = {}  # with whether a server for some projects gave it
             for at in vault.sources(prefix="claude_code/echo-"):
                 if at.source.count("/") == 1 and not vault.generation(at).erased:
-                    by_sid.setdefault(at.source, set()).add((name, at.device, at.source, "repeats"))
-            own = [copies for copies in by_sid.values() if any(device == SERVER for _, device, *_ in copies)]
+                    one = (at.device, at.source) in noted, at.source
+                    by_sid.setdefault(one, set()).add((name, at.device, at.source, "repeats"))
+            own = [
+                there for (doubtful, _), there in by_sid.items() if not doubtful and SERVER in {d for _, d, *_ in there}
+            ]
             for some in (own, by_sid.values()):
                 if sum(copies <= repeats for copies in some) != max(0, len(some) - 2):
                     return False
@@ -1804,10 +1822,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @in_a_store(
-        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "erase_facts"]),
+        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "git_says_where", "erase_facts"]),
         pick=st.integers(0, 30),
         new_ws=st.sampled_from(WORKSPACES),
         new_remote=st.sampled_from(REMOTES),
+        new_repository=st.sampled_from([*WORKSPACES, "/work", "/home/ada", ""]),
         new_branch=st.sampled_from(BRANCHES),
         sync_now=st.sampled_from([True, False, False]),
     )
@@ -1817,6 +1836,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         pick: int,
         new_ws: str,
         new_remote: str | None,
+        new_repository: str,
         new_branch: str | None,
         sync_now: bool,
     ) -> None:
@@ -1861,6 +1881,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 extra_read_turn0=copy.extra_read_turn0,
                 turn0_end_sec=copy.turn0_end_sec,
             )
+        elif mode == "git_says_where":
+            vault, facts = Vault(self.here.vault_dir, copy.device), f"{copy.source}/facts.json"
+            with contextlib.suppress(VaultError):  # unless its facts are erased
+                doc = json.loads(vault.read(Address(copy.device, facts)))
+                doc["host_facts"]["repository"] = new_repository
+                vault.put(facts, json.dumps(doc).encode())
         else:
             vault = Vault(self.here.vault_dir, copy.device)
             erase_source(vault, Address(copy.device, f"{copy.source}/facts.json"), reason="oracle: erase facts")
@@ -2231,6 +2257,52 @@ class NukeIndexMachine(RuleBasedStateMachine):
         append_annotation(self.here.ann_dir, device, target=cref, tag=tag, state=state, by=f"u-{device}", at=at)
         self._finish_durable_change(sync_now)
 
+    @in_a_store(
+        lines=st.lists(
+            st.tuples(
+                st.integers(0, 30) | st.sampled_from(PLACES) | st.sampled_from(PROJECTS[:-1]).map(project_ref),
+                st.sampled_from(PROJECTS),
+                st.sampled_from([*TAGS, "team"]),
+                st.sampled_from(ANN_DEVICES),
+                st.sampled_from(["normal", "normal", "equal", "skewed_future"]),
+            ),
+            min_size=1,
+            max_size=3,
+        ),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def people_speak_of_projects(
+        self, lines: list[tuple[int | str, str | None, str, str, str]], sync_now: bool
+    ) -> None:
+        """That a conversation, a folder or an address is in a project, or a project is tagged; or not any more. On any
+        device, whose clock may be years ahead or stand still. Nothing is read again for it, and nothing made anew."""
+        for about, project, tag, device, clock in lines:
+            seq = self._bump_seq()
+            at = {"skewed_future": "2099-01-01T00:00:00.000000Z", "equal": "2025-06-15T12:00:00.000000Z"}.get(
+                clock, f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
+            )
+            target = about if isinstance(about, str) else self.known_refs[about % len(self.known_refs)]
+            if target.startswith("project:"):
+                state: Literal["present", "absent"] = "absent" if project is None else "present"
+                line = AnnotationEvent(target, tag, state, at, f"u-{device}")
+            else:
+                line = AnnotationEvent.placing(target, project, at=at, by=f"u-{device}")
+            append_annotations(self.here.ann_dir, device, [line])
+        self._finish_durable_change(sync_now, only_new=True)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        server=st.sampled_from(["work", "other", None]),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def log_came_from_a_server_for_some_projects(self, pick: int, server: str | None, sync_now: bool) -> None:
+        """A log is noted to have come from a server that is sent some projects only: it is no witness any more, and
+        comes after every other copy. Or a server that gets everything holds it too, and it is as good as captured."""
+        there = [(c.device, c.source) for s in self.here.vault_sessions.values() for c in s.copies.values()]
+        if there:
+            note_received(self.here.vault_dir, "laptop", {there[pick % len(there)]: server})
+            self._finish_durable_change(sync_now, only_new=self.legacy_db is None or server is None)
+
     @precondition(lambda self: self.index_path.is_file())
     @rule(
         action=st.sampled_from(["apply", "remove", "rename", "delete"]),
@@ -2522,6 +2594,45 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if not self._live_tag(device, action, own_ref=refs[target_idx % len(refs)], tags=[tag]).get("indexed"):
             self._finish_durable_change(sync_now)
 
+    @precondition(lambda self: self.index_path.is_file() and self.here.name not in self.broken)
+    @in_a_store(
+        picks=st.lists(st.integers(0, 30), max_size=3),
+        places=st.lists(st.sampled_from(PLACES), max_size=2),
+        project=st.sampled_from(PROJECTS),
+        tags=st.lists(st.sampled_from([*TAGS, "team"]), max_size=2),
+        off=st.booleans(),
+    )
+    def somebody_says_which_project(
+        self, picks: list[int], places: list[str], project: str | None, tags: list[str], off: bool
+    ) -> None:
+        """Of conversations and places of theirs, or what a project is tagged: the index has it at once, whole."""
+        rows = [row for row in list_conversations(self.index_path, n=0)["conversations"]]
+        rows = [row for row in rows if row.get("owner") == self.here.name]
+        who = {
+            "index_path": self.index_path,
+            "annotations_dir": self.stores[None].ann_dir,
+            "accounts_dir": self.accounts_dir,
+            "device": SERVER,
+            "actor": "u-hub",
+            "only_of": self.here.name,
+        }
+        if tags and project is not None:
+            told = tag_project(**who, project=project, tags=tags, action="remove" if off else "apply")
+            assert [one["tag"] for one in told["results"]] == list(dict.fromkeys(tags)) and told["indexed"]
+        ids = [rows[pick % len(rows)]["id"] for pick in picks if rows]
+        if ids or places:
+            told = say_project(**who, project=project, conversations=ids, places=places)
+            assert {one["id"] for one in told["conversations"]} == set(ids) and told["indexed"]
+            # Each takes back what was said before, in a line of its own: who is not told the project hears that.
+            lines = read_device_log(self.here.ann_dir / f"{SERVER}.jsonl")[-told["changed"] * (1 + bool(project)) :]
+            taken_back = {(line.target, line.at) for line in lines if line.project is None}
+            assert not told["changed"] or {(line.target, line.at) for line in lines} == taken_back
+            if project is not None:
+                assert {(one["project"], one["project_by"]) for one in told["conversations"]} <= {(project, "said")}
+            again = say_project(**who, project=project, conversations=ids, places=places)
+            assert (again["changed"], again["moved"]) == (0, 0)
+        self._after_live_tag("apply")
+
     def _logs(self) -> dict[Path, bytes]:
         folders = [self.stores[None].ann_dir, *self.accounts_dir.glob("*/annotations")]
         return {log: log.read_bytes() for folder in folders for log in folder.glob("*.jsonl")}
@@ -2608,6 +2719,55 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.synced = True
         self._inc_state_dropped = False
         self._oracle_checked = True
+
+    def _made_of(self, vault: Path, tags: Path, **others: Any) -> dict[str, Any]:
+        """All that an index says that is made of these and nothing else. Of a log with a part that is damaged it says
+        no more than of one with a part that is gone: a backup does not copy the part."""
+        self.oracle_path.unlink(missing_ok=True)
+        given = {"vault_dir": vault, "annotations_dir": tags, **others}
+        rebuild_index(index_path=self.oracle_path, device=SERVER, build_atlas=False, **given)
+        said = said_of_everything(self.oracle_path)
+        self.oracle_path.unlink()
+        damaged = {"chunk-altered": "chunk-missing"}
+        said["source_ledger"] = [tuple(damaged.get(cell, cell) for cell in row) for row in said["source_ledger"]]
+        return said
+
+    @precondition(lambda self: not self.broken)
+    @rule()
+    def begin_again_from_a_backup(self) -> None:
+        """The backup that was made here before is brought up to date, and an index made of it in place says what one
+        made of the stores says. One that holds more than there is any more, or a log that was begun anew since, is
+        right to say so, and gives way to a new one."""
+        target, own = self.root / "backup", self.stores[None]
+        stores = {"vault_dir": own.vault_dir, "annotations_dir": own.ann_dir, "accounts_dir": self.accounts_dir}
+        for is_new in (not target.exists(), True):
+            with patch("os.sync"), contextlib.nullcontext() if is_new else contextlib.suppress(ValueError):
+                done = back_up(target, **stores, legacy_db=self.legacy_db)
+                holds_more = done.ahead or done.gone or len(list_accounts(target / "accounts")[0]) > len(done.accounts)
+                if not (holds_more or done.accounts_left_out):
+                    break
+            assert not is_new
+            shutil.rmtree(target)
+        assert (done.own_left_out, done.legacy_left_out) == (None, None)
+        old = target / "siftd.db" if self.legacy_db is not None else None
+        kept = self._made_of(target / "vault", target / "annotations", accounts_dir=target / "accounts", legacy_db=old)
+        here = self._made_of(own.vault_dir, own.ann_dir, accounts_dir=self.accounts_dir, legacy_db=self.legacy_db)
+        assert [what for what in here if kept[what] != here[what]] == []
+
+    @in_a_store()
+    def begin_again_on_a_new_machine(self) -> None:
+        """It pulls what a server has in this store, and says what an index of the store alone says, but for a log that
+        cannot be read there and was left out. No server has a log only by the word of another: what it has, whoever
+        gets everything from it takes for sure."""
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            new, there = Path(tmp), Store(self.here.vault_dir, self.here.ann_dir, SERVER)
+            left_out = {left.log for left in pull(Store(new / "vault", new / "tags", "new"), there).left_out}
+            pulled = self._made_of(new / "vault", new / "tags")
+            for noted in (server := shutil.copytree(self.here.vault_dir, new / "server")).rglob("received.jsonl"):
+                noted.unlink()
+            here = self._made_of(server, self.here.ann_dir)
+        here["source_ledger"] = [row for row in here["source_ledger"] if log_of(row[2]) not in left_out]
+        assert [what for what in here if pulled[what] != here[what]] == []
 
     @precondition(lambda self: self.other_build is None)
     @rule(ends_after=st.integers(1, 3))
@@ -2717,6 +2877,23 @@ class NukeIndexMachine(RuleBasedStateMachine):
             repeats = {(owner, device, source, kind) for owner, device, source, kind in unread if kind == "repeats"}
             assert unread - repeats == self._unread_in_the_vaults() and self._echoes_but_two_are_out(repeats)
             self._oracle_checked = True
+
+    @invariant()
+    def nobody_is_told_that_the_index_has_what_it_lacks(self) -> None:
+        """Whoever finds nothing is told how many logs the index does not have as they are, whatever was written into
+        it since: a tag, or another rebuild. That goes by the times of files where it can, and comes to the same."""
+        if not self.index_path.is_file() or self._inc_state_dropped:
+            return
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            record = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
+        state, vault_dir = parse_inc_state(record[0]), self.stores[None].vault_dir
+        assert state is not None
+        noted = source_fingerprints_from_state(state["sources"])
+        unread = {source_key(device, source) for whose, device, source, _ in self._unread_in_the_index() if not whose}
+        there = scan_vault_fingerprints(vault_dir, device=SERVER).fingerprints
+        behind = {key for key in there.keys() - unread if noted.get(key) != there[key]}
+        assert logs_not_in(self.index_path, vault_dir, SERVER) == (len(behind), len(unread))
+        assert not (self.synced and behind)
 
 
 TestNukeIndexOracle = NukeIndexMachine.TestCase

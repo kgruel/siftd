@@ -1,4 +1,5 @@
 import type { Result } from '../../app.contract.d.ts';
+import { projectSaid } from '../columns';
 import { calledOf, type Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
 import { datesSaid, dollars, group } from '../format';
@@ -165,7 +166,7 @@ export function exemplarTitle(c: Conversation): string {
   const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4, name = calledOf(c);
   if (fits(name)) return name;
   const cut = firstWords(name.replace(/…$/, ''), (t) => fits(`${t}…`));
-  return cut === '' ? firstWords(c.name, fits) || c.name : `${cut}…`;
+  return cut === '' ? firstWords(projectSaid(c.name), fits) || projectSaid(c.name) : `${cut}…`;
 }
 
 /** An exemplar's cost: unpriced `–`; above nothing but under a cent `<$0.01`, never `$0.00` (R5-4); else in dollars. */
@@ -199,7 +200,7 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · ');
     const wsTwo = !!c.workspace && c.workspace.share < LEADS && !!f && f.ws.size >= 2;
     const hsTwo = !!c.harness && c.harness.share < LEADS && !!f && f.hs.size >= 2;
-    const workspace = wsTwo ? two([...f!.ws].map(([name, n]) => ({ name, n }))) : c.workspace?.name ?? '';
+    const workspace = wsTwo ? two([...f!.ws].map(([name, n]) => ({ name: projectSaid(name), n }))) : c.workspace?.name ?? '';
     const harness = hsTwo ? two([...f!.hs].map(([h, n]) => ({ name: harnessName(h), n }))) : c.harness ? harnessName(c.harness.name) : '';
     const opens = f && f.opens !== '' ? `"${f.opens}"` : '';
     const unpriced = f && f.n > f.priced ? `${group(f.n - f.priced)} unpriced` : '';

@@ -2,7 +2,8 @@
 
 Every durable identity starts from a canonical typed reference:
 - Session:    ``session:<harness>/<sid>``
-- Annotation: ``edge:tagged:session:<harness>/<sid>:<tag>``
+- Annotation: ``edge:tagged:session:<harness>/<sid>:<tag>``, and ``edge:placed:<target>`` for the project of one
+- Place:      ``folder:/home/ada/work`` and ``repository:github.com/acme``, and ``project:<name>`` for what they are in
 - Capture:    ``cap:<device>/<source>@<generation>:<line>``
 
 Wire/URL identifiers (``session_id``, ``event_id``, ``workspace_id``) are
@@ -26,6 +27,8 @@ import string
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, unquote_to_bytes
+
+from harnesslog import git_address
 
 if TYPE_CHECKING:
     from harnesslog import SessionKey
@@ -158,8 +161,8 @@ def session_id(canonical_ref: str, *, account: str | None = None) -> str:
 def event_id(canonical_ref: str, kind: str, event_key: str, *, account: str | None = None) -> str:
     """URL-safe, slash-free deterministic event ID (``e_<24 base32>``).
 
-    ``event_key`` is a stable key within ``(canonical_ref, kind)`` — e.g.
-    ``native:<id>``, ``line:<n>:<i>``, or ``seq:<ord>`` for legacy unaddressed rows.
+    ``event_key`` is a stable key within ``(canonical_ref, kind)``: ``native:<id>``, ``at:<time>``, or ``seq:<ord>`` for
+    an event that has neither; and ``again:<n>:<key>`` for the ones after the first that would have the same.
     """
     parse_session_ref(canonical_ref)
     if not kind or not event_key:
@@ -216,12 +219,99 @@ def account_of_folder(folder: str) -> str | None:
     return None
 
 
-def annotation_edge_ref(canonical_session_ref: str, tag: str) -> str:
-    """Canonical sln edge reference: ``edge:tagged:<session_ref>:<tag>``."""
-    parse_session_ref(canonical_session_ref)
+def is_project_name(name: str) -> bool:
+    """Whether a project can be called ``name``: some text on one line, with no space at its ends. Most are called as a
+    folder is, which may have spaces in its name."""
+    return bool(name) and name.isprintable() and name == name.strip()
+
+
+def project_ref(name: str) -> str:
+    """The reference of a project: ``project:siftd``. What is said of it is said of every conversation in it."""
+    if not is_project_name(name):
+        raise ValueError(f"not a project's name: {name!r:.200}")
+    return f"project:{quote(name, safe='')}"
+
+
+def folder_ref(path: str) -> str:
+    """The reference of a folder and all that is below it: ``folder:/home/ada/work``."""
+    folder = normalize_workspace_path(path)
+    odd = folder.startswith("//") or {".", ".."} & set(folder.split("/")) or normalize_workspace_path(folder) != folder
+    if odd or not folder.startswith("/"):
+        raise ValueError(f"not the whole path of a folder: {path!r:.200}")
+    return f"folder:{quote(folder, safe='/')}"
+
+
+def clean_remote(remote: str | None) -> str | None:
+    """A git remote without its credentials, None for one that they cannot be told apart in: nothing else of a remote is
+    kept or shown. ``siftd.db`` has them as ``host/owner/name``, which git itself would take for a folder."""
+    given = (remote or "").strip()
+    if (address := git_address(given)) or "@" in given or "://" in given:
+        return address
+    return (git_address(f"https://{given}") or "").removeprefix("https://") or None
+
+
+_HOST_RE = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?\Z")
+
+
+def repository_address(remote: str | None) -> str | None:
+    """A git remote in the one form that addresses are compared in: ``host/owner/name``, whichever way it is written.
+    ``git@host:me/x.git``, ``ssh://git@host:222/me/x`` and ``https://token@host/me/x/`` are all ``host/me/x``. None for
+    one that names no host, such as a path, and for one that :func:`clean_remote` gives none for."""
+    scheme, sep, rest = (clean_remote(remote) or "").rpartition("://")
+    if (sep and scheme.lower() == "file") or rest.startswith((".", "/", "~")):
+        return None
+    host, _, path = rest.partition("/")
+    host = host.rpartition("@")[2]
+    if ":" in host:  # a port after a scheme, where git writes ``host:path`` without one
+        host, _, after = host.partition(":")
+        path = path if sep else f"{after}/{path}"
+    parts = [part for part in path.lower().split("/") if part]
+    if parts:
+        parts[-1] = parts[-1].removesuffix(".git")
+    host = host.lower()
+    if not _HOST_RE.fullmatch(host) or {"", ".", ".."} & set(parts):
+        return None
+    return "/".join([host, *parts])
+
+
+def repository_ref(address: str) -> str:
+    """The reference of a repository's address and all that is below it: ``repository:github.com/acme``."""
+    if (found := repository_address(address)) is None:
+        raise ValueError(f"not the address of a repository, as in github.com/acme: {address!r:.200}")
+    return f"repository:{quote(found, safe='/')}"
+
+
+_REFS = {"folder": folder_ref, "repository": repository_ref, "project": project_ref}
+
+
+def parse_target(ref: str) -> tuple[str, str]:
+    """What something is said of: ``("session", ref)``, or a ``folder``, a ``repository`` or a ``project`` with its own
+    name. Each has one reference, and what is no such one is a ValueError."""
+    kind, _, name = ref.partition(":")
+    if kind not in _REFS:
+        parse_session_ref(ref)
+        return "session", ref
+    named = unquote(name)
+    if _REFS[kind](named) != ref:
+        raise ValueError(f"not the reference of a {kind}: {ref!r:.200}")
+    return kind, named
+
+
+def annotation_edge_ref(target: str, tag: str) -> str:
+    """Canonical sln edge reference of a tag on a session, or on a project: ``edge:tagged:<ref>:<tag>``."""
+    if parse_target(target)[0] not in ("session", "project"):
+        raise ValueError(f"only a conversation or a project has tags: {target!r:.200}")
     if not tag or any(ch.isspace() for ch in tag) or not tag.isprintable():
         raise ValueError(f"invalid tag name: {tag!r}")
-    return f"edge:tagged:{canonical_session_ref}:{tag}"
+    return f"edge:tagged:{target}:{tag}"
+
+
+def placement_edge_ref(target: str) -> str:
+    """Canonical sln edge reference of the one project that a session, a folder or a repository is in:
+    ``edge:placed:<ref>``."""
+    if parse_target(target)[0] == "project":
+        raise ValueError(f"a project is in no other: {target!r:.200}")
+    return f"edge:placed:{target}"
 
 
 def capture_address_ref(device: str, source: str, generation: int, line: int) -> str:

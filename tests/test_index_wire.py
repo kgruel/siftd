@@ -40,10 +40,18 @@ from hypothesis import strategies as st
 from rawcask import Address, Vault
 from verify.helpers import ConceptStubEmbedder, EmbeddingServer, free_port
 
-from siftd.annotations import append_annotation, read_annotations
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import HostFacts
-from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
+from siftd.ids import (
+    canonical_sid,
+    folder_ref,
+    project_ref,
+    repository_ref,
+    session_id,
+    session_ref,
+    workspace_id,
+)
 from siftd.index.embedder import (
     DEFAULT_FASTEMBED_MODEL,
     EMBEDDER_BACKENDS,
@@ -59,6 +67,7 @@ from siftd.index.embedder import (
     resolve_search_embedder,
     sent_to,
 )
+from siftd.index.projects import Facts
 from siftd.index.query import (
     AmbiguousPrefixError,
     IndexUnavailableError,
@@ -74,13 +83,13 @@ from siftd.index.query import (
     list_conversations,
     list_tags,
     list_workspaces,
-    projects_of,
+    places_of_running,
     resolve_session_id,
     search_index,
 )
 from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import open_index_rw
-from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.tags import TagFilter
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
@@ -685,7 +694,7 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert {alpha_id, workspace_id("/work/delta")} <= {w["id"] for w in ws_list}
     ws_detail = get_workspace_detail(idx, alpha_id)
     assert ws_detail is not None and ws_detail["recent"]
-    assert (ws_detail["project"], ws_detail["sessions"]) == ("alpha", 3)  # the fourth ran in its worktree
+    assert (ws_detail["projects"], ws_detail["sessions"]) == (["alpha"], 3)  # the fourth ran in its worktree
     assert get_workspace_detail(idx, "w_nosuchworkspace") is None
 
 
@@ -1292,6 +1301,28 @@ def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts:
     ]
     path.write_bytes(b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in records))
     return path
+
+
+def test_a_place_on_the_atlas_is_named_after_the_project_there_as_it_is_now(tmp_path: Path) -> None:
+    """After none where no conversation has one. Once somebody says which they are in, the next ingest draws it anew,
+    though no log has changed."""
+    vault = Vault(tmp_path / "vault", "laptop")
+    for k, topic in enumerate(("sqlite fts5 search", "sqlite btree vacuum", "kubernetes pod", "kubernetes probe") * 2):
+        path = tmp_path / "logs" / f"loose-{k}.jsonl"
+        log = _write_vault_cc_log(path, f"loose-{k}", workspace="/tmp", topic=topic, ts=f"2026-04-0{k + 1}T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    stores: dict[str, Any] = {"index_path": tmp_path / "index.db", "vault_dir": tmp_path / "vault"}
+    stores["annotations_dir"] = tmp_path / "annotations"
+
+    def places(ingest: Callable[..., object]) -> list[dict[str, Any]]:
+        ingest(**stores, device="laptop", vectors_dir=tmp_path / "vectors", embedder=_StubEmbedder(), build_atlas=True)
+        return get_atlas(tmp_path / "index.db")["clusters"]
+
+    before = places(rebuild_index)
+    assert before and all(place["workspace"] is None and place["name"] for place in before)
+    said_in = {"index_path": stores["index_path"], "annotations_dir": stores["annotations_dir"], "device": "laptop"}
+    say_project(**said_in, actor="me", project="loose", places=[folder_ref("/tmp")])
+    assert {place["workspace"]["name"] for place in places(update_index)} == {"loose"}
 
 
 def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
@@ -1988,7 +2019,113 @@ def test_a_tag_change_that_is_refused_is_written_nowhere(tmp_path: Path, monkeyp
             assert everything() == before, (tag, change["action"])
 
 
-def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(tmp_path: Path) -> None:
+def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """By what it is known, and from where, so that a page can name the rule and take it back; and which of its tags
+    come with the project. An agent goes with the conversation that sent it."""
+    index, legacy_db, said_in = tmp_path / "index.db", tmp_path / "siftd.db", tmp_path / "tags"
+    legacy_db.write_bytes(b"stub")
+    at = "2026-04-02T10:00:00Z"
+
+    def old(name: str, workspace: str | None, remote: str | None = None, sender: str | None = None) -> LegacySession:
+        whose = {"workspace": workspace, "parent_ext": f"claude_code::{sender}" if sender else None, "files": ()}
+        conv = _make_conv(f"claude_code::{name}", started_at=at, ended_at=at, **whose)
+        return LegacySession(f"01{name}", "claude_code", "anthropic", conv, git_remote=remote)
+
+    kept = [old("boss", "/w/api", "github.com/org/api"), old("agent", None, sender="boss"), old("lone", "/notes/x")]
+    monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter(kept))
+    refs = {name: session_ref("claude_code", name) for name in ("boss", "agent", "lone")}
+
+    def told(*lines: AnnotationEvent) -> dict[str, tuple[Any, ...]]:
+        append_annotations(said_in, "laptop", lines)
+        update_index(index_path=index, annotations_dir=said_in, legacy_db=legacy_db, build_atlas=False)
+        of = {name: get_conversation_detail(index, session_id(ref)) for name, ref in refs.items()}
+        keys = ("project", "project_by", "project_from", "tags", "project_tags")
+        return {name: tuple((one or {})["conversation"].get(key) for key in keys) for name, one in of.items()}
+
+    def line(target: str, project: str | None, second: int) -> AnnotationEvent:
+        return AnnotationEvent.placing(target, project, at=f"2026-05-01T10:00:{second:02d}Z", by="ada")
+
+    api = {"repository": "github.com/org/api"}
+    boss = {"conversation": session_id(refs["boss"])}
+    assert told() == {
+        "boss": ("api", "repository", api, [], []),
+        "agent": ("api", "sender", boss, [], []),
+        "lone": ("x", "repository", {"folder": "/notes/x"}, [], []),  # its log names a branch
+    }
+    team, diary = project_ref("one team"), project_ref("diary")
+    tags = [(team, "ours", "present"), (team, "spring", "present"), (diary, "private", "present")]
+    tags += [(refs["agent"], "ours", "absent"), (refs["boss"], "spring", "present"), (refs["boss"], "own", "present")]
+    lines = [AnnotationEvent(target, tag, state, "2026-04-20T10:00:00Z", "ada") for target, tag, state in tags]
+    lines += [line(refs["boss"], "one team", 1), line(folder_ref("/notes"), "diary", 1)]
+    assert told(*lines) == {
+        "boss": ("one team", "said", None, ["ours", "own", "spring"], ["ours", "spring"]),
+        "agent": ("one team", "said", boss, ["spring"], ["spring"]),
+        "lone": ("diary", "place", {"folder": "/notes"}, ["private"], ["private"]),
+    }
+    listed = list_conversations(index, tags=TagFilter(("spring",)))["conversations"]
+    assert {(row["id"], row["project"], *row["tags"]) for row in listed} == {
+        (session_id(refs["boss"]), "one team", "ours", "own", "spring"),
+        (session_id(refs["agent"]), "one team", "spring"),
+    }
+    assert get_stats(index)["counts"]["projects"] == 2
+    taken_back = [line(refs["boss"], None, 2), line(folder_ref("/notes"), None, 2)]
+    assert told(*taken_back, line(repository_ref("github.com/org"), "org", 2)) == {
+        "boss": ("org", "place", {"repository": "github.com/org"}, ["own", "spring"], []),
+        "agent": ("org", "sender", boss, [], []),
+        "lone": ("x", "repository", {"folder": "/notes/x"}, [], []),  # its log names a branch
+    }
+
+
+def test_the_tags_of_a_project_come_and_go_with_its_conversations_at_once(tmp_path: Path) -> None:
+    """Said on an index that stands: a conversation that moves takes on those of its new project and leaves the old
+    one's. Said twice, it is written once. One that is renamed or deleted is so on the project, and nothing of it is
+    left on a conversation, nor does the one that siftd itself gave come back."""
+    vault, warm = Vault(tmp_path / "vault", "laptop"), "siftd:warmup"
+    for name, said in {"plan": "Hold the lock", "warm": "Warmup", "note": "Write it down"}.items():
+        log = tmp_path / f"{name}.jsonl"
+        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": "/w/notes" if name == "note" else "/w/api"}
+        log.write_text(json.dumps(asked | {"gitBranch": "x", "message": {"role": "user", "content": said}}) + "\n")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    where: dict[str, Any] = {"index_path": tmp_path / "index.db", "vault_dir": vault.root}
+    where["annotations_dir"] = tmp_path / "tags"
+    who = {key: where[key] for key in ("index_path", "annotations_dir")} | {"device": "laptop", "actor": "me"}
+    rebuild_index(**where, build_atlas=False)
+    ids = {name: session_id(session_ref("claude_code", name)) for name in ("plan", "warm", "note")}
+
+    def lines() -> int:
+        return len(read_annotations(tmp_path / "tags"))
+
+    def tags() -> dict[str, list[str]]:
+        def there() -> dict[str, list[str]]:
+            of = {name: get_conversation_detail(where["index_path"], one) for name, one in ids.items()}
+            return {name: (one or {})["conversation"]["tags"] for name, one in of.items()}
+
+        at_once = there()
+        rebuild_index(**where, build_atlas=False)
+        assert there() == at_once
+        return at_once
+
+    alone = ["siftd:unanswered"]
+    assert tags() == {"plan": alone, "warm": [warm], "note": alone}
+    told = tag_project(**who, project="api", tags=["team", warm])
+    assert [(one["tag"], one["count"]) for one in told["results"]] == [("team", 2), (warm, 1)] and lines() == 2
+    assert tag_project(**who, project="api", tags=["team"])["results"][0]["count"] == 0 and lines() == 2
+    assert tags() == {"plan": sorted([*alone, warm, "team"]), "warm": sorted([warm, "team"]), "note": alone}
+    say_project(**who, project="api", conversations=[ids["note"]])
+    assert tags()["note"] == sorted([*alone, warm, "team"])
+    apply_tag_mutation(**who, action="rename", old_name=warm, new_name="cold")
+    apply_tag_mutation(**who, action="rename", old_name="team", new_name="crew")
+    every = sorted([*alone, "cold", "crew"])
+    assert tags() == {"plan": every, "warm": ["cold", "crew"], "note": every}
+    say_project(**who, project=None, conversations=[ids["note"]])
+    apply_tag_mutation(**who, action="delete", tag_name="crew")
+    tag_project(**who, project="api", tags=["cold"], action="remove")
+    assert tags() == {"plan": alone, "warm": [], "note": alone}
+    tag_project(**who, project="api", tags=["crew"])
+    assert tags() == {"plan": ["crew", *alone], "warm": ["crew"], "note": alone}
+
+
+def test_a_worktree_is_in_its_project_once_the_archive_knows_the_project(tmp_path: Path) -> None:
     """In place: the folder that explains a worktree's dashed name may come after it, and go before it."""
     index, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
     where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "build_atlas": False}
@@ -1997,29 +2134,30 @@ def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(
     def capture(name: str, cwd: str, remote: str | None = None) -> str:
         log = tmp_path / f"{name}.jsonl"
         said = {"role": "user", "content": "Hold the lock"}
-        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": cwd, "message": said}
+        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": cwd, "message": said, "gitBranch": "x"}
         log.write_text(json.dumps(asked) + "\n")
         facts = HostFacts(git_remote=remote)
         return capture_source(vault, claude_code.HARNESS, log, host_facts=facts, force=True).source
 
-    def projects() -> dict[str, str]:
+    def projects() -> dict[str, list[str]]:
         update_index(**where)
-        named = {w["path"]: w["project"] for w in list_workspaces(index)["workspaces"]}
-        assert {r["workspace"]: r["project"] for r in list_conversations(index)["conversations"]} == named
+        named = {w["path"]: w["projects"] for w in list_workspaces(index)["workspaces"]}
+        rows = list_conversations(index)["conversations"]
+        assert {r["workspace"]: [r["project"]] if r["project"] else [] for r in rows} == named
         return named
 
     capture("a", place)
     rebuild_index(**where)
-    assert projects() == {place: "-w-mcp-comms--4"}
+    assert projects() == {place: []}
     source = capture("b", project)
-    assert projects() == {place: "comms", project: "comms"}
+    assert projects() == {place: ["comms"], project: ["comms"]}
     stats = get_stats(index)
     assert (stats["counts"]["workspaces"], stats["counts"]["projects"]) == (2, 1)
     assert [(p["name"], p["conversation_count"]) for p in stats["top_projects"]] == [("comms", 2)]
     erase_source(vault, Address("laptop", source), reason="test")
-    assert projects() == {place: "-w-mcp-comms--4"}
+    assert projects() == {place: []}
 
-    # The remote is the folder's own, in the list and beside a running session, and only where it is asked for.
+    # The remote is the folder's own, in the list, and only where it is asked for.
     capture("c", "/w/pile", "github.com/org/bpile")
     projects()
     remotes = {w["path"]: w["git_remote"] for w in list_workspaces(index)["workspaces"]}
@@ -2027,10 +2165,29 @@ def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(
     rows = list_conversations(index, visible=frozenset({"remote"}))["conversations"]
     assert {r["workspace"]: r.get("git_remote") for r in rows} == remotes
     assert not any("git_remote" in r for r in list_conversations(index)["conversations"])
-    assert projects_of(index, ["/w/pile/", "/w/new"]) == {
-        "/w/pile/": {"project": "pile", "git_remote": "github.com/org/bpile"},
-        "/w/new": {"project": "new", "git_remote": None},
-    }
+
+    # What git said of the folder when the log was captured, by a siftd that kept the address with its credentials.
+    facts = Address("laptop", f"{capture('d', '/else/spike')}/facts.json")
+    doc = json.loads(vault.read(facts))
+    doc["host_facts"] |= {"repository": "/w/pile", "git_remote": "https://ada:hunter2@github.com/org/bpile"}
+    vault.put(facts.source, json.dumps(doc).encode())
+    assert projects() == {place: [], "/w/pile": ["pile"], "/else/spike": ["pile"]}
+    remotes = {w["path"]: w["git_remote"] for w in list_workspaces(index)["workspaces"]}
+    assert remotes["/else/spike"] == "https://github.com/org/bpile"
+    assert b"hunter2" not in index.read_bytes()
+
+    # A running session is where it will be once it is in the index: by what that knows of the folders, or as it has it.
+    said = {"ref": session_ref("claude_code", "new"), "harness": "claude_code", "external_id": "new", "sid": "new"}
+    new = Facts(**said, device="laptop", folder="/w/pile/src")
+    old = Facts(**said | {"ref": session_ref("claude_code", "c"), "external_id": "c", "sid": "c"}, device="laptop")
+    where = {"annotations_dir": tmp_path / "tags", "device": "laptop"}
+    told = places_of_running(index, [new, old], **where)
+    assert [(told[one.ref]["project"], told[one.ref]["project_by"]) for one in (new, old)] == [
+        ("pile", "repository")
+    ] * 2
+    assert told[old.ref]["git_remote"] == "github.com/org/bpile"
+    guess = places_of_running(tmp_path / "none.db", [new], **where)[new.ref]
+    assert (guess["project"], guess["project_by"]) == ("src", "folder")
 
 
 # --- Whoever makes the vectors over HTTP ---------------------------------------------------------------------

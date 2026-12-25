@@ -1,8 +1,8 @@
 """A list of conversations as columns: the row form's facts, one array a field, for a page that wants them all.
 
 :func:`encode_columns` takes the rows :func:`siftd.index.query.list_conversations` answers with every ``visible``
-value on, and leaves out only what the page does not keep (``responses``, ``token_coverage``, an opening past the few
-words that tell a machine's run). ``ui/lib/columns.ts`` reads it back; the two are held together by one
+value on, and leaves out only what the page does not keep (``responses``, ``token_coverage``, ``came_from``, an opening
+past the few words that tell a machine's run). ``ui/lib/columns.ts`` reads it back; the two are held together by one
 property (``ui/tests/columns.test.ts``, which runs this file): ``decodeColumns(encode(rows))`` equals
 ``rows.map(toConversation)``. A change to the shape changes :data:`COLUMNS_VERSION`, here and there, in one commit.
 
@@ -11,8 +11,8 @@ Most of the row form's bytes are facts its other fields already say, so a column
 - a repeated value is written once, and each row says how far back from the newest it stands;
 - an instant is its distance from the row before, an end its distance from the beginning;
 - a parent in the list is its place in the list;
-- a folder is one account's: its path, its project, its remote and whose it is are each written once a folder, and a
-  path that two people have is there twice;
+- a folder is one account's: its path, its remote and whose it is are each written once a folder, and a path that two
+  people have is there twice;
 - a sum of other columns is not sent at all (``None``) while it holds in every row;
 - a dollar is what its tokens at its model's rate do not come to: 0 for nearly every row, and never a rounding
   lost, because the encoder does the reader's own sum and sends the difference.
@@ -33,7 +33,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import Any
 
-COLUMNS_VERSION = 4
+COLUMNS_VERSION = 5
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MS = timedelta(milliseconds=1)
@@ -175,7 +175,8 @@ def encode_columns(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     # Below 0 where a harness counts its cache apart from its input.
     fresh = [i - r - w for i, r, w in zip(entered, read, written, strict=True)]
     failed = [r.get("tool_errors") or {} for r in rows]
-    # A folder by whose it is and its path; what the rows of one say of its project and remote is one thing.
+    # A folder by whose it is and its path; what the rows of one say of its remote is one thing. A project is a
+    # conversation's: two that ran in one folder may be in two.
     folder = [(r.get("owner"), r.get("workspace")) for r in rows]
     folders = dict(zip(folder, rows, strict=True))
     return {
@@ -190,8 +191,8 @@ def encode_columns(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "workspace": [[path for _, path in folders], _words(folder)[1]],
         # One of each a folder, in the order the column above names them.
         "owner": [owner for owner, _ in folders],
-        "project": [r.get("project") for r in folders.values()],
         "remote": [r.get("git_remote") for r in folders.values()],
+        "project": _words(r.get("project") for r in rows),
         "model": _words(r.get("model") for r in rows),
         "harness": _words(r.get("harness") for r in rows),
         "branch": _words(r.get("branch") for r in rows),

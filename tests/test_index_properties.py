@@ -42,13 +42,15 @@ from rawcask import Address, Reader, Vault
 from rawcask.address import disk_name
 from verify.helpers import DAMAGES, LOG_DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
-from siftd.ids import account_folder, session_id, session_ref, workspace_id
-from siftd.index import RebuildResult, rebuild_index, resolve_session_id
+from siftd.capture.exchange import Chosen, Store, pull, push
+from siftd.ids import account_folder, folder_ref, repository_ref, session_id, session_ref, workspace_id
+from siftd.index import RebuildResult, rebuild_index, resolve_session_id, update_index
 from siftd.index.query import (
     AmbiguousPrefixError,
     UnreadLog,
+    captured_logs,
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
@@ -64,11 +66,11 @@ from siftd.index.query import (
 )
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.tags import TagFilter
-from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs, pricing_override_file
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.sync import choose
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -709,6 +711,17 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     return out
 
 
+#: By what a project is known, the best first.
+BY = ("said", "place", "repository", "sender", "files", "folder", "elsewhere", None)
+
+
+def placeless(told: Any) -> Any:
+    """An answer without which project anything is in."""
+    if isinstance(told, dict):
+        return {k: placeless(v) for k, v in told.items() if k not in ("project", "project_by", "project_from")}
+    return [placeless(one) for one in told] if isinstance(told, list) else told
+
+
 def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     """A session view as it reads once the sessions in ``gone`` are gone: unlinked from them and sharing no
     files with them, the two places a view names another session."""
@@ -1322,16 +1335,17 @@ def _assert_aggregates_are_their_rows(index: Path, rows: list[dict[str, Any]]) -
     folders = list_workspaces(index)["workspaces"]
     assert {(w.get("owner"), w["path"]): w["conversations"] for w in folders} == per_workspace
     for owner in {row.get("owner") for row in rows}:
-        remotes = {w["path"]: w["git_remote"] for w in folders if w.get("owner") == owner}
-        assert {w["path"]: w["project"] for w in folders if w.get("owner") == owner} == project_names(remotes)
         for path in POOL_WORKSPACES:
             detail = get_workspace_detail(index, workspace_id(path, account=owner))
             assert (detail["sessions"] if detail is not None else 0) == per_workspace[owner, path], (owner, path)
-    projects = Counter(row["project"] for row in rows)
+    projects = Counter(row["project"] for row in rows if row["project"] is not None)
     assert (stats["counts"]["projects"], stats["counts"]["workspaces"]) == (len(projects), len(per_workspace))
     assert {p["name"]: p["conversation_count"] for p in stats["top_projects"]} == projects
-    called = {(row.get("owner"), row["workspace"], row["project"], row.get("git_remote")) for row in rows}
-    assert {(w.get("owner"), w["path"], w["project"], w["git_remote"]) for w in folders} == called
+    called = {(row.get("owner"), row["workspace"], row.get("git_remote")) for row in rows}
+    assert {(w.get("owner"), w["path"], w["git_remote"]) for w in folders} == called
+    for folder in folders:
+        mine = [r for r in rows if (r.get("owner"), r["workspace"]) == (folder.get("owner"), folder["path"])]
+        assert Counter(folder["projects"]) == Counter({r["project"] for r in mine} - {None})
     if len(per_workspace) > len(projects):
         event("two folders of one project")
     economy = get_stats_economy(index)
@@ -1784,7 +1798,9 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, Any]]) -> No
 @given(case=vault_picks())
 def test_erasure(case: tuple[Corpus, int]) -> None:
     """Erasing one session's source from the vault and rebuilding removes it from every listing, lookup and search
-    (its token appears nowhere), and leaves every other session reading exactly as before."""
+    (its token appears nowhere), and leaves every other session reading exactly as before, but that its log may have
+    been what said that a folder is in a repository, or in none: then nobody is known to be in a project by that any
+    more, and may be guessed to be in one by the name of the folder."""
     corpus, n = case
     victim = corpus.sessions[n]
     with workdir() as root:
@@ -1804,8 +1820,15 @@ def test_erasure(case: tuple[Corpus, int]) -> None:
         for eid in before["sessions"][victim.id]["events"]:
             assert get_event_detail(built.index, eid) is None, eid
         gone = {victim.id}
-        assert after["listing"] == [unlink(row, gone) for row in before["listing"] if row["id"] != victim.id]
-        assert after["sessions"] == {i: forget(v, gone) for i, v in before["sessions"].items() if i != victim.id}
+        rest = [unlink(row, gone) for row in before["listing"] if row["id"] != victim.id]
+        assert list(map(placeless, after["listing"])) == list(map(placeless, rest))
+        for i, was in ((i, forget(v, gone)) for i, v in before["sessions"].items() if i != victim.id):
+            now = after["sessions"][i]
+            assert placeless(now) == placeless(was)
+            how = [BY.index(view["detail"]["conversation"]["project_by"]) for view in (was, now)]
+            assert how == sorted(how) or how[1] == BY.index("folder"), "known better than before"
+            if how[0] == how[1] and victim.id not in json.dumps(before["sessions"][i]["detail"]):
+                assert now == was
 
 
 @settings(max_examples=10, deadline=None)
@@ -1968,3 +1991,171 @@ def test_row_order_independence(case: tuple[Corpus, int]) -> None:
             assert get_workspace_detail(original, wid) == get_workspace_detail(shuffled, wid), path
         for model in models:
             assert get_stats_economy(original, model=model) == get_stats_economy(shuffled, model=model), model
+
+
+# --- What a server for some projects is sent ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Ran:
+    """A conversation of Claude Code, where it ran, and what git said of that when it was captured. One with a
+    ``parent`` is an agent that another sent."""
+
+    n: int
+    folder: str
+    parent: int | None
+    branch: str | None
+    remote: str | None
+    repository: str | None
+
+    @property
+    def ref(self) -> str:
+        return session_ref("claude_code", f"s{self.n}" if self.parent is None else f"s{self.parent}.a{self.n}")
+
+    def capture(
+        self, root: Path, vault_dir: Path, device: str, turns: int = 1, first: Sequence[dict[str, Any]] = ()
+    ) -> tuple[str, str]:
+        """Captured by ``device``, which has its log under ``root``. The log's device and source."""
+        line = {"type": "user", "cwd": self.folder, "gitBranch": self.branch, "timestamp": "2026-04-01T10:00:00Z"}
+        who, name = {"sessionId": f"s{self.n}"}, f"s{self.n}.jsonl"
+        if self.parent is not None:
+            who = {"sessionId": f"s{self.parent}", "agentId": f"a{self.n}"}
+            name = f"s{self.parent}/subagents/agent-a{self.n}.jsonl"
+        log = root / device / "projects" / "-w" / name
+        log.parent.mkdir(parents=True, exist_ok=True)
+        message = {"role": "user", "content": f"Hold {self.n}"}
+        lines = ({**line, **who, "uuid": f"u{self.n}-{t}", "message": message} for t in range(turns))
+        log.write_bytes(_jsonl([*first, *lines]))
+        facts = HostFacts(self.remote, repository=self.repository)
+        harness = HARNESSES["claude_code"]
+        return device, capture_source(Vault(vault_dir, device), harness, log, host_facts=facts, force=True).source
+
+
+#: What logs say over and over, and how much of that a store may.
+_ECHO, _ROOM = {"type": "summary", "summary": "echo " * 40_000}, 100_000
+
+
+def _ran(n: int, **known: str) -> Ran:
+    return Ran(n, "/w/api", None, **{"branch": None, "remote": None, "repository": None} | known)
+
+
+_RAN_ST = st.builds(
+    Ran,
+    n=st.integers(0, 4),
+    folder=st.sampled_from(["/w/api", "/w/api/docs", "/w/diary", "/w/diary/api", "/w/loose", "/tmp/x"]),
+    parent=st.sampled_from([None, None, None, 0, 1, 2]),
+    branch=st.sampled_from([None, "main"]),
+    remote=st.sampled_from([None, None, "git@host:me/api.git", "git@host:me/diary.git"]),
+    repository=st.sampled_from([None, None, "/w/api", "/w/diary"]),
+).filter(lambda ran: ran.n != ran.parent)
+_SAYS_ST = st.lists(
+    st.builds(
+        AnnotationEvent.placing,
+        st.integers(0, 4).map(lambda n: session_ref("claude_code", f"s{n}"))
+        | st.sampled_from(["/w", "/w/api", "/w/diary", "/w/loose"]).map(folder_ref)
+        | st.sampled_from(["host/me", "host/me/diary"]).map(repository_ref),
+        st.sampled_from(["api", "diary", None]),
+        at=st.integers(10, 59).map(lambda s: f"2026-04-02T12:00:{s}Z"),
+        by=st.just("ada"),
+    ),
+    max_size=4,
+)
+
+
+@given(
+    own=st.lists(_RAN_ST, min_size=1, max_size=5, unique_by=lambda ran: ran.n),
+    says=_SAYS_ST,
+    knows=st.booleans(),
+    forged=st.lists(st.tuples(_RAN_ST, st.sampled_from(["laptop", "bench"]), st.booleans()), min_size=1, max_size=4),
+    forged_says=_SAYS_ST,
+)
+@example(  # One log says that the folder of the other is in another repository, until the server goes on in it.
+    own=[_ran(0, repository="/w/diary"), _ran(1, branch="main")],
+    says=[],
+    knows=True,
+    forged=[(_ran(0), "laptop", False)],
+    forged_says=[],
+)
+@example(  # And one says which address that folder has, until a copy that says more stands in its place.
+    own=[_ran(0, remote="git@host:me/api.git"), _ran(1, repository="/w/api")],
+    says=[AnnotationEvent.placing(repository_ref("host/me"), "diary", at="2026-04-02T12:00:10Z", by="ada")],
+    knows=True,
+    forged=[(_ran(0), "bench", False)],
+    forged_says=[],
+)
+@example(  # And copies that say so much, all together, that no more can be read of them.
+    own=[_ran(0), _ran(1)],
+    says=[],
+    knows=False,
+    forged=[(_ran(n), "bench", True) for n in (4, 3, 0, 1)],
+    forged_says=[],
+)
+@settings(max_examples=25, deadline=None)
+def test_a_server_never_widens_what_it_is_sent(
+    own: list[Ran],
+    says: list[AnnotationEvent],
+    knows: bool,
+    forged: list[tuple[Ran, str, bool]],
+    forged_says: list[AnnotationEvent],
+) -> None:
+    """Whatever it makes up and gives this machine, in the name of any: conversations, also as more of a log that it
+    has or as an agent's of one that it was not sent; where they ran; and lines of who said what is in which project.
+    Then it is sent no log, told of no conversation and of no folder that it would not have been before, but for tags
+    of the conversations that are here from nowhere else; and what this machine captured reads as it did.
+
+    Nor is another such server, once the disk is lost and a new one has taken back what that server had, and what the
+    one that gets everything had. What it made up is not passed on to that one as this machine's own either."""
+    with workdir() as root, patch("siftd.index.fingerprints.BESIDES", _ROOM):
+        store = Store(root / "vault", root / "annotations", "laptop")
+        work = Store(root / "work" / "vault", root / "work" / "annotations", "work")
+        hub = Store(root / "hub" / "vault", root / "hub" / "annotations", "hub")
+        for server in (work, hub):
+            Vault(server.vault, server.device)
+        kept = {ran.capture(root / "logs", store.vault, "laptop") for ran in own}
+        refs = {ran.ref for ran in own}
+        append_annotations(store.annotations, "laptop", says)
+
+        def told(at: Store, server: str) -> tuple[Chosen, list[Any]]:
+            """What a server for "api" would be sent, and what the index has of the conversations captured here."""
+            where = {"index_path": at.vault.with_name("index.db"), "vault_dir": at.vault}
+            where["annotations_dir"] = at.annotations
+            update_index(**where, build_atlas=False)
+            logs, conversations = captured_logs(**where, device="laptop")
+            with contextlib.closing(sqlite3.connect(where["index_path"])) as conn:
+                rows = conn.execute(
+                    "SELECT canonical_ref, source_device, source_ref, received, prompts, opening FROM sessions "
+                    "WHERE canonical_ref IN (SELECT value FROM json_each(?)) ORDER BY 1",
+                    (json.dumps(sorted(refs)),),
+                ).fetchall()
+            return choose(logs, conversations, ["api"], device="laptop", server=server).chosen, rows
+
+        def no_wider(now: Chosen, *, more: frozenset[str] = frozenset()) -> None:
+            assert now.logs & kept <= before.logs and now.places <= before.places
+            assert now.refs & refs <= before.refs | more
+
+        before, read = told(store, "work")
+        event(f"sent {len(before.logs)} of {len(kept)}, and it knows all names: {knows}")
+        # At worst it has every byte that this machine has, and so can go on where any log ends.
+        push(store, work, Chosen(kept, ()) if knows else before)
+        push(store, hub)
+        own_word = hub.held("laptop")
+        for ran, device, echoes in forged:
+            ran.capture(root / "logs", work.vault, device, turns=2, first=[_ECHO] if echoes else ())
+        for device in ("laptop", "bench", "work"):
+            append_annotations(work.annotations, device, forged_says)
+        pull(store, work, sent_some="work")
+        after, still = told(store, "work")
+        no_wider(after)
+        assert still == read
+
+        for number in range(3):
+            disk = Store(root / f"disk-{number}" / "vault", root / f"disk-{number}" / "annotations", "laptop")
+            Vault(disk.vault, "laptop")
+            if number < 2:  # the last one has only what the hub was given of the ones before
+                pull(disk, work, sent_some="work")
+            if number > 0:
+                pull(disk, hub)
+                assert told(disk, "other")[1] == read
+                push(disk, hub)
+            no_wider(told(disk, "other")[0])
+            assert hub.held("laptop") == own_word and not any((root / "hub").rglob("received.jsonl"))

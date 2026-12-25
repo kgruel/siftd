@@ -36,6 +36,7 @@ from ftsvec.keys import chunk_key
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
+from siftd.capture.vault import last_kept
 from siftd.config import device_name
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
@@ -80,6 +81,8 @@ from siftd.index.fingerprints import (
 from siftd.index.folds import FoldedSession
 from siftd.index.ledger import is_news
 from siftd.index.lineage import LinkRow, SessionIdentity, build_identity_lookup, resolve_session_links
+from siftd.index.placing import place_sessions, tags_of_projects
+from siftd.index.projects import Said
 from siftd.index.reading import LogReader
 from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
 from siftd.index.stamp import FOLD_VERSION, canonical_json
@@ -92,7 +95,7 @@ from siftd.index.tags import (
     fold_tag_events,
     person_tagged,
 )
-from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace, project_names
+from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace
 from siftd.legacy import reader as legacy_reader
 from siftd.paths import account_dirs, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
@@ -222,17 +225,6 @@ def unlink_sqlite_files(path: Path) -> None:
             sidecar.unlink()
 
 
-def name_projects(conn: sqlite3.Connection, account: str | None) -> None:
-    """Write what the project of each of ``account``'s workspaces is called. They are evidence for each other, so all
-    of them are named anew whenever one comes, goes or changes its remote."""
-    rows = conn.execute("SELECT id, path, git_remote, name FROM workspaces WHERE owner IS ?", (account,)).fetchall()
-    names = project_names({str(r["path"]): r["git_remote"] for r in rows})
-    conn.executemany(
-        "UPDATE workspaces SET name = ? WHERE id = ?",
-        [(name, r["id"]) for r in rows if (name := names[str(r["path"])]) != r["name"]],
-    )
-
-
 class StoreDirs(NamedTuple):
     """Where one store of durable files lies: this machine's own, or an account's on a server."""
 
@@ -299,21 +291,29 @@ def desired_tags(
     conn: sqlite3.Connection,
     account: str | None,
     events: Sequence[AnnotationEvent],
+    said: Said,
     *,
     derived: Mapping[str, Iterable[str]],
     legacy_derived: Mapping[str, Iterable[str]],
 ) -> dict[tuple[str, str], TagRow]:
-    """The rows ``session_tags`` should hold for ``account``'s sessions, by the pure tag rules."""
+    """The rows ``session_tags`` should hold for ``account``'s sessions, by the pure tag rules. Each is in its project
+    already, by what is ``said`` in the ``events``."""
     if not events and not derived and not legacy_derived:
         return {}
     folded_all, effective = fold_tag_events(events)
+    of_projects = tags_of_projects(conn, account, said)
     targets = load_session_tag_targets(
-        conn, account, refs=effective.keys(), sids=derived.keys() | legacy_derived.keys()
+        conn, account, refs=effective.keys(), sids=derived.keys() | legacy_derived.keys() | of_projects.keys()
     )
     if not targets:
         return {}
     return compute_desired_tags(
-        targets, derived=derived, legacy_derived=legacy_derived, folded_all=folded_all, effective=effective
+        targets,
+        derived=derived,
+        legacy_derived=legacy_derived,
+        of_projects=of_projects,
+        folded_all=folded_all,
+        effective=effective,
     )
 
 
@@ -333,6 +333,7 @@ class AccountBuild:
     legacy_derived: dict[str, set[str]] = field(default_factory=dict)
     legacy_tags: list[AnnotationEvent] = field(default_factory=list)
     legacy_aliases: dict[str, str] = field(default_factory=dict)
+    old_remotes: dict[str, str] = field(default_factory=dict)  # that siftd.db had, by canonical ref
     old_names: list[OldNames] = field(default_factory=list)  # what its vault has of siftd.db's
     old_names_erased: set[str] = field(default_factory=set)  # those this machine imported, by canonical ref
     old_texts_erased: set[str] = field(default_factory=set)  # what anybody imported beside a log, by canonical ref
@@ -340,10 +341,18 @@ class AccountBuild:
     def events(self, *, server: str) -> list[AnnotationEvent]:
         return tag_events(self.name, self.dirs.annotations, self.legacy_tags, server=server)
 
+    def place(self, conn: sqlite3.Connection, *, server: str) -> tuple[list[AnnotationEvent], Said]:
+        """Put its conversations in the projects they are in by what is said now, and give that back."""
+        events = self.events(server=server)
+        said = Said.of(events)
+        place_sessions(conn, self.name, said, device=server)
+        return events, said
+
     def let_go(self) -> None:
         """Drop what only the reading of its sources needed."""
         for held in (self.erased_refs, self.ranks, self.nothing_in, self.legacy_aliases, self.old_names):
             held.clear()
+        self.old_remotes.clear()
 
 
 class _StagingIndex:
@@ -480,15 +489,17 @@ def _read_legacy_session(
 ) -> None:
     """Take what the old database holds of one conversation for ``account``: itself unless the account's vault holds a
     copy, a log of it or these very rows, or says it was erased; what it was called there, with itself or unless that
-    was imported and erased; and the tags people gave it always."""
+    was imported and erased; and the tags people gave it always. A copy that a server for some projects gave is none."""
     cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
     sess_id = session_id(cref, account=account.name)
     existing = account.ranks.get(cref)
     is_erased = cref in account.erased_refs or cref in account.old_texts_erased
-    is_taken = not is_erased and (existing is None or existing.source_kind == "legacy")
+    is_taken = not is_erased and (existing is None or existing.source_kind == "legacy" or existing.received)
     if is_taken or cref not in account.old_names_erased:
         if ls.legacy_id and ls.legacy_id != sess_id:
             account.legacy_aliases[ls.legacy_id] = sess_id
+        if (remote := ls.git_remote) is not None:
+            account.old_remotes[cref] = min(remote, account.old_remotes.get(cref, remote))
         if ls.derived_tags:
             account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)
     for lt in ls.user_tags:
@@ -510,6 +521,8 @@ def _leave_out_unsaid(stage: _StagingIndex, account: AccountBuild, *, server: st
     what was erased from it does not come back out of an older copy in ``siftd.db``.
     """
     tagged = person_tagged(account.events(server=server))
+    received = {ref for ref, rank in account.ranks.items() if rank.received}
+    account.old_names = list(join_old_names(account.old_names, received).values())
     legacy_sids, named = frozenset(account.legacy_aliases.values()), {said.ref for said in account.old_names}
     for cref, why in sorted(account.nothing_in.items()):
         has_old_id = account.ranks[cref].session_id in legacy_sids or cref in named
@@ -557,7 +570,6 @@ def _finalize_workspaces(conn: sqlite3.Connection, account: AccountBuild) -> Non
             "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
             updates,
         )
-    name_projects(conn, account.name)
 
 
 def _resolve_lineage(conn: sqlite3.Connection, account: AccountBuild) -> None:
@@ -601,17 +613,24 @@ def _resolve_lineage(conn: sqlite3.Connection, account: AccountBuild) -> None:
         )
 
 
-def _put_old_names(conn: sqlite3.Connection, account: AccountBuild) -> None:
-    """Have each conversation found by the ids it had in ``siftd.db``, and tagged as 0.17 tagged it by itself."""
-    aliases = list(account.legacy_aliases.items())
+def _put_old_names(conn: sqlite3.Connection, account: AccountBuild, *, device: str) -> None:
+    """Have each conversation found by the ids it had in ``siftd.db``, tagged as 0.17 tagged it by itself, and known by
+    the git remote that was noted there."""
+    aliases, remotes = list(account.legacy_aliases.items()), account.old_remotes
     for ref, said in join_old_names(account.old_names).items():
         if (rank := account.ranks.get(ref)) is not None:
             aliases += [(alias, rank.session_id) for alias in said.ids]
+            if ref not in remotes and (remote := said.remote(device)) is not None:
+                remotes[ref] = remote
             if said.tags:
                 account.derived.setdefault(rank.session_id, set()).update(said.tags)
     conn.executemany(
         "INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)",
         filter_aliases(aliases, {rank.session_id for rank in account.ranks.values()}),
+    )
+    conn.executemany(
+        "UPDATE sessions SET old_remote = ? WHERE id = ?",
+        [(remotes[ref], account.ranks[ref].session_id) for ref in sorted(remotes.keys() & account.ranks.keys())],
     )
 
 
@@ -783,11 +802,16 @@ def finalize_meta_and_vectors(
     build_atlas: bool,
     prior_atlas: PriorAtlas | None,
     survey: bool,
+    vault_as_of: int,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, str]:
     """Compute index summary counters, give each text the vector that the store has for it, update atlas cache, and
     write ``index_meta``. Nobody is asked for a vector here, where the index is held: that was done before.
+
+    ``vault_as_of`` is when this machine's vault was last told of anything before it was read, by which
+    :func:`siftd.index.query.logs_not_in` sees that the index has all of it. Its own file says nothing of that: a tag
+    is written there too.
 
     Returns ``(sessions, from vault, from legacy, chunks with a vector, atlas status)``.
     """
@@ -812,6 +836,7 @@ def finalize_meta_and_vectors(
         ("fold_version", str(FOLD_VERSION)),
         ("build_stamp", build_stamp),
         ("made_by", canonical_json(MADE_BY)),
+        ("vault_as_of", str(vault_as_of)),
         *extra_meta,
     ]
     chunks_with_vectors, atlas_status = 0, "no_index"
@@ -882,14 +907,17 @@ def and_before(result: RebuildResult, making: Making | None) -> RebuildResult:
 
 
 def _replay_annotations(conn: sqlite3.Connection, accounts: Iterable[AccountBuild], *, server: str) -> int:
-    """Replay durable user annotations and derived tags into ``session_tags``; how many rows are a person's."""
+    """Put every conversation in its project, and replay durable user annotations and derived tags into
+    ``session_tags``; how many rows are a person's."""
     conn.execute("DELETE FROM session_tags")
     applied = 0
     for account in accounts:
+        events, said = account.place(conn, server=server)
         desired = desired_tags(
             conn,
             account.name,
-            account.events(server=server),
+            events,
+            said,
             derived=account.derived,
             legacy_derived=account.legacy_derived,
         )
@@ -999,7 +1027,7 @@ def rebuild_index(
     An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
     meanwhile; unless a person asked for this one, ``over_newer``.
     """
-    known = _what_it_knows(index_path)  # before anything is read
+    known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
@@ -1075,7 +1103,8 @@ def rebuild_index(
             _leave_out_unsaid(stage, account, server=server)
             _finalize_workspaces(staged_conn, account)
             _resolve_lineage(staged_conn, account)
-            _put_old_names(staged_conn, account)
+            _put_old_names(staged_conn, account, device=normalize_device(server))
+            account.place(staged_conn, server=server)  # The atlas names what it draws by the projects.
             account.let_go()
 
         # Phase 3: build FTS search index from scratch, then detach and unlink the scratch DB.
@@ -1102,6 +1131,7 @@ def rebuild_index(
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
             survey=True,  # this index is nobody's yet
+            vault_as_of=vault_as_of,
             extra_meta=meta_of(making),
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)

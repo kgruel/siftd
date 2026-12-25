@@ -286,7 +286,7 @@ test('what waits for you: counted from when it came to wait, the least first, un
 
 describe('the reader of a running session', () => {
   const NOWHERE = { moments: [], words: [], best: -1, all: true, near: false };
-  const turns = (n: number) => ({ id: 'a', workspace: '/w/siftd', project: 'siftd', model: 'm', started_at: '2026-12-22T06:00:00Z', tags: ['siftd:derivative'], turns: Array.from({ length: n }, (_, i) => ({ timestamp: '', prompt: `Prompt ${i}`, narrative: [] })) });
+  const turns = (n: number) => ({ id: 'a', workspace: '/w/siftd', project: 'siftd', model: 'm', started_at: '2026-12-22T06:00:00Z', tags: ['release', 'siftd:derivative'], project_tags: ['release'], turns: Array.from({ length: n }, (_, i) => ({ timestamp: '', prompt: `Prompt ${i}`, narrative: [] })) });
   const reading = (s: ReturnType<typeof server>) => {
     const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE });
     s.live.onGrown(reader.forget);
@@ -295,12 +295,12 @@ describe('the reader of a running session', () => {
   const cost = (s: ReturnType<typeof server>) => s.asked.filter((p) => p !== '/api/v1/live').length;
 
   test('it is read from the log over the archive\'s older cut, and asked for again only once the log has grown', async () => {
-    const s = server([conv({ id: 'a', tags: ['release'], harness: 'codex_cli' })]), read = reading(s);
+    const s = server([conv({ id: 'a', tags: ['taken off since'], harness: 'codex_cli' })]), read = reading(s);
     s.at.sessions = [row({ id: 'a', rev: 'a.1' })];
     s.at.archive.a = turns(1);
     s.at.logs.a = turns(2);
     await s.ask('', 'a');
-    expect(await read()).toMatchObject({ total: 2, via: 'codex_cli', tags: [{ name: 'siftd:derivative', said: 'searched siftd' }, { name: 'release', said: 'release' }] });
+    expect(await read()).toMatchObject({ total: 2, via: 'codex_cli', tags: [{ name: 'siftd:derivative', said: 'searched siftd' }, { name: 'release', said: 'release', given: true, lead: 'from siftd' }] });
     await s.ask('', 'a');
     await read();
     expect(cost(s)).toBe(1);

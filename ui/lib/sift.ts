@@ -1,7 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { personSaid } from './people';
 import { SET_ASIDE, agentParents, answerStack, conversationNow, corpusNow, pourNews, setAside, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
-import { alikeIn, projectsAmong, type Alike } from './columns';
+import { alikeIn, projectSaid, projectsAmong, type Alike } from './columns';
 import { folderOf } from './folders';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
@@ -177,7 +177,7 @@ export function whyHeld(spec: FilterSpec, c: Conversation, zone: string, scores?
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     // A worktree is shown as its project, so the tray says which one it is.
-    case 'ws': return !spec.exact && (spec.value.includes('/') || folderOf(c).names.length > 0) ? c.workspace : c.name;
+    case 'ws': return (!spec.exact && (spec.value.includes('/') || folderOf(c).names.length > 0) && c.workspace) || projectSaid(c.name);
     case 'who': return c.owner === '' ? 'nobody recorded' : c.owner;
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
@@ -189,7 +189,7 @@ export function whyHeld(spec: FilterSpec, c: Conversation, zone: string, scores?
     case 'tokens': return `${compact(c.tokens)} tokens`;
     case 'turns': return plural(c.turns, 'turn');
     case 'is': return spec.value === 'aside' ? (setAside(c) ? 'set aside' : 'not set aside') : c.kin === 'subagent' ? (c.agent === '' ? 'sub-agent' : `sub-agent, ${c.agent}`) : c.parent === '' ? 'no parent' : 'has a parent';
-    case 'has': return spec.value === 'error' ? (c.errors > 0 ? `${group(c.errors)} failed` : 'no failure') : spec.negate ? 'sent out sub-agents' : 'no sub-agents';
+    case 'has': return spec.value === 'project' ? projectSaid(c.name) : spec.value === 'error' ? (c.errors > 0 ? `${group(c.errors)} failed` : 'no failure') : spec.negate ? 'sent out sub-agents' : 'no sub-agents';
     case 'tool': return named(c.tools, (k) => answers(spec, k)) || 'no such tool';
     case 'failed': return spec.value === '*' && !spec.exact ? `${group(c.errors)} failed` : named(c.toolErrors, (k) => answers(spec, k), ' failed') || 'no failure';
     case 'shell': return named(c.toolTags, (k) => k.startsWith('shell:') && ((spec.value === '*' && !spec.exact) || k.slice(6) === spec.value)) || 'no such command';
@@ -318,7 +318,8 @@ interface Facet {
 }
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
-  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c).names.filter((name) => !name.includes('|')).map((name) => `${name.toLowerCase()}/`), nameOf: (v) => v, markOf: () => '' },
+  // Two conversations of one folder may be in two projects.
+  { prefix: 'ws', reads: ['workspace', 'project'], valuesOf: (c) => (c.name === '' ? [] : [c.name]), alsoOf: (c) => folderOf(c).names.filter((name) => !name.includes('|')).map((name) => `${name.toLowerCase()}/`), nameOf: (v) => v, markOf: () => '' },
   // A folder's place in the columns is one person's.
   { prefix: 'who', reads: ['workspace'], valuesOf: (c) => (c.owner === '' ? [] : [c.owner]), nameOf: personSaid, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
@@ -326,7 +327,7 @@ const FACETS: readonly Facet[] = [
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'tag', valuesOf: (c) => c.tags, nameOf: (v) => v, markOf: () => '' },
   { prefix: 'is', valuesOf: (c) => [...(c.kin === 'subagent' ? ['subagent'] : []), ...(c.parent === '' ? ['root'] : []), ...(taggedAside(c) ? ['aside'] : [])], nameOf: (v) => valueSaid('is', v), markOf: () => '' },
-  { prefix: 'has', valuesOf: (c, r) => [...(c.errors > 0 ? ['error'] : []), ...(r.parents.has(c.id) ? ['agents'] : [])], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'has', valuesOf: (c, r) => [...(c.name === '' ? [] : ['project']), ...(c.errors > 0 ? ['error'] : []), ...(r.parents.has(c.id) ? ['agents'] : [])], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'tool', reads: ['tools'], valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'failed', reads: ['toolErrors'], valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'shell', reads: ['toolTags'], valuesOf: (c) => keysOf(c.toolTags).filter((k) => k.startsWith('shell:')).map((k) => k.slice(6)), nameOf: (v) => v, markOf: () => '' },

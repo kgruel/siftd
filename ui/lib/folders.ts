@@ -13,6 +13,16 @@ export interface Folder {
 /** By path: one for each project and remote it was read with, since two people may each have a folder there. */
 const folders = new Map<string, (Folder & { project: string; remote: string })[]>();
 
+/** How long a folder may be where one is named among other facts. */
+const NAMED = 36;
+/** A folder as a fact of a conversation in no project: whole, or as much of its end as there is room for. */
+export function folderSaid(path: string): string {
+  if (path.length <= NAMED) return path;
+  let end = lastOf(path);
+  for (const part of path.split('/').slice(0, -1).reverse()) { if (`…/${part}/${end}`.length > NAMED) break; end = `${part}/${end}`; }
+  return `…/${end}`;
+}
+
 const lastOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 /** What the folder at `workspace` goes by, one of the project called `project`, with its git remote ('': none). */

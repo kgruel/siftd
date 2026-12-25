@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -11,7 +12,10 @@ import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
+import traceback
+import warnings
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -1010,6 +1014,11 @@ def asks_of_every_data_route(
 
     A path parameter this does not know how to fill fails here, so a new route cannot go unasked.
     """
+    said = {
+        "/api/v1/projects/conversations": {"conversations": [session], "project": "asked"},
+        "/api/v1/projects/places": {"folder": "/asked", "project": "asked"},
+        "/api/v1/projects/tags": {"project": "asked", "tags": ["asked"]},
+    }
     known = {
         "/api/v1/conversations/{id:str}": session,
         "/api/v1/events/{event_id:str}": event,
@@ -1028,7 +1037,7 @@ def asks_of_every_data_route(
             for pattern, value in known.items():
                 url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")
             assert "{" not in url, f"say what to ask {route.path} for"
-            body = {"json": {"action": "apply", "entity_id": session, "tags": ["asked"]}}
+            body = {"json": said.get(url, {"action": "apply", "entity_id": session, "tags": ["asked"]})}
             asks += [
                 {"method": method, "url": url, **(body if method == "POST" else {})}
                 for method in sorted(handler.http_methods - {"OPTIONS"})
@@ -1047,10 +1056,10 @@ class RoamSession:
 
     TABLES = ("conversations", "entries", "tasks", "submissions")
 
-    def __init__(self, workers: Path, sid: str, *, folder: str = "/work/roam") -> None:
+    def __init__(self, workers: Path, sid: str, *, folder: str = "/work/roam", machine: str = "shed") -> None:
         self.path = workers / sid / "store.sqlite"
         self.path.parent.mkdir(parents=True)
-        self.folder, self._next = folder, 1
+        self.folder, self.machine, self._next = folder, machine, 1
         with self._commit() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE chord_store_schema (singleton INTEGER PRIMARY KEY, version INTEGER)")
@@ -1086,7 +1095,7 @@ class RoamSession:
         """Begin a conversation: the main one, or an agent's that ``by`` sent."""
         number = self._next
         self._put("conversations", None, {"id": number, **({"owner": {"conversationId": by}} if by else {})})
-        where = f"<machine>\nTools run on shed, in {self.folder}.\n</machine>"
+        where = f"<machine>\nTools run on {self.machine}, in {self.folder}.\n</machine>"
         message = {"role": "system", "content": "", "sections": {"machine": where}, "timestamp": self._at(self._next)}
         self._put("entries", number, {"kind": "pi.system", "model": [message]})
         return number
@@ -1113,3 +1122,40 @@ class RoamSession:
             document = (number, "pi.harness.durable", f"conversation:{conversation}", "pi.usage")
             conn.execute("INSERT OR IGNORE INTO chord_documents VALUES (?, ?, ?, ?)", document)
         return f"entries/{row}"
+
+
+_STEPS = frozenset({"open", "os.mkdir", "os.link", "os.rename", "os.remove", "os.truncate", "fcntl.flock"})
+
+
+def stopped_at(step: int, under: Path, work: Callable[[], object], *, killed: bool = True) -> bool:
+    """Do ``work`` in a process of its own, and stop it just before it touches a file ``under`` a folder for the
+    ``step``-th time: the process is ``killed`` there, with nothing cleared up, or told that the disk is full. Whether
+    it came to that; otherwise all of it is done."""
+    left = step
+
+    def stop(event: str, args: tuple[Any, ...]) -> None:
+        nonlocal left
+        if event in _STEPS and (event == "fcntl.flock" or str(args[0]).startswith(str(under))):
+            left -= 1
+            if left == 0 and killed:
+                os._exit(9)
+            if left == 0:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)  # of a fork beside threads, which this child never uses
+        child = os.fork()
+    if child == 0:
+        try:
+            tempfile.tempdir = tempfile.mkdtemp(dir=under.parent)  # it may leave something there
+            sys.addaudithook(stop)
+            work()
+        except BaseException:
+            if left > 0:
+                traceback.print_exc()
+                os._exit(1)
+        finally:
+            os._exit(9 if left <= 0 else 0)
+    ended = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    assert ended in (0, 9)
+    return ended == 9

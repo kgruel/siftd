@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import gc
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -13,7 +15,8 @@ import shutil
 import sqlite3
 import subprocess
 import tracemalloc
-from collections.abc import Iterable, Iterator, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,7 +25,6 @@ from zoneinfo import ZoneInfo
 import pytest
 import rawcask._zstd as rawcask_zstd
 from harnesslog import (
-    AdapterParseError,
     Bundle,
     Harness,
     Line,
@@ -44,9 +46,9 @@ from harnesslog.decoders import (
     vscode,
 )
 from rawcask import Address, Erased, Reader, Span, Vault, VaultError
-from verify.helpers import RoamSession
+from verify.helpers import RoamSession, stopped_at
 
-from siftd.annotations import append_annotation, read_annotations
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import (
     ENVELOPE_VERSION,
     HostFacts,
@@ -77,12 +79,17 @@ from siftd.capture.exchange import (
     Tail,
     TooLarge,
     Unexplained,
+    log_of,
     pull,
     push,
 )
-from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
+from siftd.capture.host import Git
+from siftd.capture.vault import LogTooLarge, NotCaptured, Owing, UnknownFormat, note_received, received_logs
+from siftd.capture.wire import parcel_to_json
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.sync_desk import SyncDesk
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -964,39 +971,227 @@ def test_capture_all_discovers_all_nine_harnesses_and_respects_empty_roots(tmp_p
     assert len([*scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="laptop")]) == 1
 
 
-def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> None:
-    non_git = tmp_path / "plain"
-    non_git.mkdir()
-    assert collect_host_facts(non_git, tz=ZoneInfo("UTC")) == HostFacts(None, None, ZoneInfo("UTC"))
-    assert collect_host_facts(None) == HostFacts()
+def _git(folder: Path, *args: str) -> None:
+    who = [flag for name in ("name=Test", "email=t@example.com") for flag in ("-c", f"user.{name}")]
+    subprocess.run(["git", *who, "-C", str(folder), *args], check=True, capture_output=True)
 
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "t@example.com",
-    }
-    subprocess.run(["git", "-C", str(repo), "init", "-b", "feat/envelope"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/repo.git"],
-        check=True,
-        capture_output=True,
+
+def _repository(folder: Path, remote: str | None = None, branch: str = "main") -> Path:
+    """A git repository with one commit."""
+    folder.mkdir(parents=True)
+    _git(folder, "init", "-b", branch)
+    if remote is not None:
+        _git(folder, "remote", "add", "origin", remote)
+    _git(folder, "commit", "--allow-empty", "-m", "init")
+    return folder
+
+
+def test_git_says_which_repository_a_folder_is_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The main folder of it, wherever a worktree of it stands. That there is none is something to know too, and is not
+    said where git cannot tell: the folder is gone."""
+    remote = "https://example.com/org/repo.git"
+    repo = _repository(tmp_path / "repo", remote, "feat/envelope")
+    (repo / "docs").mkdir()
+    _git(repo, "worktree", "add", str(tmp_path / "else" / "fix"))
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(_repository(tmp_path / "part")), "part")
+    _git(tmp_path, "clone", "--bare", str(repo), str(tmp_path / "bare.git"))
+    _git(tmp_path, "clone", "--bare", str(repo), str(tmp_path / "flat" / ".bare"))
+    for bare, work in ((tmp_path / "bare.git", tmp_path / "of-bare"), (tmp_path / "flat/.bare", tmp_path / "flat/fix")):
+        _git(bare, "worktree", "add", "-b", "other", str(work))
+    (tmp_path / "plain").mkdir()
+    places = (
+        ("repo", "repo"),
+        ("repo/docs", "repo"),
+        ("else/fix", "repo"),
+        ("repo/part", "repo/part"),
+        ("bare.git", "bare.git"),
+        ("of-bare", "bare.git"),
+        ("flat/fix", "flat"),
+        ("plain", ""),
+        ("gone", None),
     )
-    (repo / "README.md").write_text("hi\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=env)
+    for of_the_caller in (None, str(tmp_path / "part" / ".git")):  # as a hook of that repository would have it
+        with monkeypatch.context() as patched:
+            patched.setenv("GIT_DIR", of_the_caller) if of_the_caller else None
+            told = {folder: collect_host_facts(tmp_path / folder).repository for folder, _ in places}
+        assert told == {folder: str(tmp_path / at) if at else at for folder, at in places}
+    with (
+        monkeypatch.context() as patched
+    ):  # Of somebody else's repository git says nothing, which is not that none is there.
+        patched.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        assert collect_host_facts(repo) == HostFacts()
+    zone = ZoneInfo("UTC")
+    assert collect_host_facts(tmp_path / "plain", tz=zone) == HostFacts(tz=zone, repository="")
+    assert collect_host_facts(None) == collect_host_facts(tmp_path / "gone") == HostFacts()
+    assert collect_host_facts(repo, tz=zone) == HostFacts(remote, "feat/envelope", zone, str(repo))
+    _git(repo, "checkout", "--detach", "HEAD")
+    assert collect_host_facts(repo) == HostFacts(remote, None, None, str(repo))
 
-    hf = collect_host_facts(repo, tz=ZoneInfo("UTC"))
-    assert hf == HostFacts(git_remote="https://example.com/org/repo.git", branch="feat/envelope", tz=ZoneInfo("UTC"))
 
-    # Detached HEAD reports branch=None rather than literal "HEAD"
-    subprocess.run(["git", "-C", str(repo), "checkout", "--detach", "HEAD"], check=True, capture_output=True)
-    hf_detached = collect_host_facts(repo)
-    assert hf_detached.git_remote == "https://example.com/org/repo.git"
-    assert hf_detached.branch is None
+def test_a_drive_that_gives_no_answer_keeps_nobody_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git that comes to no end, and cannot be killed either, stands for one that asks about a network drive that is
+    gone. The folders there are not asked about one by one, others are, and the drive is again when it had time to come
+    back."""
+    drive, here, asked = tmp_path / "net" / "drive", tmp_path / "here", tmp_path / "asked"
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    gone = f'[ -e "{tmp_path}/back" ] || case "$2/" in "{drive}/"*) exec sleep 60;; esac'
+    fake.write_text(f'#!/bin/sh\necho "$2" >> "{asked}"\n{gone}\nexec {shutil.which("git")} "$@"\n')
+    fake.chmod(0o755)
+    code = [drive / "code" / str(n) for n in range(3)]
+    for folder in (here, *code):
+        folder.mkdir(parents=True)
+        _git(folder, "init", "-q")
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    stuck: list[subprocess.Popen[str]] = []
+    git = Git()
+    with monkeypatch.context() as patched:
+        patched.setattr(subprocess.Popen, "kill", lambda git: stuck.append(git))
+        assert [git.of(folder).repository for folder in code] == [None] * 3
+        assert git.of(here).repository == str(here)
+        patched.setattr("siftd.capture.host.SILENT_S", 0.0)
+        assert git.of(code[0]).repository is None
+    on_the_drive = [folder for folder in asked.read_text().splitlines() if folder.startswith(str(drive))]
+    assert on_the_drive == [str(code[0]), str(drive)] and len(stuck) == 2
+
+    (tmp_path / "back").touch()
+    for one in stuck:
+        one.kill()
+        one.wait()
+    assert git.of(code[0]).repository is None
+    monkeypatch.setattr("siftd.capture.host.SILENT_S", 0.0)
+    assert [git.of(folder).repository for folder in code] == [str(folder) for folder in code]
+
+
+def _every_byte(vault_dir: Path) -> bytes:
+    """All that a vault has, also what it keeps compressed."""
+    vault = Reader(vault_dir)
+    kept = [
+        vault.read(replace(at, generation=n + 1))
+        for at in vault.sources()
+        for n in range(vault.generation(at).address.generation)
+    ]
+    return b"\n".join([*kept, *(path.read_bytes() for path in vault_dir.rglob("*") if path.is_file())])
+
+
+def test_where_a_conversation_ran_is_asked_when_its_log_is_captured_and_kept(tmp_path: Path) -> None:
+    """Of every harness whose logs say a folder, whichever way they do. It stays known when the folder is gone, and for
+    the lines that come after. The address of the remote is kept without the token that stands in it: that is in no
+    file of the vault, of the index, or of a server that is sent all of it."""
+    token = "ghp_" + "Zx81Qw" * 6
+    remote = "https://example.com/org/siftd.git"
+    repo = _repository(tmp_path / "code" / "siftd", remote.replace("//", f"//ada:{token}@"))
+    ran_in = tmp_path / "else" / "fix"
+    _git(repo, "worktree", "add", str(ran_in))
+    logs = tmp_path / "logs"
+    corpus = {name: path for name, (path, _) in log_of_each_harness(logs).items()}
+    stated = ("/home/dev/app", "/test/workspace", "/work/ag-repo", "/work/vs-proj")
+    for path in [*logs.rglob("*.json*")]:
+        path.write_text(functools.reduce(lambda text, at: text.replace(at, str(ran_in)), stated, path.read_text()))
+    corpus["aider"] = Path(shutil.move(corpus["aider"], ran_in))
+    for name, machine in (("pi_roam", "This device"), ("elsewhere", "shed")):
+        roam = RoamSession(tmp_path / name, name, folder=str(ran_in), machine=machine)
+        roam.ask(1, "Count the trays")
+        roam.answer(1, "Twelve")
+        corpus[name] = roam.path
+
+    vault = Vault(tmp_path / "vault", device="laptop")
+    harnesses = {harness.name: harness for harness in HARNESSES}
+
+    def captured() -> dict[str, HostFacts]:
+        told = {}
+        for name, path in corpus.items():
+            harness = harnesses["pi_roam" if name == "elsewhere" else name]
+            done = capture_source(vault, harness, path, force=True)
+            told[name] = replace(reconstruct_bundle(vault, harness, done.address).host_facts, tz=None)
+        return told
+
+    first = captured()
+    none = {"opencode": HostFacts(), "elsewhere": HostFacts()}  # Which of its folders, and on which machine.
+    branch = {name: "fix" for name in ("aider", "antigravity_cli", "vscode")}  # The other logs say it, or nobody did.
+    assert first == {name: HostFacts(remote, branch.get(name), None, str(repo)) for name in corpus} | none
+    before = _every_byte(vault.root)
+    assert captured() == first and _every_byte(vault.root) == before
+
+    kept = shutil.move(corpus["aider"], logs)
+    _git(repo, "worktree", "remove", "--force", str(ran_in))
+    corpus.pop("aider"), first.pop("aider"), shutil.rmtree(repo)
+    with corpus["claude_code"].open("ab") as log:
+        log.write(corpus["claude_code"].read_bytes().splitlines()[-1].replace(b'"sa-1"', b'"sa-2"') + b"\n")
+    assert Path(kept).is_file() and captured() == first
+
+    server = Store(tmp_path / "server" / "vault", tmp_path / "server" / "tags", "server")
+    push(Store(vault.root, tmp_path / "tags", "laptop"), server)
+    assert b"example.com/org/siftd" in _every_byte(server.vault)
+    for vault_dir in (vault.root, server.vault):
+        assert token.encode() not in _every_byte(vault_dir)
+
+
+def test_a_log_that_a_server_gave_back_is_as_good_as_captured_once_it_is_captured(tmp_path: Path) -> None:
+    """Where its file is still there, and the vault has nothing of it that the file does not say: a server that is sent
+    some projects only may have changed it, and said of it that it ran in another repository."""
+    repo, vault = _repository(tmp_path / "repo", "git@example.com:org/one.git"), Vault(tmp_path / "vault", "laptop")
+    said = [
+        {"type": "user", "uuid": f"u{n}", "cwd": str(repo), "message": {"role": "user", "content": f"line {n}"}}
+        for n in range(3)
+    ]
+    forged = HostFacts("git@example.com:org/other.git", repository="/elsewhere")
+    for name, given, noted in (
+        ("alike", said, None),
+        ("begun", said[:2], None),
+        ("changed", [said[0] | {"message": {"role": "user", "content": "LINE 0"}}, *said[1:]], "work"),
+    ):
+        path = tmp_path / f"{name}.jsonl"
+        path.write_bytes(_jsonl_bytes(given))
+        capture_source(vault, claude_code.HARNESS, path, host_facts=forged, force=True)
+        note_received(vault.root, "laptop", {("laptop", f"claude_code/{name}"): "work"})
+        path.write_bytes(_jsonl_bytes(said))
+        done = capture_source(vault, claude_code.HARNESS, path, force=True)
+        facts = reconstruct_bundle(vault, claude_code.HARNESS, done.address).host_facts
+        assert (facts.git_remote, facts.repository) == ("git@example.com:org/one.git", str(repo))
+        assert received_logs(vault.root).get(("laptop", f"claude_code/{name}")) == noted, name
+
+
+def test_git_is_asked_once_and_again_of_a_log_that_goes_on(tmp_path: Path) -> None:
+    """What was so when a conversation ran is not what is so today, so an idle log keeps what was said, and nothing
+    that was known is lost to an answer that says less. Of a log that was erased git is not asked, until that goes on;
+    of one that a siftd captured which did not ask, it is."""
+    repo, path = _repository(tmp_path / "repo", "git@example.com:org/one.git"), tmp_path / "s.jsonl"
+    vault = Vault(tmp_path / "vault", device="laptop")
+
+    def said(*, goes_on: bool = False) -> tuple[str | None, str | None]:
+        if goes_on:
+            line = {"type": "user", "uuid": f"u{path.exists() and path.stat().st_size}", "sessionId": "s"}
+            line |= {"cwd": str(repo), "message": {"role": "user", "content": "go on"}}
+            with path.open("ab") as log:
+                log.write(_jsonl_bytes([line | {"timestamp": "2026-12-09T10:00:00Z"}]))
+        done = capture_source(vault, claude_code.HARNESS, path, force=True)
+        facts = reconstruct_bundle(vault, claude_code.HARNESS, done.address).host_facts
+        return facts.git_remote, facts.repository
+
+    one, two = (("git@example.com:org/one.git", str(repo)), ("git@example.com:org/two.git", str(repo)))
+    assert said(goes_on=True) == one
+    _git(repo, "remote", "set-url", "origin", two[0])
+    assert (said(), said(goes_on=True)) == (one, two)
+    shutil.rmtree(repo / ".git")
+    assert (said(goes_on=True), said()) == (two, two)
+
+    facts = Address("laptop", "claude_code/s/facts.json")
+    doc = json.loads(vault.read(facts))
+    doc["host_facts"] = {"git_remote": "https://ada:hunter2@example.com/org/old.git", "branch": None, "tz": None}
+    vault.put(facts.source, json.dumps(doc).encode())
+    assert said() == ("https://example.com/org/old.git", "")
+    assert b"hunter2" not in vault.read(facts)
+
+    _git(repo, "init")
+    erase_source(vault, Address("laptop", "claude_code/s"), reason="test")
+    assert (said(), said(goes_on=True)) == ((None, None), (None, str(repo)))
+    path, log = repo / ".aider.chat.history.md", Address("laptop", "aider/x")  # which says by where it is where it ran
+    shutil.copy2(FIXTURES / path.name, path)
+    for at in (str(repo), None):
+        done = capture_source(vault, aider.HARNESS, path, source_id="x", force=True)
+        assert reconstruct_bundle(vault, aider.HARNESS, done.address).host_facts.repository == at
+        erase_source(vault, log, reason="test")
 
 
 def test_missing_file_and_naming_helpers(tmp_path: Path) -> None:
@@ -1210,7 +1405,8 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ails: str
 ) -> None:
     """The one that can be read loses the conversation, and the other is named. Of a journal that itself cannot be read
-    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and nothing is added to it again."""
+    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and what is said from then on is kept,
+    and nothing of before, also not where the database is found in another place."""
     roam = RoamSession(tmp_path / "workers", "roam")
     agent = roam.send_agent(1)
     roam.ask(agent, "TOP_SECRET")
@@ -1236,16 +1432,18 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     erase_source(bench, Address("bench", there.source), reason="nobody can read it")
     gen = bench.generation(there)
     assert sum(size for _, size in gen.erased) == gen.through_byte
-    with pytest.raises(AdapterParseError, match="the last line of its journal is erased"):
-        capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
-    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
-    held = {at: bench.generation(at).through_byte for at in bench.sources(device="bench")}
-    failed: list[NotCaptured] = []
-    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
-    assert not capture_all(bench, harnesses=[pi_roam.HARNESS], force=True, failed=failed)
-    assert {each.path for each in failed} == {roam.path, copy}
-    assert {at: bench.generation(at).through_byte for at in bench.sources(device="bench")} == held
     assert here in spread_erasures(laptop).held_by  # what bench's named, nobody knows
+    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
+    monkeypatch.undo()
+    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
+    for says in ("", "said since"):
+        if says:
+            roam.ask(agent, says)
+        assert len(capture_all(bench, harnesses=[pi_roam.HARNESS], force=True)) == 2
+        spread_erasures(bench)
+        journals = [at for at in bench.sources(device="bench") if at.source.count("/") == 1]
+        shown = repr([assemble(reconstruct_bundle(bench, pi_roam.HARNESS, at).bundle) for at in journals])
+        assert len(journals) == 2 and says in shown and "TOP_SECRET" not in shown and "more" not in shown
 
 
 def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:
@@ -1431,6 +1629,11 @@ def _exchange_store(root: Path, device: str, *lines: bytes) -> Store:
     return store
 
 
+def _packed(store: Store) -> dict[str, bytes]:
+    """Every chunk in its vault or on its way there, packed."""
+    return {path.stem: path.read_bytes() for path in store.vault.parent.rglob("*.zst")}
+
+
 def _files(store: Store) -> dict[str, bytes]:
     root = store.vault.parent
     return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
@@ -1467,17 +1670,52 @@ def test_exchange_restores_a_lost_machine_and_never_joins_two_histories(tmp_path
         pull(again, hub)
 
 
-def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) -> None:
+def test_a_log_that_says_something_else_on_the_server_holds_no_other_back(tmp_path: Path) -> None:
+    """It stays there as it is, also when it is erased here: the lines that are erased are others there. What else is
+    new goes, erasures and tags too, and each time it is said which log did not."""
+    hub, ref = _exchange_store(tmp_path, "hub"), "session:claude_code/s"
+    push(_exchange_store(tmp_path / "before", "laptop", b"something else\n"), hub)
+    laptop, log = _exchange_store(tmp_path, "laptop", b"one\n"), tmp_path / "laptop" / "s.jsonl"
+    log.write_bytes(b"one\ntwo\nthree\n")
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture("claude_code/s", log, force=True)
+    vault.capture("claude_code/t", log, force=True)
+    vault.put("claude_code/s/facts.json", b"{}")
+    append_annotation(laptop.annotations, "laptop", target=ref, tag="keep", state="present", by="me")
+    was = hub.held("laptop")
+    for again in (False, True):
+        erase_source(vault, Address("laptop", "claude_code/s", 1, 2 if again else 1), reason="mine")
+        erase_source(vault, Address("laptop", "claude_code/t", 1, 2 if again else 1), reason="mine")
+        moved = push(laptop, hub)
+        assert [(left.device, left.log, type(left.why)) for left in moved.left_out] == [
+            ("laptop", log_of("claude_code/s"), Diverged)
+        ]
+        assert moved.sessions == (not again) and hub.said("laptop", ANNOTATIONS) == laptop.said("laptop", ANNOTATIONS)
+        there = Reader(hub.vault)
+        assert [line.data for line in there.lines(Address("laptop", "claude_code/s"))] == [b"something else\n"]
+        assert [line.data for line in there.lines(Address("laptop", "claude_code/t"))] == [
+            None,
+            None if again else b"two\n",
+            b"three\n",
+        ]
+    assert {log: held for log, held in hub.held("laptop").items() if "/s" in log} == was
+    assert push(laptop, hub).size == 0
+
+
+@pytest.mark.parametrize("instead", [None, b"no zstd", rawcask_zstd.compress(b"another text\n")])
+def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path, instead: bytes | None) -> None:
+    """Whether its file is gone or damaged, and it is taken in once that is mended."""
     hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
     log = tmp_path / "laptop" / "t.jsonl"
     log.write_bytes(b"three\n")
     Vault(laptop.vault, "laptop").capture("claude_code/t", log, force=True)
     lost = next(p for p in laptop.vault.glob("chunks/*/*.zst") if b"three" in rawcask_zstd.decompress(p.read_bytes()))
     kept = lost.read_bytes()
-    lost.unlink()
+    lost.unlink() if instead is None else lost.write_bytes(instead)
     for _ in range(2):
         (left,) = push(laptop, hub).left_out
         assert left[:2] == ("laptop", "sources/claude_code/t.jsonl") and isinstance(left.why, Unexplained)
+        assert "laptop: " in str(left.why) and "sources/claude_code/t.jsonl" in str(left.why)
         assert list(hub.held("laptop")) == ["sources/claude_code/s.jsonl"]
     lost.write_bytes(kept)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
@@ -1486,7 +1724,8 @@ def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) 
 def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> None:
     """A chunk of 32 MB that packs to 1 kB, named once by each of three logs: each may be read, and is read a piece at
     a time. Together they say too much for one parcel, so the sender hands them over one by one. A log that names the
-    chunk over and over is left out, by a server and by a machine that pulls alike, and what else there is goes over."""
+    chunk over and over is left out, by a server and by a machine that pulls alike, and so is one that is said to be
+    read from as much where it had two lines; what else there is goes over."""
     text = bytes(32 << 20)
     sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
     evil, laptop = _exchange_store(tmp_path, "evil", b"one\n"), _exchange_store(tmp_path, "laptop", b"two\n")
@@ -1508,6 +1747,18 @@ def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> N
     hub.stage(evil.chunks(first.chunks))
     with pytest.raises(TooLarge, match="over and over"):
         hub.receive("evil", replace(first, tails=tuple(t for t in first.tails if "bomb" not in t.log)))
+
+    (path := tmp_path / "cut.jsonl").write_bytes(b"one\ntwo\n")
+    cut = Vault(evil.vault, "evil").capture("claude_code/cut", path, force=True).address
+    erase_source(Vault(evil.vault, "evil"), replace(cut, line=1))
+    stand_in = b"\n" + text + b"\n"
+    sha = hashlib.sha256(stand_in).hexdigest()
+    (evil.vault / "chunks" / sha[:2]).mkdir(parents=True, exist_ok=True)
+    (evil.vault / "chunks" / sha[:2] / f"{sha}.zst").write_bytes(rawcask_zstd.compress(stand_in))
+    chosen = {"v": 1, "when": "2026-12-22T10:00:00Z", "at": f"{cut}:1", "sha256": sha, "bytes": len(stand_in)}
+    with (evil.vault / "stand-ins.jsonl").open("a") as fh:
+        fh.write(json.dumps(chosen) + "\n")
+    del stand_in
     tracemalloc.start()
     try:
         moved = push(evil, hub), pull(laptop, evil)
@@ -1516,60 +1767,93 @@ def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> N
         tracemalloc.stop()
     assert most < len(text) / 4
     for store, by in zip((hub, laptop), moved, strict=True):
-        (left,) = by.left_out
-        assert left[:2] == ("evil", "sources/opencode/bomb.jsonl") and isinstance(left.why, TooLarge)
-        assert "31.2 GB" in str(left.why)
-        assert set(evil.held("evil")) - set(store.held("evil")) == {left.log}
+        left = {log: why for _, log, why in by.left_out}
+        bomb = left["sources/opencode/bomb.jsonl"]
+        assert isinstance(bomb, TooLarge) and "31.2 GB" in str(bomb)
+        assert isinstance(left["sources/claude_code/cut.jsonl"], Unexplained)
+        assert set(evil.held("evil")) - set(store.held("evil")) == set(left) and len(left) == 2
 
 
-def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
+def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whoever may push can send chunks and no log that names them. The oldest go when there are too many, so those of
-    others still go over; and a log that needs more than may wait is left out by itself."""
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+    """The oldest go when too many chunks wait, so those that others sent and no log came for keep nobody out."""
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20 << 16)
     laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "hub")
     vault, log = Vault(laptop.vault, "laptop"), tmp_path / "noise.jsonl"
     for name, lines in (("before", 10), ("much", 40), ("then", 10)):
         log.write_bytes(b"".join(os.urandom(500).hex().encode() + b"\n" for _ in range(lines)))
         vault.capture(f"claude_code/{name}", log, target=1000, force=True)
         log.unlink()
-
-    def waiting() -> dict[str, int]:
-        return {path.stem: path.stat().st_size for path in tmp_path.glob("hub/vault-incoming/*")}
-
-    def stage(sha256: str, packed: bytes, at: int) -> str:
-        hub.stage([(sha256, packed)])
-        os.utime(tmp_path / "hub" / "vault-incoming" / f"{sha256}.zst", (at, at))
-        return sha256
-
-    sent: list[str] = []
-    for n, noise in enumerate(os.urandom(3000) for _ in range(12)):
-        sent.append(stage(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise), n))
-        assert set(waiting()) == set(sent[-6:]) and sum(waiting().values()) <= 20_000
-
-    arriving = hub.arriving(sent[0])
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
-    with pytest.raises(TooLarge, match="at once"):
-        for _ in range(64):
-            arriving.write(bytes(1 << 20))
-    arriving.discard()
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+    noise = [os.urandom(3000) for _ in range(30)]
+    hub.stage((hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)) for text in noise)
 
     moved = push(laptop, hub)
     assert [left.log for left in moved.left_out] == ["sources/claude_code/much.jsonl"]
-    assert isinstance(moved.left_out[0].why, TooLarge) and sum(waiting().values()) <= 20_000
+    assert isinstance(moved.left_out[0].why, TooLarge)
     assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 23)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
 
-    # One that was taken in takes no room, and tidy() has to find it when its log did not come after all.
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
-    taken_in = next(hub.vault.glob("chunks/*/*.zst"))
-    stage(taken_in.stem, taken_in.read_bytes(), 0)
-    for noise in (os.urandom(3000) for _ in range(12)):
-        hub.stage([(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise))])
-    assert taken_in.stem in waiting()
+
+@pytest.mark.parametrize("what", ["a log in the way", "a log that was faster", "an erasure", "a step that was stopped"])
+def test_what_others_do_clears_away_no_chunk_that_waits_but_an_erased_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Or one machine could have another send its chunks again for ever. What is refused is owed nothing."""
+    hub, waiting = _exchange_store(tmp_path, "hub", b"own\n"), tmp_path / "hub" / "vault-incoming"
+    laptop, bench = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "bench", b"SECRET\n")
+    secret = Address("bench", "claude_code/s")
+    if what != "a log that was faster":
+        push(bench, hub)
+    hub.stage((_packed(laptop) | _packed(bench)).items())
+    erased = _packed(bench).keys()
+    if what in ("a log in the way", "a log that was faster"):
+        erased, again = set(), _exchange_store(tmp_path / "again", "bench")  # rawcask would not have both in one vault
+        log = tmp_path / "below.jsonl"
+        log.write_bytes(b"two\n")
+        Vault(again.vault, "bench").capture(f"{secret.source}.jsonl/below", log, force=True)
+        (parcel,) = again.parcels("bench", {})
+        hub.stage(again.chunks(parcel.chunks))
+        note = Owing.note
+
+        def noted(owing: Owing, sent: Mapping[Address, str]) -> None:
+            assert what == "a log that was faster"
+            note(owing, sent)
+            monkeypatch.undo()
+            push(bench, hub)
+
+        monkeypatch.setattr(Owing, "note", noted)
+        with pytest.raises(ExchangeError, match="cannot be kept"):
+            hub.receive("bench", parcel)
+        assert not set(parcel.chunks) & {path.stem for path in (hub.vault / "chunks").rglob("*.zst")}
+    elif what == "an erasure":
+        erase_source(Vault(bench.vault, "bench"), secret)
+        push(bench, hub)
+    else:
+        erase_source(Vault(hub.vault, "hub"), secret)
+        (waiting / "left.owed").touch()
+        hub.tidy()
+    assert not list(waiting.glob("*.owed")) and _packed(laptop).keys() <= {path.stem for path in waiting.iterdir()}
+    assert not erased & _packed(hub).keys()
+
+
+def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:
+    """Together they may be more than fits in memory: whoever is at the other end says how large they are."""
+    laptop, hub = _exchange_store(tmp_path, "laptop"), _exchange_store(tmp_path, "hub")
+    log = tmp_path / "s.jsonl"
+    log.write_bytes(b"".join(os.urandom(500).hex().encode() + b"\n" for _ in range(20)))
+    Vault(laptop.vault, "laptop").capture("claude_code/s", log, target=1000, force=True)
+    given = list[str]()
+
+    class Watched(Store):
+        def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+            for sha in sha256s:
+                assert {path.stem for path in tmp_path.glob("hub/vault-incoming/*")} == set(given)
+                yield from super().chunks([sha])
+                given.append(sha)
+
+    assert push(Watched(laptop.vault, laptop.annotations, "laptop"), hub).logs and len(given) == 20
 
 
 @pytest.mark.parametrize("over", [0, 1])
@@ -1638,6 +1922,29 @@ def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> Non
     push(laptop, hub)
     assert hub.held("laptop") == laptop.held("laptop")
     assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None, b"three\n"]
+
+
+@pytest.mark.parametrize("backup", ["an older one", "none"])
+def test_a_server_that_is_put_back_hears_again_of_what_it_erased_itself(tmp_path: Path, backup: str) -> None:
+    """The machines have the server's erasures from it, and say them under their own names, as nobody may write under
+    the server's. Once is enough, and what no machine erased stays."""
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+    push(laptop, hub)
+    if backup == "an older one":
+        shutil.copytree(hub.vault, tmp_path / "backup")
+    source = Address("laptop", "claude_code/s", 1)
+    erase_source(Vault(hub.vault, "hub"), replace(source, line=2), reason='by "ada"')
+    pull(laptop, hub)
+    shutil.rmtree(hub.vault)
+    if backup == "an older one":
+        shutil.copytree(tmp_path / "backup", hub.vault)
+
+    assert push(laptop, hub).left_out == ()
+    assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None]
+    assert not any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+    assert not (hub.vault / "devices" / "hub").exists()
+    pull(laptop, hub)
+    assert push(laptop, hub) == pull(laptop, hub) == Moved()
 
 
 def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_path: Path) -> None:
@@ -1733,32 +2040,265 @@ def test_exchange_joins_the_tags_of_a_machine_that_is_spelled_two_ways(tmp_path:
     assert pull(new, hub) == pull(mac, hub) == push(mac, hub) == Moved()
 
 
-def test_exchange_leaves_nothing_of_one_that_was_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chunk is taken in before the log that names it. Killed between the two, nothing names it, and what it says may
-    be erased before the log ever comes: the first exchange an hour later does away with it."""
-    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
-
-    def killed() -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(os, "sync", killed)
-    with pytest.raises(KeyboardInterrupt):
-        push(laptop, hub)
-    monkeypatch.undo()
-
-    def left() -> list[Path]:
-        zsts = hub.vault.parent.rglob("*.zst")
-        return [p for p in zsts if b"SECRET" in rawcask_zstd.decompress(p.read_bytes())]
-
-    assert len(left()) == 2 and not hub.held("laptop")
-    hub.tidy()
-    assert len(left()) == 2  # an exchange that is still going on needs them
-    for path in left():
-        os.utime(path, (0, 0))
-    hub.tidy()
-    assert not left()
+def test_a_log_comes_after_the_erasure_that_says_what_is_gone_from_it(tmp_path: Path) -> None:
+    """What stands in for an erased text is named by one machine, and the erasure may be another's, which comes last.
+    Taken in before that, nothing would need it, and the next sweep would take it away."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n", b"two\n"), _exchange_store(tmp_path, "hub")
     push(laptop, hub)
-    assert hub.held("laptop") == laptop.held("laptop") and len(left()) == 1
+    vaults = {name: Vault(hub.vault, name) for name in ("bench", "mac", "zoe")}
+    other = tmp_path / "other.jsonl"
+    other.write_bytes(b"of the bench\n")
+    vaults["bench"].capture("claude_code/other", other, force=True)
+    vaults["zoe"].erase(Address("laptop", "claude_code/s", 1, 2), reason="")
+    vaults["mac"].erase(Address("bench", "claude_code/other", 1, 1), reason="")
+    erased, stands_in = hub.said("zoe", ERASURES)
+    (hub.vault / "devices" / "zoe" / ERASURES).write_bytes(erased)
+    (hub.vault / "devices" / "laptop" / ERASURES).write_bytes(stands_in)
+    new = _exchange_store(tmp_path / "new", "new")
+    assert pull(new, hub).left_out == () and new.held("laptop") == hub.held("laptop")
+    lines = Reader(new.vault).lines(Address("laptop", "claude_code/s"))
+    assert [line.data for line in lines] == [b"one\n", None, b"two\n"]
+
+
+_ALL_OF_IT = {"lines": 99, "first_byte": 0, "bytes": 99}
+_YET_TO_COME = [  # of a log with two lines, and of one that is not there
+    {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/claude_code/{at}", **lines, "reason": ""}
+    for at, lines in (
+        ("s@2:1", _ALL_OF_IT),
+        ("s@1:1", _ALL_OF_IT),
+        ("s@1", {}),
+        ("t@1:1", _ALL_OF_IT),
+        ("t@1", {}),
+    )
+]
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+def test_what_is_yet_to_come_no_server_and_no_machine_erases(tmp_path: Path, pushed: bool) -> None:
+    """Such an erasure takes what there is. What a machine captures later passes over all the numbers that it names, be
+    it pulled from a server or pushed to one that captures too."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    push(laptop, hub)
+    lies = b"".join(json.dumps(record).encode() + b"\n" for record in _YET_TO_COME)
+    if pushed:
+        where = {"vault_dir": laptop.vault, "annotations_dir": laptop.annotations, "accounts_dir": tmp_path}
+        parcel = parcel_to_json(Parcel((Tail(ERASURES, Held.of(b""), lies),)))
+        SyncDesk(**where, device="laptop").receive(None, "bench", parcel)
+    else:
+        (hub.vault / "devices" / "hub").mkdir()
+        (hub.vault / "devices" / "hub" / ERASURES).write_bytes(lies)
+        assert pull(laptop, hub).not_erased == 0
+    log, vault = tmp_path / "laptop" / "s.jsonl", Vault(laptop.vault, "laptop")
+    log.write_bytes(b"one\ntwo\nthree\n")
+    for source, reads in (
+        ("claude_code/s", [None, None, b"three\n"]),
+        ("claude_code/t", [b"one\n", b"two\n", b"three\n"]),
+    ):
+        vault.capture(source, log, force=True)
+        assert [line.data for line in vault.lines(Address("laptop", source))] == reads
+        push(laptop, hub)
+        assert [line.data for line in Reader(hub.vault).lines(Address("laptop", source))] == reads
+
+
+def test_a_server_for_some_projects_erases_nothing_that_it_was_not_sent(tmp_path: Path) -> None:
+    """Nor does it say what else a log said: that is what stands in for a text that is erased."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    work, log = _exchange_store(tmp_path, "work"), tmp_path / "laptop" / "s.jsonl"
+
+    def read(source: str) -> list[bytes | None]:
+        return [line.data for line in Reader(laptop.vault).lines(Address("laptop", source))]
+
+    push(laptop, hub)
+    push(laptop, work, Chosen(frozenset({("laptop", "claude_code/s")}), frozenset(), frozenset(), frozenset()))
+    (work.vault / "devices" / "work").mkdir()
+    lies = b"".join(json.dumps(record).encode() + b"\n" for record in _YET_TO_COME)
+    (work.vault / "devices" / "work" / ERASURES).write_bytes(lies)
+    took = pull(laptop, work, sent_some="work")
+    assert (took.not_erased, took.erased) == (3, ())  # what it says of no log that is here is left
+    log.write_bytes(b"one\ntwo\nthree\n")
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture("claude_code/s", log, force=True)
+    vault.capture("claude_code/t", log, force=True)
+    assert read("claude_code/s") == read("claude_code/t") == [b"one\n", b"two\n", b"three\n"]
+
+    records, forged = work.vault / "devices" / "work" / ERASURES, tmp_path / "forged"
+    records.unlink()
+    erase_source(Vault(work.vault, "work"), Address("laptop", "claude_code/s", 1, 1), reason="mine", settle=False)
+    forged.write_bytes(b"\nFORGED\n")
+    Vault(work.vault, "bench").capture("claude_code/forged", forged, force=True)  # so the laptop has that text too
+    *others, stands_in = map(json.loads, records.read_bytes().splitlines())
+    stands_in |= {"replacement": hashlib.sha256(forged.read_bytes()).hexdigest()}
+    records.write_text("".join(json.dumps(record) + "\n" for record in [*others, stands_in]))
+    assert [json.loads(line)["reason"] for _, line in pull(laptop, work, sent_some="work").erased] == ["mine"]
+    assert read("claude_code/s") == [None, b"two\n", b"three\n"] and "replace" in stands_in
+    # Said once more, by another server, nothing more goes by it
+    (hub.vault / "devices" / "hub").mkdir()
+    (hub.vault / "devices" / "hub" / ERASURES).write_bytes(records.read_bytes().splitlines(keepends=True)[0])
+    assert pull(laptop, hub).erased == ()
+    log.write_bytes(b"four\n")
+    assert Vault(laptop.vault, "laptop").capture("claude_code/s", log, force=True).address.generation == 2
+    assert read("claude_code/s") == [b"four\n"]
+
+
+def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_its_own_word(tmp_path: Path) -> None:
+    """It may erase what it was sent, and tag it. But nobody else is to take that for what the other machine said, the
+    server least that gets everything. What that machine itself says there comes beside it."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    work, ref = _exchange_store(tmp_path, "work"), "session:claude_code/s"
+    push(laptop, work, chosen := Chosen({("laptop", "claude_code/s")}, {ref}))
+    erase_source(Vault(work.vault, "desk"), Address("laptop", "claude_code/s", 1, 1), reason="mine", settle=False)
+    seen = AnnotationEvent(ref, "seen", "present", "2026-12-22T10:00:00Z", "ada")
+    append_annotations(work.annotations, "desk", [seen])
+    told = {log: work.said("desk", log)[:1] for log in (ERASURES, ANNOTATIONS)}
+    assert [device for device, _ in pull(laptop, work, sent_some="work").erased] == ["work"]
+    assert {log: laptop.said("work", log)[:1] for log in told} == told and not laptop.held("desk")
+    assert pull(laptop, work, sent_some="work") == Moved()
+    push(laptop, work, chosen)
+    assert not {*told[ERASURES], *laptop.said("work", ERASURES)}.intersection(work.said("laptop", ERASURES))
+    push(laptop, hub)
+    assert hub.said("work", ERASURES) == laptop.said("work", ERASURES) and not hub.held("desk")
+
+    (hub.vault / "devices" / "desk").mkdir()
+    (hub.vault / "devices" / "desk" / ERASURES).write_bytes(told[ERASURES][0])
+    assert pull(laptop, hub).erased == () and laptop.said("desk", ERASURES) == told[ERASURES]
+
+    # In the name of this machine it says nothing, but on a new disk; and what it gave back then is no lie later.
+    append_annotations(work.annotations, "laptop", [replace(seen, tag="mine")])
+    assert pull(laptop, work, sent_some="work").in_our_name == 1
+    shutil.rmtree(tmp_path / "laptop")
+    new = _exchange_store(tmp_path / "new", "laptop")
+    assert pull(new, work, sent_some="work").in_our_name == 0 and len(new.said("work", ANNOTATIONS)) == 2
+    log = tmp_path / "t.jsonl"
+    log.write_bytes(b"three\n")
+    Vault(new.vault, "laptop").capture("claude_code/t", log, force=True)
+    assert pull(new, work, sent_some="work") == Moved() and not new.said("laptop", ANNOTATIONS)
+
+
+@pytest.mark.parametrize("killed", [True, False])
+@pytest.mark.parametrize("what", ["a log", "a log once more", "a log that is cut", "an erasure", "erasing it here"])
+def test_what_a_step_that_was_stopped_owes_is_done_by_the_next_to_come_by(
+    tmp_path: Path, what: str, killed: bool
+) -> None:
+    """A server is killed, or fails, at every single thing that it does with a file: while it takes in a log, one with a
+    line that was erased there or here meanwhile, or an erasure, or erases something itself. The next that comes, be it
+    the same parcel again, a push, an exchange that begins or an index brought up to date, comes to a store that nobody
+    has cleared up. It leaves nothing there of a text that is erased, or that no log says; and what is left of a log is
+    read as its sender does, whatever else is said to stand in for it."""
+    start, source, texts = tmp_path / "start", "claude_code/s", [b"SECRET\n", b"one\n", b"SECOND\n", b"two\n"]
+    hub, laptop = _exchange_store(start, "hub"), _exchange_store(start, "laptop")
+    (log := tmp_path / "s.jsonl").write_bytes(b"".join(texts))
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture(source, log, target=10, force=True)
+    Vault(hub.vault, "hub")
+    secret = Address("laptop", source, 1, 1)
+    first, second = vault.generation(replace(secret, line=None)).chunks
+
+    def sent(theirs: Mapping[str, Held]) -> tuple[Parcel, dict[str, bytes]]:
+        (parcel,) = laptop.parcels("laptop", theirs)
+        return parcel, dict(laptop.chunks(parcel.chunks))
+
+    def erase(laptop: Store = laptop) -> None:
+        """What another device says of it comes first: that the rest of the log stands in for this part of it."""
+        lie = {"v": 1, "when": "2026-12-22T10:00:00Z", "replace": str(secret), "original": first.sha256}
+        with (laptop.vault / "devices" / "laptop" / ERASURES).open("a") as fh:
+            fh.write(json.dumps({**lie, "replacement": second.sha256}) + "\n")
+        erase_source(Vault(laptop.vault, "laptop"), secret)
+
+    (parcel, chunks), was = sent({}), _packed(laptop)
+    if what in ("a log once more", "an erasure", "erasing it here"):
+        push(laptop, hub)
+    if what == "a log once more":
+        erase_source(Vault(hub.vault, "hub"), secret)
+    elif what in ("an erasure", "a log that is cut"):
+        erase()
+        parcel, chunks = sent(hub.held("laptop"))
+    if what == "an erasure":
+        hub.stage(was.items())  # as an exchange does that is still going on
+    came_to = Counter[str]()
+    for step in itertools.count(1):
+        root = tmp_path / str(step)
+        shutil.copytree(start, root)
+        hub, laptop = (Store(root / name / "vault", root / name / "tags", name) for name in ("hub", "laptop"))
+
+        def step_of_it(hub: Store = hub) -> None:
+            if what == "erasing it here":
+                erase_source(Vault(hub.vault, "hub"), secret)
+                return
+            while lacking := hub.receive("laptop", parcel):
+                hub.stage((sha, chunks[sha]) for sha in lacking)
+
+        if not stopped_at(step, hub.vault.parent, step_of_it, killed=killed):
+            break
+        if what == "a log":
+            erase(laptop)
+        then = ["the same", "a push", "an exchange", "the index"][step % 4]
+        came_to[then] += 1
+        hub = Store(hub.vault, hub.annotations, "hub")
+        folders = {"vault_dir": hub.vault, "annotations_dir": hub.annotations, "device": "hub"}
+        if then != "the same":
+            for path in hub.vault.with_name("vault-incoming").glob("*"):
+                os.utime(path, (0, 0))  # an hour later: until then it is not known whether a log still comes
+        if then == "the same":
+            step_of_it(hub)
+        elif then != "the index":
+            SyncDesk(**folders, accounts_dir=root / "none").devices(None)
+            assert then == "an exchange" or push(laptop, hub).left_out == ()
+        else:
+            others = {"index_path": root / "index.db", "vectors_dir": root / "vectors", "config_path": root / "none"}
+            update_index_of(CallContext(**folders, **others))
+
+        reader = Reader(hub.vault)
+        lines = [line.data for at in reader.sources() for line in reader.lines(at)]
+        assert lines in ([], texts, [None, *texts[1:]])
+        if then == "the same" or (then == "a push" and what != "erasing it here"):
+            assert lines and (lines[0] is None) == (what != "a log" or then != "the same"), (step, then)
+        there = any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+        assert there == (b"SECRET\n" in lines), (step, then)
+        if then != "the same":
+            assert not list(hub.vault.with_name("vault-incoming").glob("*")), (step, then)
+    assert min(came_to.values()) > 3 and len(came_to) == 4
+
+
+def test_what_is_owed_where_a_log_is_damaged_is_tried_once_an_exchange(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """To see that it still cannot be done takes a look at every log. It is done once that one is mended."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n"), _exchange_store(tmp_path, "hub")
+    bench = _exchange_store(tmp_path, "bench", b"two\n")
+    push(laptop, hub)
+    push(bench, hub)
+    (log,) = (hub.vault / "devices" / "bench" / "sources").rglob("s.jsonl")
+    whole = log.read_bytes()
+    log.write_bytes(b"{}\n")
+    erase_source(Vault(hub.vault, "hub"), Address("laptop", "claude_code/s", 1, 2))
+
+    tries = list[Path]()
+    settle = Vault.settle
+
+    def counted(vault: Vault, **asked: Any) -> tuple[str, ...]:
+        tries.extend([vault.root] if vault.root == hub.vault else [])
+        return settle(vault, **asked)
+
+    monkeypatch.setattr(Vault, "settle", counted)
+
+    def tried(work: Callable[[], object]) -> int:
+        tries.clear()
+        work()
+        return len(tries)
+
+    def send() -> None:
+        path = tmp_path / "more.jsonl"
+        path.write_bytes(os.urandom(8).hex().encode() + b"\n")
+        Vault(laptop.vault, "laptop").capture(f"claude_code/{path.read_text().strip()}", path, force=True)
+        assert push(laptop, hub).left_out == ()
+
+    def is_there() -> bool:
+        return any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+
+    assert [tried(work) for work in (send, send, hub.tidy, send, hub.tidy, send)] == [1, 0, 1, 0, 1, 0]
+    assert is_there()
+    log.write_bytes(whole)
+    assert tried(hub.tidy) == 1 and not is_there() and tried(hub.tidy) == 0
 
 
 def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Path) -> None:
@@ -1785,25 +2325,9 @@ def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Pa
 
 
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
-    repo = tmp_path / "git_proj"
-    repo.mkdir()
-    git_env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "t@example.com",
-    }
-    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "remote", "add", "origin", "git@example.com:team/proj.git"],
-        check=True,
-        capture_output=True,
-    )
+    repo = _repository(tmp_path / "git_proj", "git@example.com:team/proj.git")
     aider_file = repo / ".aider.chat.history.md"
     shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
-    subprocess.run(["git", "-C", str(repo), "add", ".aider.chat.history.md"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=git_env)
 
     # VS Code session pointing at the same git repo via workspace.json
     vs_root = tmp_path / "vs" / "workspaceStorage"
@@ -1825,7 +2349,7 @@ def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tm
     for item in res:
         h = aider.HARNESS if item.source.startswith("aider/") else vscode.HARNESS
         env = reconstruct_bundle(vault, h, item.address)
-        assert env.host_facts == HostFacts(git_remote="git@example.com:team/proj.git", branch="main", tz=tz)
+        assert env.host_facts == HostFacts("git@example.com:team/proj.git", "main", tz, str(repo))
 
     # Explicit identity_path override round-trips identically to open_file
     custom_id_path = "/canonical/team/proj/.aider.chat.history.md"

@@ -8,7 +8,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,10 +17,10 @@ from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
 
-from siftd.annotations import AnnotationEvent
+from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
-from siftd.capture.vault import erased_from
-from siftd.ids import canonical_sid, imported_ref, normalize_workspace_path, session_id, session_ref
+from siftd.capture.vault import erased_from, last_kept, received_logs
+from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
     AmbiguousPrefixError,
@@ -49,6 +49,7 @@ from siftd.index._query_detail import (
 from siftd.index._query_stats import (
     UnreadLog,
     build_ledger,
+    build_projects_list,
     build_stats,
     build_stats_economy,
     build_tags_list,
@@ -73,6 +74,7 @@ from siftd.index.changes import (
     parse_inc_state,
     parse_inc_states,
     source_fingerprints_from_state,
+    source_key,
     split_source_key,
 )
 from siftd.index.embedder import HOW_TO_SET_UP, EmbedderConfigError
@@ -87,11 +89,12 @@ from siftd.index.fingerprints import (
 )
 from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
-from siftd.index.rebuild import docs_without_vectors, refused_texts
+from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
+from siftd.index.projects import Facts, Placed, Said, place_all, places_over
+from siftd.index.rebuild import docs_without_vectors, refused_texts, tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
-from siftd.index.workspaces import project_names
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
 from siftd.paths import account_dirs, pricing_override_file
 from siftd.pricing import PricingTable, load_pricing_reference
@@ -113,9 +116,10 @@ __all__ = [
     "get_stats_economy",
     "get_workspace_detail",
     "list_conversations",
+    "list_projects",
     "list_tags",
     "list_workspaces",
-    "projects_of",
+    "places_of_running",
     "resolve_session_id",
     "search_index",
 ]
@@ -193,6 +197,41 @@ def require_none_newer(index_path: Path) -> None:
     leave_a_newer(index_path, own_stamp())
 
 
+def logs_not_in(index_path: Path, vault_dir: Path, device: str) -> tuple[int, int]:
+    """How many logs of ``vault_dir`` the index does not have as they are there, and how many it leaves out because
+    they cannot be read. ``device`` is this machine's name.
+
+    An index that a newer siftd made has nothing that came since, whatever is captured: :class:`NewerIndexError`.
+    IndexUnavailableError when the index could not note what it was made from, and so cannot say.
+    Somebody waits for the answer, so each log is looked at, which takes a second for some thousands, only where the
+    vault was told of something since the index was made from it, or it was made from another.
+    """
+    with ro_connection(index_path) as conn:
+        meta = read_index_meta(conn)
+        unread = {source_key(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
+    if newer := newer_index(meta, own_stamp()):
+        raise newer
+    if _is_made_of(meta, vault_dir) and meta.get("vault_as_of") == str(last_kept(vault_dir)):
+        return 0, len(unread)
+    if (state := parse_inc_state(meta.get(inc_state_key(None)))) is None:
+        raise IndexUnavailableError(_UNNOTED)
+    noted = source_fingerprints_from_state(state["sources"])
+    there = scan_vault_fingerprints(vault_dir, device=device).fingerprints
+    return sum(noted.get(key) != now for key, now in there.items() if key not in unread), len(unread)
+
+
+def _is_made_of(meta: Mapping[str, str], vault_dir: Path) -> bool:
+    return json.loads(meta["build_stamp"])["vault_key"] == str(vault_dir.resolve())
+
+
+def is_made_of(index_path: Path, vault_dir: Path) -> bool:
+    """Whether this siftd's index stands there, with the logs of ``vault_dir`` as this machine's own."""
+    with contextlib.suppress(IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+        with ro_connection(index_path) as conn:
+            return _is_made_of(read_index_meta(conn), vault_dir)
+    return False
+
+
 def get_index_state(index_path: Path) -> IndexState:
     """Look at the index, whatever stands there. IndexBusyError alone is raised: then nobody can say."""
     if not index_path.is_file():
@@ -235,6 +274,7 @@ def _tag_pattern(tag: str) -> str:
 def _build_session_filters(
     *,
     owner: str | None = None,
+    project: str | None = None,
     workspace: str | None = None,
     workspace_id: str | None = None,
     model: str | None = None,
@@ -266,6 +306,7 @@ def _build_session_filters(
         params.extend((f"%{model}%", f"%{model}%"))
     for sql, val in (
         ("s.owner = ?", owner),
+        ("s.project = ?", project),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
         (
@@ -315,8 +356,8 @@ _CATALOG = (
     "s.id, s.owner, s.workspace_id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, "
     "s.preamble, s.title, s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, "
     "s.error_count, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, "
-    "s.cache_write_1h, s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, "
-    "e.cost_cache_write, e.cost_output, e.cache_dividend"
+    "s.cache_write_1h, s.reasoning_tokens, s.project, s.received, s.source_device, e.cost, "
+    "e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, e.cache_dividend"
 )
 
 
@@ -325,6 +366,7 @@ def _list_conversations_conn(
     *,
     owner: str | None = None,
     n: int = 50,
+    project: str | None = None,
     workspace: str | None = None,
     workspace_id: str | None = None,
     model: str | None = None,
@@ -350,6 +392,7 @@ def _list_conversations_conn(
         raise ValueError("fields 'touched' says what was done to a file: name it in 'file' or 'wrote'")
     clauses, params = _build_session_filters(
         owner=owner,
+        project=project,
         workspace=workspace,
         workspace_id=workspace_id,
         model=model,
@@ -407,7 +450,7 @@ def _list_conversations_conn(
         )
         return found if ids_json or everything else (r for r in found if r[0] in ids)
 
-    folders = {wid: (name, remote) for wid, name, remote in cur.execute("SELECT id, name, git_remote FROM workspaces")}
+    remotes = dict(cur.execute("SELECT id, git_remote FROM workspaces").fetchall())
     tags_by_sid: dict[str, list[str]] = {}
     for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
         tags_by_sid.setdefault(sid, []).append(name)
@@ -475,14 +518,14 @@ def _list_conversations_conn(
         sid, whose, workspace_id, workspace_path, model_name, started, prompts, responses, total,
         preamble, title, opening, harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
-        reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
+        reasoning, project, received, device, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
-        project, remote = folders.get(workspace_id, (None, None))
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
             "project": project,
+            **came_from({"received": received, "source_device": device}),
             "model": model_name,
             "started_at": started,
             "prompts": prompts,
@@ -505,7 +548,7 @@ def _list_conversations_conn(
             item["title"] = title
         if with_harness and harness_name:
             item["harness"] = harness_name
-        if with_remote and remote:
+        if with_remote and (remote := remotes.get(workspace_id)):
             item["git_remote"] = remote
         if lineage:
             if (parent := sub_parent.get(sid)) is not None:
@@ -548,6 +591,7 @@ def list_conversations(
     *,
     owner: str | None = None,
     n: int = 50,
+    project: str | None = None,
     workspace: str | None = None,
     workspace_id: str | None = None,
     model: str | None = None,
@@ -571,6 +615,7 @@ def list_conversations(
                 conn,
                 owner=owner,
                 n=n,
+                project=project,
                 workspace=workspace,
                 workspace_id=workspace_id,
                 model=model,
@@ -783,6 +828,7 @@ def search_index(
     mode: str = "auto",
     view: str = "conversations",
     n: int = 20,
+    project: str | None = None,
     workspace: str | None = None,
     model: str | None = None,
     harness: str | None = None,
@@ -843,6 +889,7 @@ def search_index(
     with ro_connection(index_path) as conn:
         clauses, params = _build_session_filters(
             owner=owner,
+            project=project,
             workspace=workspace,
             model=model,
             harness=harness,
@@ -905,10 +952,15 @@ def search_index(
             told = told_of(conn, {h.anchor for h, _ in best})
             best = [(h, {**said, **told.get(h.anchor, {})}) for h, said in best]
         sess_meta = {
-            str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["name"]}
+            str(r["id"]): {
+                "started_at": r["started_at"],
+                "workspace": r["workspace_path"],
+                "project": r["project"],
+                **came_from(r),
+            }
             for r in conn.execute(
-                "SELECT s.id, s.started_at, s.workspace_path, w.name FROM sessions s LEFT JOIN workspaces w "
-                "ON w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
+                "SELECT id, started_at, workspace_path, project, received, source_device FROM sessions "
+                "WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(sorted({h.doc for h, _ in best})),),
             )
         }
@@ -961,13 +1013,19 @@ _SUMS: Kept[dict[str, Any]] = Kept(16)
 
 
 def _summed(
-    index_path: Path, question: tuple[Any, ...], build: Callable[[sqlite3.Connection], dict[str, Any]]
+    index_path: Path,
+    question: tuple[Any, ...],
+    build: Callable[[sqlite3.Connection], dict[str, Any]],
+    *,
+    beside: Sequence[Path] = (),
 ) -> dict[str, Any]:
+    """``beside`` the index, the files that the answer is made from."""
+
     def make() -> dict[str, Any]:
         with ro_connection(index_path) as conn:
             return build(conn)
 
-    made_from = (file_identity(index_path), file_identity(pricing_override_file()))
+    made_from = tuple(map(file_identity, (index_path, pricing_override_file(), *beside)))
     return _SUMS.ask((str(index_path), *question), made_from, make)
 
 
@@ -1020,33 +1078,47 @@ def list_tags(
     return _summed(index_path, ("tags", visible), build)
 
 
+def list_projects(index_path: Path, *, name: str | None = None, owner: str | None = None) -> dict[str, Any]:
+    return _summed(
+        index_path, ("projects", name, owner), lambda conn: build_projects_list(conn, name=name, owner=owner)
+    )
+
+
 def list_workspaces(index_path: Path, *, n: int = 10000) -> dict[str, Any]:
     return _summed(index_path, ("workspaces", n), lambda conn: build_workspaces_list(conn, n=n))
 
 
-def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str, str | None]]:
-    """What the project of each folder of this machine is called, by all the archive knows of its folders, and the
-    folder's git remote; by their paths alone while there is no archive to ask. For sessions that are running and may
-    not be in it yet. An account's folders are on other machines, whatever they are called."""
+def places_of_running(
+    index_path: Path, running: Collection[Facts], *, annotations_dir: Path, device: str
+) -> dict[str, dict[str, Any]]:
+    """The project of each of this machine's ``running`` conversations by its reference, as the index has it, or would
+    have it if it were in there: by what people say, and by all that the archive knows of the folders. With it the git
+    remote, the tags that come with the project, and those that people have put on it or taken off (``said_tags``).
+    While there is no archive to ask, by what is said and the logs themselves."""
 
-    asked = {folder: normalize_workspace_path(folder) for folder in folders}
-
-    def placed(known: dict[str, str | None]) -> dict[str, Any]:
-        names = project_names({**dict.fromkeys(asked.values()), **known})
-        return {path: {"project": names[path], "git_remote": known.get(path)} for path in asked.values()}
-
-    def named(conn: sqlite3.Connection) -> dict[str, Any]:
-        return placed(
-            {
-                str(r["path"]): r["git_remote"]
-                for r in conn.execute("SELECT path, git_remote FROM workspaces WHERE owner IS NULL")
+    def placed(conn: sqlite3.Connection | None) -> dict[str, Any]:
+        here = facts_of(conn, None, device=device) if conn is not None else {}
+        ids = {session_id(one.ref): one for one in running}
+        events = tag_events(None, annotations_dir, (), server=device)
+        said, tagged = Said.of(events), fold_annotations(events)
+        places = place_all({**ids, **here}, said, lambda sids: touched_by_each(conn, sids) if conn else {}, only=ids)
+        told = {}
+        for sid, one in ids.items():
+            place, one = places[sid], here.get(sid, one)
+            said_tags = {tag: ev.state for (target, tag), ev in tagged.items() if tag and target == one.ref}
+            told[one.ref] = {
+                **project_fields(place, one.ref, account=None),
+                "git_remote": one.remote,
+                "project_tags": sorted(said.tags.get(place.project or "", ())),
+                "said_tags": said_tags,
             }
-        )
+        return told
 
-    places = placed({})
-    with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: name them once.
-        places = _summed(index_path, ("projects", *sorted(asked.values())), named)
-    return {folder: places[path] for folder, path in asked.items()}
+    logs = sorted(annotations_dir.glob("*.jsonl")) if annotations_dir.is_dir() else []
+    question = ("running", *sorted(running, key=lambda one: one.ref))
+    with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: place them once.
+        return _summed(index_path, question, placed, beside=logs)
+    return placed(None)
 
 
 _NO_PRICES = PricingTable(())
@@ -1138,39 +1210,82 @@ class CapturedLog:
     """What the index knows of one log that this machine captured."""
 
     source: str
-    #: The project of each conversation in it that something is said in. None where the index does not know, or knows it
-    #: from another copy of the log: that one may have been written in another folder. What was imported from siftd.db
-    #: is of the project its conversation is, whichever copy that goes by.
-    projects: tuple[str | None, ...]
+    #: Where each conversation in it is that something is said in. It is ``elsewhere`` that says so when the index goes
+    #: by another copy of the log, unless a person said it: that one may have been written in another folder. What was
+    #: imported from siftd.db is where its conversation is, whichever copy that goes by.
+    places: tuple[Placed, ...]
+    refs: tuple[str, ...]  # and the references of these
     current: bool  # whether that is what the vault holds of the log now, all of it: not of one that cannot be read
 
 
 @dataclass(frozen=True)
-class Placed:
-    """The project of a conversation of this machine's own index, and the folder and git remote it goes by."""
+class OwnConversation:
+    """A conversation of this machine's own index, for whoever sends some of them to a server."""
 
-    project: str | None
-    folder: str | None
-    remote: str | None
+    place: Placed
+    folder: str | None = None
+    remote: str | None = None
+    ran_in: frozenset[str] = frozenset()  # the references of the folders and repositories that a rule may name
+    given_by: frozenset[str] = frozenset()  # the servers that all there is of it here came from, by their names here
 
 
-def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[CapturedLog], dict[str, Placed]]:
-    """The logs that ``device``, this machine, holds in its vault, and where each conversation of the index is placed,
-    by the reference that tags name it by. A log that is erased altogether is left out.
+def _ran_in(one: Facts, place: Placed) -> frozenset[str]:
+    """What a rule for a conversation may be about, and the one that put it in ``place``. Where its log is from a server
+    that is sent some projects only, that would be what the server says."""
+    if one.elsewhere:
+        return frozenset()
+    rule = {place.at} if place.by == "place" and place.at is not None else set()
+    return frozenset({*places_over(one.folder, one.repository, one.remote), *rule})
+
+
+def _given_by(received: Mapping[tuple[str, str], str], sources: Mapping[str, Any]) -> dict[str, frozenset[str]]:
+    """The servers that are sent some projects only and that all there is here of a conversation came from, by its
+    reference: each conversation of which that can be said of any (:func:`received_logs`)."""
+    given_by: dict[str, frozenset[str]] = {}
+    for key, kept in sources.items() if received else ():
+        at, source = split_source_key(key)
+        servers = frozenset(name for name in (received.get((at, source)),) if name)
+        for ref in decode_source_entry(source, kept).refs:
+            given_by[ref] = given_by.get(ref, servers) & servers
+    return given_by
+
+
+def captured_logs(
+    index_path: Path, vault_dir: Path, annotations_dir: Path, device: str
+) -> tuple[list[CapturedLog], dict[str, OwnConversation]]:
+    """The logs that ``device``, this machine, holds in its vault, and each conversation of the index by the reference
+    that tags name it by. A log that is erased altogether is left out. Where they are goes by what people have said by
+    now, which the index may not have yet.
 
     IndexUnavailableError when the index could not note where its conversations came from: the next ingest does.
     """
+    said, received = Said.of(tag_events(None, annotations_dir, (), server=device)), received_logs(vault_dir)
     with ro_connection(index_path) as conn:
         record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
-        rows = conn.execute(
-            "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, w.name, w.path, w.git_remote "
-            "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
-        ).fetchall()
+        if (state := parse_inc_state(str(record[0]) if record else None)) is None:
+            raise IndexUnavailableError(_UNNOTED)
+        facts = facts_of(conn, None, device=device)
+        given_by = _given_by(received, state["sources"])
+        places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
+        rows = conn.execute("SELECT id, source_device, source_ref FROM sessions WHERE owner IS NULL").fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
-    placed = {str(row["ref"]): Placed(row["name"], row["path"], row["git_remote"]) for row in rows}
-    read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): row["name"] for row in rows}
-    if (state := parse_inc_state(str(record[0]) if record else None)) is None:
-        raise IndexUnavailableError(_UNNOTED)
+    placed = {
+        one.ref: OwnConversation(
+            places[sid],
+            one.folder,
+            one.remote,
+            _ran_in(one, places[sid]),
+            given_by.get(one.ref, frozenset()),
+        )
+        for sid, one in facts.items()
+    }
+    read_from = {(row[1], row[2], facts[str(row[0])].ref) for row in rows}
+
+    def place_in(source: str, ref: str) -> Placed:
+        place = placed[ref].place if ref in placed else Placed()
+        by_this = place.by == "said" or (device, source, ref) in read_from or imported_ref(source) is not None
+        return place if by_this or place.by is None else replace(place, by="elsewhere")
+
     logs = []
     for key, now in scan_vault_fingerprints(vault_dir, device=device).fingerprints.items():
         at, source = split_source_key(key)
@@ -1178,14 +1293,10 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
             continue
         entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
         if entry is None or not entry.erased or (at, source) in unread:
-            said = entry.refs if entry is not None and not entry.erased else ()
-            refs = [ref for ref in said if ref not in state["unsaid"]]
-            if imported_ref(source) is not None:
-                projects = tuple(placed[ref].project for ref in refs if ref in placed)
-            else:
-                projects = tuple(read_from.get((device, source, ref)) for ref in refs)
+            named = entry.refs if entry is not None and not entry.erased else ()
+            refs = tuple(ref for ref in named if ref not in state["unsaid"])
             current = entry is not None and entry.fingerprint == now and (at, source) not in unread
-            logs.append(CapturedLog(source, projects, current))
+            logs.append(CapturedLog(source, tuple(place_in(source, ref) for ref in refs), refs, current))
     return logs, placed
 
 

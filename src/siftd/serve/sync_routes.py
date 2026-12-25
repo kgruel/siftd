@@ -27,7 +27,7 @@ from siftd.surface.sync_desk import (
     refusal_to_json,
 )
 
-_SENT_WITHIN = 300.0  # seconds
+SENT_WITHIN, AT_LEAST = 300.0, 1 << 16  # seconds, and bytes a second that a large chunk may take longer for
 
 
 class Turns:
@@ -89,10 +89,10 @@ async def _json(request: Request) -> Any:
     """The body, read on another thread: a parcel is megabytes, and everybody else would wait. A machine that falls
     asleep while it sends one keeps its turn no longer than it would wait itself."""
     try:
-        async with asyncio.timeout(_SENT_WITHIN):
+        async with asyncio.timeout(SENT_WITHIN):
             body = await request.body()
     except TimeoutError as exc:
-        raise ExchangeError(f"the request did not arrive in {_SENT_WITHIN:.0f} s") from exc
+        raise ExchangeError(f"the request did not arrive in {SENT_WITHIN:.0f} s") from exc
     try:
         return await asyncio.to_thread(json.loads, body)
     except (ValueError, RecursionError) as exc:
@@ -159,14 +159,20 @@ def _pieces(file: BinaryIO) -> Iterator[bytes]:
 
 @put("/api/v1/sync/chunks/{sha256:str}", status_code=204, request_max_body_size=MAX_PACKED)
 async def sync_stage_route(request: Request, sync_desk: SyncDesk, turns: Turns, sha256: str) -> None:
+    """A chunk that a log will name. It has no turn to wait for, and takes nobody else's; one that is left half sent
+    takes room from the others of its account, and for so long only."""
     account = owner_filter(request, Access.SYNC)
     require_write(request)
     arriving = await asyncio.to_thread(sync_desk.arriving, account, sha256)
     try:
-        async for piece in request.stream():
-            await asyncio.to_thread(arriving.write, piece)
+        async with asyncio.timeout(SENT_WITHIN) as sent_by:
+            async for piece in request.stream():
+                await asyncio.to_thread(arriving.write, piece)
+                sent_by.reschedule((sent_by.when() or 0) + len(piece) / AT_LEAST)
         async with turns.of(account):
             await asyncio.to_thread(arriving.keep)
+    except TimeoutError as exc:
+        raise ExchangeError("the chunk did not arrive in time") from exc
     finally:
         arriving.discard()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -22,8 +23,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import rawcask._zstd as rawcask_zstd
 
 from siftd.annotations import read_annotations
+from siftd.cli import main
 from siftd.ids import session_id
 from siftd.index import index_write_lock
 from siftd.index import query as idx_query
@@ -628,6 +631,202 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     assert _run("erase", cap_addr, "-r", "verify-cleanup", "--json").returncode == 0
     r_rb2 = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
     assert r_rb2.returncode == 0 and json.loads(r_rb2.stdout)["sessions_indexed"] == 0
+
+
+def _claude_log(home: Path, sid: str, turns: int, *, agent: str | None = None) -> None:
+    """A log as Claude Code writes it into ``home``, which nobody writes to any more."""
+    folder = home / ".claude" / "projects" / "-work-alpha"
+    path = folder / sid / "subagents" / f"agent-{agent}.jsonl" if agent else folder / f"{sid}.jsonl"
+    who = {"sessionId": sid, "cwd": "/work/alpha", **({"agentId": agent, "isSidechain": True} if agent else {})}
+    name, lines = f"{sid}-{agent}" if agent else sid, []
+    for n in range(turns):
+        asks = {"role": "user", "content": f"{name} asks {n}"}
+        answers = {"id": f"{name}-m{n}", "role": "assistant", "model": "claude-sonnet-4-5"}
+        answers |= {"content": [{"type": "text", "text": f"{name} answers {n}"}]}
+        answers |= {"usage": {"input_tokens": 1000 + n, "output_tokens": 100}}
+        for kind, message, second in (("user", asks, 0), ("assistant", answers, 30)):
+            at = {"timestamp": f"2026-12-08T13:{n:02}:{second:02}Z", "uuid": f"{name}-{kind}-{n}"}
+            lines.append(json.dumps({"type": kind, **who, **at, "message": message}) + "\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(lines))
+    os.utime(path, (0, 0))
+
+
+@pytest.mark.serve
+@pytest.mark.slow
+def test_what_a_person_was_told_to_keep_is_all_that_siftd_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two machines of one person and a server, with the commands as they are typed. After each command siftd begins
+    again: with the index gone; from the backup, copied into an empty home as ``siftd db backup --help`` says; and on a
+    new machine that pulls. Each time it says what it said before of every conversation, its text, tags, project and
+    cost, and every count; and of what was erased nothing, on no disk. ``of_the_machine`` is what may be otherwise."""
+    secret = "made-up"
+    of_the_machine = {
+        "query": ["not_taken_in"],  # logs of the harnesses there
+        "stats": ["db_path", "db_size_bytes"],  # where the index is, and how many of its pages are free just now
+        "doctor": ["index", "last_runs"],  # and what siftd noted in siftd.log of how its last runs went
+    }
+    gone: set[str] = set()  # what was said and is erased
+
+    def siftd(place: str, *command: str) -> Any:
+        for name, folder in own_home(tmp_path / place).items():
+            monkeypatch.setenv(name, folder)
+        out, err = io.StringIO(), io.StringIO()
+        assert main([*command, "--json"], stdout=out, stderr=err) == 0, (place, command, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def data(place: str) -> Path:
+        return Path(own_home(tmp_path / place)["XDG_DATA_HOME"]) / "siftd"
+
+    def config(place: str, name: str = "config.toml") -> Path:
+        path = Path(own_home(tmp_path / place)["XDG_CONFIG_HOME"]) / "siftd" / name
+        path.parent.mkdir(exist_ok=True)
+        return path
+
+    def of(place: str, sid: str) -> str:
+        """The id a person copies from the list."""
+        (row,) = [r for r in siftd(place, "query", "-n", "0")["conversations"] if r["title"].startswith(f"{sid} ")]
+        return row["id"]
+
+    def says(place: str) -> Any:
+        said = {"query": siftd(place, "query", "-n", "0", "--set-aside"), "tags": siftd(place, "tag")}
+        said |= {what: siftd(place, what) for what in ("stats", "doctor")}
+        said |= {"search": siftd(place, "search", "answers", "-n", "50")}
+        said |= {row["id"]: siftd(place, "show", row["id"], "--full") for row in said["query"]["conversations"]}
+        for what, parts in of_the_machine.items():
+            for part in parts:
+                said[what].pop(part, None)
+        text = json.dumps(said)
+        assert [words for words in gone if words in text] == []
+        for chunk in data(place).rglob("*.zst"):
+            assert [words for words in gone if words.encode() in rawcask_zstd.decompress(chunk.read_bytes())] == []
+        return json.loads(text.replace(str(tmp_path / place), "~"))
+
+    def begins_again(place: str) -> None:
+        before = says(place)
+        for index in data(place).glob("index.db*"):
+            index.unlink()
+        siftd(place, "ingest", *(["--skip-capture"] if place == "hub" else []))
+        assert says(place) == before, "the index is gone"
+
+        siftd(place, "db", "backup", str(tmp_path / f"backup-{place}"))
+        restored = data("restored")
+        shutil.copytree(config(place).parent, config("restored").parent, dirs_exist_ok=True)
+        restored.mkdir()
+        for kept in (tmp_path / f"backup-{place}").iterdir():
+            if kept.name in ("vault", "annotations", "accounts"):
+                shutil.copytree(kept, restored / kept.name)
+            elif kept.name == "siftd.db":
+                shutil.copyfile(kept, restored / kept.name)
+        siftd("restored", "rebuild")
+        assert says("restored") == before, "from the backup"
+        shutil.rmtree(tmp_path / "restored")
+
+    def exchange() -> None:
+        for what in ("push", "pull"):
+            for place in ("laptop", "bench"):
+                siftd(place, "db", what, "home")
+        siftd("hub", "ingest", "--skip-capture")  # which the server does by itself, some seconds later
+
+    def pulls(place: str) -> None:
+        shutil.copytree(config(place).parent, config("new").parent, dirs_exist_ok=True)
+        config("new").write_text(config(place).read_text().replace(f'name = "{place}"', 'name = "new"'))
+        siftd("new", "db", "pull", "home")
+        assert says("new") == says(place), "on a new machine"
+        shutil.rmtree(tmp_path / "new")
+
+    def home(place: str) -> Path:
+        return Path(own_home(tmp_path / place)["HOME"])
+
+    def ingest_first() -> None:
+        for sid, turns, agent in (("both", 2, None), ("mine", 2, None), ("mine", 1, "a1")):
+            _claude_log(home("laptop"), sid, turns, agent=agent)
+        siftd("laptop", "ingest")
+
+    def the_other_ingests() -> None:
+        _claude_log(home("bench"), "both", 3)
+        _claude_log(home("bench"), "theirs", 2)
+        siftd("bench", "ingest")
+
+    def upgrade() -> None:
+        data("laptop").mkdir(exist_ok=True)
+        build_rich_v16_db(data("laptop") / "siftd.db")
+        siftd("laptop", "ingest")
+        begins_again("laptop")  # what siftd.db alone has is in the backup; no server hears of it before the import
+        siftd("laptop", "db", "import")
+
+    def put_the_old_database_away() -> None:
+        (data("laptop") / "siftd.db").unlink()
+        siftd("laptop", "ingest")
+
+    def a_log_goes_on() -> None:
+        _claude_log(home("laptop"), "mine", 4)
+        siftd("laptop", "ingest")
+
+    def the_harness_deletes_a_log() -> None:
+        (home("bench") / ".claude/projects/-work-alpha/theirs.jsonl").unlink()
+        siftd("bench", "ingest")
+
+    def erase(place: str, sid: str, *said: str) -> None:
+        siftd(place, "erase", of(place, sid), "--agents")
+        gone.update(said)
+
+    def erase_on_the_server() -> None:
+        request = urllib.request.Request(
+            f"{base}/api/v1/conversations/{of('hub', 'theirs')}/erase",
+            data=b"{}", headers={"Authorization": f"Bearer {secret}"},
+        )  # fmt: skip
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            assert answer.status == 200
+        gone.update({"theirs asks 0", "theirs answers 1"})
+
+    def the_erased_one_goes_on() -> None:
+        _claude_log(home("laptop"), "mine", 5)
+        siftd("laptop", "ingest")
+        assert "mine asks 4" in json.dumps(siftd("laptop", "show", of("laptop", "mine"), "--full"))
+
+    def prices_change() -> None:
+        price = {"name": '"claude-sonnet-4-5"', "provider": '"anthropic"', "input": 7, "output": 9}
+        config("laptop", "pricing.toml").write_text(
+            "[[model]]\n" + "".join(f"{name} = {value}\n" for name, value in price.items())
+        )
+        siftd("laptop", "ingest")
+
+    steps = (
+        ("laptop", ingest_first),
+        ("bench", the_other_ingests),
+        ("laptop", upgrade),
+        ("laptop", put_the_old_database_away),
+        ("laptop", lambda: siftd("laptop", "tag", of("laptop", "both"), "keep")),
+        ("bench", lambda: siftd("bench", "tag", of("bench", "theirs"), "keep")),
+        ("bench", lambda: siftd("bench", "tag", "rename", "keep", "kept")),
+        ("laptop", a_log_goes_on),
+        ("bench", the_harness_deletes_a_log),
+        ("bench", lambda: erase("bench", "mine", "mine asks 0", "mine answers 3", "mine-a1 asks 0")),
+        ("hub", erase_on_the_server),
+        ("laptop", lambda: erase("laptop", "First", "First pre-v13 prompt about vector embeddings")),
+        ("laptop", the_erased_one_goes_on),
+        ("laptop", prices_change),
+        ("laptop", lambda: siftd("laptop", "tag", "delete", "kept", "--force")),
+    )
+    config("hub").write_text(
+        f'[device]\nname = "hub"\n[serve.auth]\nstatic_token = "{secret}"\nidentity = "ada"\n'
+        'read_scopes = ["read"]\nwrite_scopes = ["write"]\n'
+    )
+    with _served(SIFTD_BIN, own_home(tmp_path / "hub")) as (base, _):
+        for place in ("laptop", "bench"):
+            config(place).write_text(
+                f'[device]\nname = "{place}"\n[sync.remotes.home]\npath = "{base}"\npush = "everything"\n'
+                f'[sync.remotes.home.auth]\ntoken = "{secret}"\n'
+            )
+        for place, does in steps:
+            does()
+            begins_again(place)
+            exchange()
+            for each in ("laptop", "bench"):
+                pulls(each)
+            begins_again("hub")
 
 
 @pytest.mark.slow

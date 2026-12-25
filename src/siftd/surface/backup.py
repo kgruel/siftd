@@ -18,14 +18,23 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from rawcask import Address, Reader, Vault, VaultError
 
-from siftd.annotations import format_utc_instant, read_annotations
-from siftd.capture.vault import RAN_OUT, classify_vault_source, parts_read, sync_lock
+from siftd.annotations import format_utc_instant, read_annotations, whole_lines
+from siftd.capture.exchange import source_of
+from siftd.capture.vault import (
+    RAN_OUT,
+    chunks_read,
+    classify_vault_source,
+    parts_read,
+    primary_of,
+    received_logs,
+    sync_lock,
+)
 from siftd.ids import account_folder
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
@@ -161,12 +170,6 @@ def _mark(marker: int, what: Mapping[str, object]) -> None:
     os.ftruncate(marker, len(data))
 
 
-def _whole_lines(path: Path) -> bytes:
-    """A log as far as its last whole line: its writer may be in the middle of the next one."""
-    data = path.read_bytes()
-    return data[: data.rfind(b"\n") + 1]
-
-
 def _there(path: Path) -> bool:
     """Whether ``path`` exists. Where nobody may look, that is not known, and an error."""
     try:
@@ -193,18 +196,26 @@ class _Logs:
     """The logs of a store that differ from their copies in the folder ``into``, each by its place there.
 
     A log only ever grows. So a copy that says something else belongs to another store, and one that says more is all
-    that is left of what the source lost: it stays.
+    that is left of what the source lost: it stays. But one of those ``given`` by a server that is sent some projects
+    only stands until somebody else has it, or until that server says that something of it is erased
+    (:mod:`siftd.capture.exchange`): then its copy goes too.
     """
 
     into: Path
+    given: Collection[tuple[str, str]] = ()  # by the device and the source, as the copy has it
     grown: dict[Path, bytes] = field(default_factory=dict)
     other: dict[Path, bytes] = field(default_factory=dict)
     ahead: list[Path] = field(default_factory=list)
     seen: set[Path] = field(default_factory=set)
+    let_go: list[Path] = field(default_factory=list)
+
+    def _was_given(self, at: Path) -> bool:
+        place, _, device, *log = at.parts if len(at.parts) > 4 else ("",) * 3
+        return place == "vault" and (device, primary_of(source_of("/".join(log)))) in self.given
 
     def compare(self, logs: Iterable[Path], source: Path, place: str) -> None:
         for log in logs:
-            at, data = Path(place, log.relative_to(source)), _whole_lines(log)
+            at, data = Path(place, log.relative_to(source)), whole_lines(log.read_bytes())
             self.seen.add(at)
             path = self.into / at
             kept = path.read_bytes() if path.is_file() else b""
@@ -214,6 +225,9 @@ class _Logs:
             if data.startswith(kept):
                 if data != kept:
                     self.grown[at] = data
+            elif self._was_given(at):
+                self.let_go.append(at)
+                self.grown[at] = data
             elif not kept.startswith(data):
                 self.other[at] = data
             else:
@@ -232,7 +246,9 @@ class _Logs:
             if missing and not any(at.parts[0] == place for at in self.seen):
                 folders.append(source)
             else:
-                logs += [source / at for at in missing]
+                given = [at for at in missing if self._was_given(Path(place, at))]
+                self.let_go += [Path(place, at) for at in given]
+                logs += [source / at for at in missing if at not in given]
         return logs, folders
 
 
@@ -316,10 +332,10 @@ def _look_for_what_is_missing(run: _Run, store: str, copy: Path, whole: set[str]
 
     logs: dict[str, None] = {}
     needed: set[str] = set()
-    for at, chunks in parts_read(Reader(copy)):
-        there = [sha for sha in chunks if sha in whole or _there(copy / "chunks" / sha[:2] / f"{sha}.zst")]
-        needed.update(there)
-        if not there or not all(map(is_whole, there)):
+    for at, sha in parts_read(Reader(copy)):
+        if sha is not None:
+            needed.add(sha)
+        if sha is None or not is_whole(sha):
             found = classify_vault_source(at.source)
             logs[str(Address(at.device, found.parent_source if found else at.source))] = None
     run.not_whole += (NotWhole(None if store == _OWN else store, log) for log in logs)
@@ -336,7 +352,7 @@ def _back_up_store(
     with, that erasure explains: it is logged before that log is. So the erasures are read after the other logs and
     written before them.
     """
-    copy, devices, logs = into / "vault", vault_dir / "devices", _Logs(into)
+    copy, devices, logs = into / "vault", vault_dir / "devices", _Logs(into, received_logs(into / "vault"))
     has_vault = _there(vault_dir / "vault.json") or _there(devices)
     has_copy = _there(copy / "vault.json")
     # No erasure may sweep a chunk between its log and its copy; nor may one in the copy, by a siftd that reads the
@@ -345,7 +361,8 @@ def _back_up_store(
         tag_logs = [log for log in _files(annotations_dir, ".jsonl") if log.parent == annotations_dir]
         logs.compare(tag_logs, annotations_dir, "annotations")
         with sync_lock(vault_dir) if has_vault else contextlib.nullcontext():
-            for erasures in (False, True):  # devices/<device>/ holds the log of its erasures, and folders the others
+            # devices/<device>/ itself has the log of its erasures, and of what came from which server
+            for erasures in (False, True):
                 found = [log for log in _files(devices, ".jsonl") if (log.parent.parent == devices) is erasures]
                 logs.compare(found, vault_dir, "vault")
             _check(store, vault_dir, annotations_dir, logs)
@@ -356,13 +373,16 @@ def _back_up_store(
                 said = (vault_dir / "vault.json").read_bytes()
                 if not has_copy or (copy / "vault.json").read_bytes() != said:
                     run.write_all([(copy / "vault.json", said)])  # first: from then on, what is there can be read
+            read = chunks_read(Reader(vault_dir)) if has_vault else {}
             whole = _copy_chunks(run, vault_dir, copy, verify=verify)
         lost, gone = logs.lost(vault_dir, annotations_dir)
+        for at in logs.let_go:
+            (into / at).unlink()
         run.write_all((into / at, data) for at, data in reversed(logs.grown.items()))
     if has_vault or has_copy:
         with reading(store, copy):
             try:
-                run.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True))
+                run.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True, sent=read))
             except VaultError as exc:  # It reads the chunks that something was erased from, and one is damaged
                 if verify or exc.code != "chunk-altered":
                     raise

@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import weakref
 from collections import Counter
@@ -28,7 +27,7 @@ from datetime import tzinfo
 from itertools import islice
 from pathlib import Path, PurePath
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 from urllib.parse import quote, unquote
 
 from harnesslog import (
@@ -43,17 +42,19 @@ from harnesslog import (
     zone,
 )
 from harnesslog.decoders import HARNESSES
-from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
+from rawcask import TARGET, Address, Chunk, Erased, Generation, Pass, Reader, Span, Vault, VaultError, normalize_device
 from rawcask import Line as VaultLine
 from rawcask.address import disk_name
 
-from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
+from siftd.capture.host import Git, HostFacts
+from siftd.capture.journal import capture_journal, journaled, naming_lines, read_lines, said_lines, unnamed_lines
 from siftd.ids import (
     OLD_KINDS,
     OLD_MORE,
     OLD_NAMES,
     OLD_ROWS,
     canonical_sid,
+    clean_remote,
     imported_ref,
     imported_source,
     parse_session_ref,
@@ -77,6 +78,7 @@ MAX_FACTS = 1 << 22  # and of a facts.json, which is a page and the names of the
 #: What of :mod:`errno` says that this machine has run out of something. Then no file is at fault, and nobody's store.
 RAN_OUT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOSPC, errno.EDQUOT})
 ErasedPolicy = Literal["tombstone", "error"]
+_HOST_TEXTS = ("git_remote", "branch", "repository")
 _SPREAD_REASON = "erased in another copy"
 # What _resolve_source_name gives a second file of one name. The last group of a UUID looks like it and is none: two
 # sessions that differ only there are two logs.
@@ -105,6 +107,16 @@ def too_large(what: str, size: int, lines: int = 0) -> str | None:
     )
 
 
+#: Those that keep one conversation in a file and write all of it anew when it goes on. Nobody can tell in there what
+#: was erased of it before, so nothing more is captured of one that was.
+_WRITTEN_ANEW = {h.name for h in HARNESSES if not (h.lines or h.journal) and h.key(PurePath("session.json"))}
+
+
+def written_anew(source: str) -> bool:
+    """Whether the harness of the source in the vault is one of :data:`_WRITTEN_ANEW`."""
+    return source.partition("/")[0] in _WRITTEN_ANEW
+
+
 def _up_to(limit: int, blocks: Iterable[bytes], what: Address) -> Iterator[bytes]:
     """``blocks``, which raise :class:`LogTooLarge` once they come to more than ``limit``."""
     size = 0
@@ -113,15 +125,6 @@ def _up_to(limit: int, blocks: Iterable[bytes], what: Address) -> Iterator[bytes
         if size > limit:
             raise LogTooLarge(f"{what} holds more than the {in_bytes(limit)} that siftd reads of it")
         yield block
-
-
-@dataclass(frozen=True)
-class HostFacts:
-    """Capture-time host environment facts (outside ``harnesslog.Bundle.facts``)."""
-
-    git_remote: str | None = None
-    branch: str | None = None
-    tz: tzinfo | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,55 @@ def classify_vault_source(source: str) -> ClassifiedSource | None:
     return None
 
 
+def primary_of(source: str) -> str:
+    """The source of the log that ``source`` is, or stands beside."""
+    layout = classify_vault_source(source)
+    return layout.parent_source if layout is not None else source
+
+
+#: Beside a device's erasures: the logs that this device was given by a server that is sent some projects only.
+RECEIVED = "received.jsonl"
+
+
+def _noted_in(vault_dir: Path | None) -> Iterator[tuple[Path, dict[tuple[str, str], str]]]:
+    for path in sorted(vault_dir.glob(f"devices/*/{RECEIVED}")) if vault_dir is not None else ():
+        last: dict[tuple[str, str], str | None] = {}
+        for noted in map(json.loads, path.read_bytes().split(b"\n")[:-1]):
+            last[noted["device"], noted["source"]] = noted["from"]
+        yield path, {at: server for at, server in last.items() if server is not None}
+
+
+def received_logs(vault_dir: Path | None) -> dict[tuple[str, str], str]:
+    """The logs, by device and source, that came here from a server that is sent some projects only, each with the name
+    of that server here. Whoever keeps such a server can write into these what they like. So none is pushed as this
+    machine's own, no server is sent more for what one says, and where another copy of a conversation is here, the
+    conversation is what that says."""
+    return {at: server for _, noted in _noted_in(vault_dir) for at, server in noted.items()}
+
+
+def note_received(vault_dir: Path, device: str, logs: Mapping[tuple[str, str], str | None]) -> None:
+    """Have ``device``, this machine, note from which server each of ``logs`` came; or with None that it is in no doubt
+    any more, as it was captured here, or a server that gets everything has it so. What is noted is not noted again."""
+    files = dict(_noted_in(vault_dir))
+    own = vault_dir / "devices" / normalize_device(device) / RECEIVED
+    for path in {own, *files}:
+        noted = files.get(path, {})
+        new = [
+            {"device": at[0], "source": at[1], "from": server}
+            for at, server in sorted(logs.items())
+            if noted.get(at) != server and (server is None or path == own)
+        ]
+        if new:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a+b") as log:
+                fcntl.flock(log, fcntl.LOCK_EX)
+                log.seek(0)
+                log.truncate(log.read().rfind(b"\n") + 1)  # a line that was cut off is none
+                log.write(b"".join(json.dumps(line, separators=(",", ":")).encode() + b"\n" for line in new))
+                log.flush()
+                os.fsync(log.fileno())
+
+
 @dataclass(frozen=True)
 class UnknownFormat:
     """What a vault may hold from a machine with a newer siftd: the logs of a harness that this one has not heard of."""
@@ -230,6 +282,111 @@ def sync_lock(vault_root: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def beside(vault_root: Path) -> Path:
+    """The folder for what is no part of a vault yet: chunks that wait for their logs, and what :class:`Owing` notes."""
+    return vault_root.with_name(f"{vault_root.name}-incoming")
+
+
+OWED = ".owed"  # what the names of such notes end in
+_TRIED = f".tried{OWED}"  # and of those that could not be done yet
+
+
+class Owing:
+    """For whoever puts text into a vault, or erases some, and then has it settled, which does away with what may not
+    stay.
+
+    Anything may stop a process in between. So what is owed is noted in a file before the first of it is on the disk.
+    When ``with Owing(...)`` is left without an error it has been done, and the file goes. Otherwise it stays, and as
+    nobody has it locked any more, :func:`settle_owed` finds it."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self._folder, self._note = beside(vault_root), None
+
+    def __enter__(self) -> Owing:
+        return self
+
+    def note(self, sent: Mapping[Address, str] | None = None) -> None:
+        """A settle is owed from now on, and ``sent`` for it."""
+        self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        while self._note is None:
+            note = tempfile.NamedTemporaryFile(dir=self._folder, suffix=OWED, delete=False)  # noqa: SIM115
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(note, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.path.exists(note.name):
+                    self._note = note
+                    break
+            note.close()  # somebody took it for one that was left, before it was locked, and does away with it
+        self._note.write(json.dumps({str(at): sha256 for at, sha256 in (sent or {}).items()}).encode())
+        self._note.flush()
+        for path in (self._note.name, self._folder, self._folder.parent):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+    def __exit__(self, kind: object, *_error: object) -> None:
+        if self._note is not None:
+            if kind is None:
+                os.unlink(self._note.name)
+            self._note.close()
+
+
+def settle_owed(vault_root: Path, device: str, *, tried: bool = True) -> None:
+    """Settle a vault that somebody was stopped over, as :class:`Owing` has it: text that they erased, or that no log
+    came for, may still be on the disk. Where nothing is owed this looks into one folder. In a vault with a damaged log
+    nobody can tell what may go, so it stays owed until the damage is mended or taken away. To find that out takes a
+    look at every log: without ``tried`` this leaves alone what could not be done before."""
+    waiting = beside(vault_root)
+    with contextlib.ExitStack() as opened:
+        left: list[tuple[Path, BinaryIO]] = []
+        for path in sorted(waiting.glob(f"*{OWED}")):
+            if path.name.endswith(_TRIED) and not tried:
+                continue
+            with contextlib.suppress(FileNotFoundError, BlockingIOError):  # done meanwhile, or still at it
+                note = opened.enter_context(path.open("rb"))
+                fcntl.flock(note, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                left.append((path, note))
+        if not left or not (vault_root / "vault.json").is_file():
+            return
+        sent: dict[Address, str] = {}
+        for _, note in left:
+            with contextlib.suppress(ValueError):  # cut off before anything else was done
+                sent |= {Address.parse(at): sha256 for at, sha256 in json.load(note).items()}
+        try:
+            (vault := Vault(vault_root, device)).settle(gc=True, sent=sent)
+            drop_erased_beside(vault)
+        except (VaultError, OSError):
+            for path, _ in left:
+                if not path.name.endswith(_TRIED):
+                    path.rename(path.with_suffix(_TRIED))
+        else:
+            for path, _ in left:
+                path.unlink(missing_ok=True)
+
+
+def drop_erased_beside(vault: Reader) -> None:
+    """Do away with each chunk that waits beside ``vault`` and has in it what is erased there. Any other stays, or
+    whoever is about to send the log it is for would have to send it again. Of a chunk that no log here names nobody
+    can tell what is in it: its log says so when it comes, and until then it waits for no longer than it may."""
+    waiting = {path.stem: path for path in beside(vault.root).glob("*.zst")}
+    erasures = _read_erasures(vault) if waiting else _Erasures([], {})
+    for gen in erasures.generations:
+        for chunk in gen.chunks:
+            place = replace(gen.address, line=chunk.first_line or None)
+            named = waiting.keys() & {chunk.sha256, *erasures.stand_ins.get(place, ())}
+            if named and _erased_in(gen, chunk):
+                read = {each.first_line: each.sha256 for each in vault.read_from(gen.address)}
+                for sha in named - {read.get(chunk.first_line)}:
+                    waiting[sha].unlink(missing_ok=True)
+
+
+def _erased_in(gen: Generation, chunk: Chunk) -> int:
+    """How many bytes of ``chunk`` are erased."""
+    first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
+    return sum(max(0, min(end, start + n) - max(first, start)) for start, n in gen.erased)
+
+
 def encode_segment(name: str) -> str:
     """Encode one path/role/filename segment as a canonical rawcask source segment."""
     if name in ("", ".", ".."):
@@ -256,25 +413,6 @@ def _canonical_json(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _git(workspace: Path, *args: str) -> str | None:
-    try:
-        res = subprocess.run(
-            ["git", "-C", str(workspace), *args], capture_output=True, text=True, timeout=2.0, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return (res.stdout.strip() or None) if res.returncode == 0 else None
-
-
-def collect_host_facts(workspace: Path | None = None, *, tz: tzinfo | None = None) -> HostFacts:
-    """Collect host facts (``git_remote``, ``branch``, ``tz``) at capture time."""
-    if workspace is None or not workspace.is_dir():
-        return HostFacts(tz=tz)
-    return HostFacts(
-        _git(workspace, "remote", "get-url", "origin"), _git(workspace, "symbolic-ref", "--short", "HEAD"), tz
-    )
-
-
 def _side_inputs_for(harness: Harness, path: Path) -> dict[str, Path]:
     out = {role: Path(side_path) for role, side_path in harness.side_inputs(PurePath(path)).items()}
     if not harness.lines and harness.name == "opencode":
@@ -282,21 +420,6 @@ def _side_inputs_for(harness: Harness, path: Path) -> dict[str, Path]:
     elif not harness.lines and harness.name == "vscode":
         out.setdefault("workspace", path.parent.parent / "workspace.json")
     return out
-
-
-def _workspace_hint(harness: Harness, path: Path, cache: SideCache) -> Path | None:
-    candidate: Path | None = None
-    if harness.name == "aider":
-        candidate = path.parent
-    elif harness.name == "antigravity_cli":
-        ws = read_facts(harness, path, cache).get("workspace")
-        candidate = Path(ws) if isinstance(ws, str) and ws else None
-    elif harness.name == "vscode" and (ws_json := path.parent.parent / "workspace.json").is_file():
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            raw = json.loads(ws_json.read_text(encoding="utf-8"))
-            folder = raw.get("folder", "") if isinstance(raw, dict) else ""
-            candidate = Path(folder.removeprefix("file://")) if isinstance(folder, str) and folder else None
-    return candidate if candidate is not None and candidate.is_dir() else None
 
 
 def _capture_side_dir(
@@ -378,15 +501,26 @@ def _resolve_source_name(vault: Vault, harness: Harness, path: Path, *, force_su
     base = primary_source_name(harness, path)
     hashed = _name_by_place(base, where)
     base_bound = _bound_path(vault, base)
-    if base_bound == "" and journaled(base) and _bound_path(vault, hashed) is None:
-        # Nobody can say any more which file this journal is of. If it is this one's, all that was erased from it would
-        # be captured again under another name.
+    if base_bound == "" and (journaled(base) or written_anew(base)) and _bound_path(vault, hashed) is None:
+        # Nobody can say any more which file this is of. If it is this one's, all that was erased from it would be
+        # captured again under another name.
         return base
     if base_bound is not None:
         return base if _matches_path(base_bound, where, path) else hashed
     if force_suffix or _bound_path(vault, hashed) is not None:
         return hashed
     return base
+
+
+def _is_erased(vault: Reader, at: Address) -> bool:
+    """Whether nothing is left of what was captured last of the source ``at``."""
+    try:
+        gen = vault.generation(at)
+    except VaultError as exc:
+        if exc.code != "source-unknown":
+            raise
+        return False
+    return gen.shape == "blob" and bool(gen.erased)
 
 
 def _capture_named(
@@ -396,13 +530,17 @@ def _capture_named(
     source: str,
     *,
     host_facts: HostFacts | None,
+    git: Git,
+    tz: tzinfo | None,
     cache: SideCache | None,
     identity_path: str | None,
     target: int,
     idle_after: float,
     force: bool,
 ) -> CaptureResult:
-    if harness.journal:
+    if written_anew(source) and _is_erased(vault, at := Address(vault.device, source)):
+        primary_pass = Pass(at, "unchanged", 0, 0, 0, ())
+    elif harness.journal:
         primary_pass = capture_journal(vault, harness, source, path, target=target, idle_after=idle_after, force=force)
     elif harness.lines:
         primary_pass = vault.capture(source, path, target=target, idle_after=idle_after, force=force)
@@ -413,18 +551,52 @@ def _capture_named(
         return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass)
 
     side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, path), target=target)
-    hf = host_facts if host_facts is not None else (HostFacts(tz=local_tz()) if harness.local_time else HostFacts())
+    extracted = read_facts(harness, path, cache) if harness.lines else {}
+    hf, was_received = host_facts, received_logs(vault.root).get((vault.device, source)) is not None
+    if hf is None:
+        hf, asked = _host_facts_so_far(vault, source) if not was_received else (HostFacts(), False)
+        if not asked or primary_pass.reason not in ("unchanged", "held"):
+            lines = vault.lines(primary_pass.address) if harness.lines else ()
+            hf = git.of_log(harness, path, lines, extracted).and_before(hf)
+        hf = replace(hf, tz=tz or (local_tz() if harness.local_time else None))
     facts_doc = {
         "v": ENVELOPE_VERSION,
         "harness": harness.name,
         "source_path": os.path.abspath(path),
-        "harness_facts": read_facts(harness, path, cache) if harness.lines else {},
-        "host_facts": {"git_remote": hf.git_remote, "branch": hf.branch, "tz": zone(hf.tz)},
+        "harness_facts": extracted,
+        "host_facts": {
+            "git_remote": hf.git_remote,
+            "branch": hf.branch,
+            "tz": zone(hf.tz),
+            "repository": hf.repository,
+        },
         "identity_path": (identity_path or str(path.resolve())) if harness.local_time else identity_path,
         "side_manifest": side_manifest,
     }
     facts_pass = vault.put(f"{source}/facts.json", _canonical_json(facts_doc), target=target)
+    if was_received and not harness.journal and (not harness.lines or _begins_with(path, vault, primary_pass.address)):
+        note_received(vault.root, vault.device, {(vault.device, source): None})
     return CaptureResult(source, primary_pass.address, primary_pass, side_passes, facts_pass)
+
+
+def _begins_with(path: Path, vault: Vault, log: Address) -> bool:
+    """Whether a file begins with all that the vault has of it. A capture looks at the end of that, and what is before
+    it may be from a server."""
+    with path.open("rb") as file:
+        return all(line.data is not None and file.read(len(line.data)) == line.data for line in vault.lines(log))
+
+
+def _host_facts_so_far(vault: Vault, source: str) -> tuple[HostFacts, bool]:
+    """What is known already of where a log ran, and whether git was asked. Of a log that is erased it is not asked
+    again until that goes on."""
+    facts = Address(vault.device, f"{source}/facts.json")
+    try:
+        doc = json.loads(vault.read(facts))
+    except VaultError as exc:
+        if exc.code not in ("source-unknown", "erased"):
+            raise
+        return HostFacts(), exc.code == "erased"
+    return _read_host_facts(doc), "repository" in (doc.get("host_facts") or ())
 
 
 def capture_source(
@@ -440,7 +612,8 @@ def capture_source(
     idle_after: float = IDLE_AFTER,
     force: bool = False,
 ) -> CaptureResult:
-    """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``."""
+    """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``. What this machine
+    knows of where it ran is asked unless ``host_facts`` say it."""
     p = Path(path)
     source = (
         primary_source_name(harness, p, source_id=source_id)
@@ -453,6 +626,8 @@ def capture_source(
         p,
         source,
         host_facts=host_facts,
+        git=Git(),
+        tz=None,
         cache=cache,
         identity_path=identity_path,
         target=target,
@@ -484,9 +659,8 @@ def capture_all(
     is put with those ``failed``, if there is such a list, and keeps nobody from the others. What ails the vault or the
     machine does."""
     cache = SideCache()
-    hf_cache: dict[tuple[Path | None, tzinfo | None], HostFacts] = {}
+    git = Git()
     results: list[CaptureResult] = []
-    default_local_tz: tzinfo | None = None
 
     for harness in harnesses:
         harness_roots: list[Path] | None = None
@@ -494,17 +668,10 @@ def capture_all(
             harness_roots = list(roots[harness.name])
             if not harness_roots:
                 continue
-        effective_tz = tz
-        if effective_tz is None and harness.local_time:
-            default_local_tz = default_local_tz or local_tz()
-            effective_tz = default_local_tz
         discovered = sorted(discover(harness, harness_roots))
         base_counts = Counter(primary_source_name(harness, p) for p in discovered)
         for path in discovered:
             try:
-                ws = _workspace_hint(harness, path, cache)
-                if (ws, effective_tz) not in hf_cache:
-                    hf_cache[(ws, effective_tz)] = collect_host_facts(ws, tz=effective_tz)
                 source = _resolve_source_name(
                     vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1
                 )
@@ -513,7 +680,9 @@ def capture_all(
                     harness,
                     path,
                     source,
-                    host_facts=hf_cache[(ws, effective_tz)],
+                    host_facts=None,
+                    git=git,
+                    tz=tz,
                     cache=cache,
                     identity_path=None,
                     target=TARGET,
@@ -541,19 +710,30 @@ def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: st
     for harness in harnesses:
         for path in discover(harness):
             base = primary_source_name(harness, path)
-            manifests = [kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))]
+            named = {n: kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))}
             try:
                 log = path.stat()
-                captured = max((m.stat().st_mtime for m in manifests if m.is_file()), default=0.0)
+                captured = {n: m.stat().st_mtime for n, m in named.items() if m.is_file()}
             except OSError:  # it went away meanwhile
                 continue
-            if not log.st_size or log.st_mtime + IDLE_AFTER <= captured:
+            if not log.st_size or log.st_mtime + IDLE_AFTER <= max(captured.values(), default=0.0):
                 continue
+            if captured and written_anew(base):
+                with contextlib.suppress(VaultError, OSError):  # an ingest meets that and says so
+                    if all(_is_erased(Reader(vault_dir), Address(device, name)) for name in captured):
+                        continue
             if now - log.st_mtime < IDLE_AFTER:
                 running += 1
             else:
                 waiting += 1
     return waiting, running
+
+
+def last_kept(vault_dir: Path | None) -> int:
+    """When the vault was last told of anything, a log or an erasure, in nanoseconds since 1970; 0 where it never was.
+    It goes by when each file there got its place, which is after it was written where it was moved or copied in."""
+    noted = (vault_dir / "devices").glob("**/*.jsonl") if vault_dir is not None else ()
+    return max((path.stat().st_ctime_ns for path in noted), default=0)
 
 
 def _is_of_one_log(vault: Vault, exc: Exception) -> bool:
@@ -614,7 +794,6 @@ def scan_vault_sources(
             sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
     cut: frozenset[tuple[str, str]] | None = None
-    stand_ins: dict[Address, list[str]] = {}
     for harness in sorted(harness_list, key=lambda h: h.name if isinstance(h, UnknownFormat) else ""):
         addrs = sorted(
             primaries_by_harness[harness.name],
@@ -624,13 +803,13 @@ def scan_vault_sources(
             beside = sorted(sides_by_parent.get((at.device, at.source), ()), key=lambda side: (side[0], side[1].source))
             scanned = _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
             if cut is None:  # rawcask has read the erasure logs by now, and would have refused damaged ones
-                cut, stand_ins = _cut_sources(vault)
+                cut = _cut_sources(vault)
             if (at.device, at.source) in cut:
                 if scanned.damage is not None and scanned.generation is None:
                     raise scanned.damage
                 scanned = replace(scanned, cut=True)
             gens = (scanned.generation, scanned.facts_generation, *(side for _, side in scanned.side_generations))
-            yield replace(scanned, said=_said_in(vault, filter(None, gens), stand_ins))
+            yield replace(scanned, said=_said_in(vault, filter(None, gens)))
 
 
 def _scan_source(
@@ -677,19 +856,14 @@ def _is_of_one_source(vault: Reader, exc: VaultError | OSError) -> bool:
     return not any(str(exc).startswith(f"{exc.code}: {log}: ") for log in logs)
 
 
-def _said_in(vault: Reader, gens: Iterable[Generation], stand_ins: Mapping[Address, Iterable[str]]) -> dict[str, int]:
-    """What ``gens`` cost to read, by the sha256 of the chunk that each part is in now: of one with something erased in
-    it that is what stands in for it, and what was erased costs nothing."""
+def _said_in(vault: Reader, gens: Iterable[Generation]) -> dict[str, int]:
+    """What ``gens`` cost to read, by the sha256 of the chunk that each part is read from: of one with something erased
+    in it that is what stands in for it here, and one that is erased whole costs nothing."""
     said: Counter[str] = Counter()
     for gen in gens:
-        for chunk in gen.chunks:
-            first, end, sha = chunk.first_byte, chunk.first_byte + chunk.bytes, chunk.sha256
-            size = chunk.bytes - sum(max(0, min(end, at + n) - max(first, at)) for at, n in gen.erased)
-            if size < chunk.bytes:
-                named = (sha, *stand_ins.get(replace(gen.address, line=chunk.first_line or None), ()))
-                sha = next((one for one in named if kept_of(vault, one) is not None), sha)
-            if size > 0:
-                said[sha] += size + LINE_COSTS * chunk.lines
+        with contextlib.suppress(VaultError, OSError):  # A chunk that is damaged is met again by who reads the log.
+            for chunk in vault.read_from(gen.address) if gen.erased else gen.chunks:
+                said[chunk.sha256] += chunk.bytes + LINE_COSTS * chunk.lines
     return dict(said)
 
 
@@ -701,20 +875,24 @@ def kept_of(vault: Reader, sha256: str) -> int | None:
         return None
 
 
-def _cut_sources(vault: Reader) -> tuple[frozenset[tuple[str, str]], dict[Address, list[str]]]:
+def _cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
     """The primary sources that something is on record as erased from, by device and source, whatever their own files
-    say. What one device noted of its own capture is no part of them. And the chunks that ever stood in for the one
-    that starts at a line, after something was erased in it."""
-    cut, erased, stand_ins = set(), set(), dict[Address, list[str]]()
-    for record in _erasure_records(vault):
-        if text := record.get("erase"):
-            erased.add(Address.parse(text))
-        elif text := record.get("replace"):
-            stand_ins.setdefault(Address.parse(text), []).append(record["replacement"])
-    for at in erased:
+    say. What one device noted of its own capture is no part of them."""
+    cut = set()
+    for at in {Address.parse(text) for record in _erasure_records(vault) if (text := record.get("erase"))}:
         if (cls := classify_vault_source(at.source)) is not None and cls.kind != "facts":
             cut.add((at.device, cls.parent_source))
-    return frozenset(cut), stand_ins
+    return frozenset(cut)
+
+
+def _read_host_facts(doc: Mapping[str, Any]) -> HostFacts:
+    """The host's facts in a ``facts.json``, which may be of another machine, or of a siftd that kept an address with
+    its credentials: these go no further."""
+    said = doc.get("host_facts")
+    if not isinstance(said, dict):
+        return HostFacts()
+    remote, branch, at = (text if isinstance(text := said.get(key), str) else None for key in _HOST_TEXTS)
+    return HostFacts(clean_remote(remote) if remote else None, branch, parse_zone(said.get("tz")), at)
 
 
 def _read_facts_envelope(
@@ -728,15 +906,9 @@ def _read_facts_envelope(
             raise
         return {}, HostFacts(), None, None, None
 
-    hf_raw = doc.get("host_facts")
-    host_facts = (
-        HostFacts(hf_raw.get("git_remote"), hf_raw.get("branch"), parse_zone(hf_raw.get("tz")))
-        if isinstance(hf_raw, dict)
-        else HostFacts()
-    )
     return (
         doc["harness_facts"] if isinstance(doc.get("harness_facts"), dict) else {},
-        host_facts,
+        _read_host_facts(doc),
         doc["identity_path"] if isinstance(doc.get("identity_path"), str) else None,
         doc["source_path"] if isinstance(doc.get("source_path"), str) else None,
         doc["side_manifest"] if isinstance(doc.get("side_manifest"), dict) else None,
@@ -1080,21 +1252,49 @@ def _read_erasures(vault: Reader) -> _Erasures:
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
 
 
-def parts_read(vault: Reader) -> Iterator[tuple[Address, tuple[str, ...]]]:
-    """Every part of every generation in ``vault`` that is not erased whole, by its source: the chunks that it may be
-    read from, by their sha256. That is the chunk its log names and, once something in it was erased, what any device
-    put in its place. It reads the logs, and does not look whether the chunks are there."""
-    stand_ins = _read_erasures(vault).stand_ins
+def parts_read(vault: Reader) -> Iterator[tuple[Address, str | None]]:
+    """:func:`parts_of` every generation in ``vault``, by its source."""
     for at in vault.sources():
         for gen in _generations(vault, at):
-            for chunk in gen.chunks:
-                first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
-                gone = sum(max(0, min(end, start + size) - max(first, start)) for start, size in gen.erased)
-                if gone == 0:
-                    yield at, (chunk.sha256,)
-                elif gone < chunk.bytes:
-                    place = replace(gen.address, line=chunk.first_line or None)
-                    yield at, (chunk.sha256, *sorted(stand_ins.get(place, ())))
+            yield from ((at, sha) for sha in parts_of(vault, gen))
+
+
+def parts_of(vault: Reader, gen: Generation) -> Iterator[str | None]:
+    """Every part of ``gen`` that is not erased whole: the chunk that it is read from (``Reader.read_from``), by its
+    sha256; None for one with something erased in it of which nothing is left. It does not look whether a chunk that
+    nothing was erased from is there."""
+    if not gen.erased:
+        yield from (chunk.sha256 for chunk in gen.chunks)
+        return
+    read: dict[int, str] = {}
+    with _unless_altered():
+        read = {chunk.first_line: chunk.sha256 for chunk in vault.read_from(gen.address)}
+    for chunk in gen.chunks:
+        if _erased_in(gen, chunk) < chunk.bytes:
+            yield read.get(chunk.first_line)
+
+
+def chunks_read(vault: Reader) -> dict[Address, str]:
+    """What is read here for the chunk that starts at each of these lines, of every log with something erased in it. For
+    whoever copies the vault: what stands in for a chunk was chosen here, and nothing in the logs says which it is. Of a
+    log with a damaged chunk it says nothing."""
+    read: dict[Address, str] = {}
+    for gen in _read_erasures(vault).generations:
+        if gen.shape == "lines":
+            with _unless_altered():
+                read |= {
+                    replace(gen.address, line=chunk.first_line): chunk.sha256 for chunk in vault.read_from(gen.address)
+                }
+    return read
+
+
+@contextlib.contextmanager
+def _unless_altered() -> Iterator[None]:
+    try:
+        yield
+    except VaultError as exc:
+        if exc.code != "chunk-altered":
+            raise
 
 
 def erased_from(vault: Reader) -> set[tuple[str, str]]:
@@ -1123,13 +1323,17 @@ def _erased_lines_in(
     """
     if erased.shape == "blob":
         return _same_blob(erased, copy), False
-    if journaled(erased.address.source):
+    if harness := journaled(erased.address.source):
         # Its rows stand elsewhere in another journal, and it names those that are erased. One that says something else
-        # there is another text. Where the end of it is erased, which names what was captured, nobody can tell.
+        # there is another text. Where what names them is erased too, nobody can tell. A conversation's name stays in
+        # the copy, if it is erased here: it holds no text, and what is said later goes by it.
         again = set(said_again(read_lines(vault, erased.address), read_lines(vault, copy.address)))
-        unnamed = any(first + size == erased.through_byte for first, size in erased.erased)
-        spans = _spans(line for line in vault.lines(copy.address) if line.address.line in again)
-        return spans, unnamed and sum(size for _, size in copy.erased) < copy.through_byte
+        found = [line for line in vault.lines(copy.address) if line.address.line in again]
+        lines = (Line(line.address.line or 0, line.offset, line.data) for line in found)
+        names = naming_lines(harness, PurePath(copy.path or ""), lines)
+        spans = _spans(line for line in found if line.address.line not in names)
+        untold = sum(size for _, size in copy.erased) < copy.through_byte
+        return spans, untold and bool(unnamed_lines(read_lines(vault, erased.address)))
     spans: list[Span] = []
     unsure = False
     gone_lines, copy_lines = vault.lines(erased.address), vault.lines(copy.address)
@@ -1274,14 +1478,16 @@ def _erase_all(vault: Vault, spans: Collection[Span], *, reason: str, settle: bo
     """``vault.erase_many``, also where what the vault has noted of another log is damaged.
 
     ``rawcask`` records what is erased, and then sweeps the chunks that no log needs any more. Of a damaged log nobody
-    can tell what it needs, so the text stays on the disk until the damage is mended or taken away and something is
-    erased again. It is erased all the same, and shown nowhere; ``held_by`` names it.
+    can tell what it needs, so the text stays on the disk until the damage is mended or taken away, and that it goes
+    then stays :class:`Owing`. It is erased all the same, and shown nowhere; ``held_by`` names it.
     """
     records = vault.root / "devices" / vault.device / "erasures.jsonl"
     before = records.stat().st_size if records.exists() else 0
     try:
-        done = vault.erase_many(spans, reason=reason)
-        swept = vault.settle(gc=gc) if settle else ()
+        with Owing(vault.root) as owing:
+            owing.note()
+            done = vault.erase_many(spans, reason=reason)
+            swept = vault.settle(gc=gc) if settle else ()
     except (VaultError, OSError) as exc:
         on_record = records.exists() and records.stat().st_size > before  # A refusal writes nothing.
         if gc or not on_record or not _is_of_one_source(vault, exc):

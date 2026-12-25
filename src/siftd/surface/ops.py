@@ -36,6 +36,7 @@ from rawcask import Address, Vault, VaultError
 
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
+from siftd.capture.exchange import Store
 from siftd.config import device_name as default_device_name
 from siftd.config import embeds_new, harnesses
 from siftd.ids import parse_session_ref
@@ -43,6 +44,7 @@ from siftd.index import (
     EmbedderConfigError,
     IndexBusyError,
     IndexUnavailableError,
+    NewerIndexError,
     NotAnIndexError,
     SearchEmbedder,
     refuse_early,
@@ -78,6 +80,7 @@ from siftd.surface.doctor import (
     why_the_whole_index,
 )
 from siftd.surface.erase import CannotErase, erase_conversation
+from siftd.surface.projects import projects, tag_project
 from siftd.surface.render import counted, render_markdown
 from siftd.surface.when import bound
 
@@ -97,7 +100,8 @@ class CallContext:
 
     ``run_from`` is there when the command is for the conversation it runs in: its environment, and that of each
     process that started it. Only a command line has that: an MCP server keeps the environment it was started with,
-    also when the harness has gone on to another conversation.
+    also when the harness has gone on to another conversation. And only a command line tags a project,
+    ``tagged_project``: other faces of siftd read which project things are in, and say nothing of it.
 
     ``tell`` says a line to a person before work that takes long. A command line has it unless its output is for a
     program (``--json``) or nobody (``--quiet``). Where there is one, an answer also has the little that only its words
@@ -114,6 +118,7 @@ class CallContext:
     device: str = "local"
     config_path: Path | None = None
     run_from: Iterable[Environ] | None = None
+    tagged_project: str | None = None
     tell: Callable[[str], None] | None = None
 
 
@@ -162,7 +167,8 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
 
 def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) -> Answer[dict[str, Any]]:
     """An answer with nothing in it says what of this machine's logs siftd has not taken in, so that nobody takes "not
-    here yet" for "never"; but nothing where no log is captured into the vault: in a backup, or on a server."""
+    here yet" for "never": what is not captured, and what is captured and not in the index. But nothing where no log is
+    captured into the vault, in a backup or on a server, nor where nobody can say, as where the vault is damaged."""
     if in_backup(ctx.vault_dir) or not (ctx.vault_dir / "vault.json").is_file():
         return Answer(data=data, remainder=notes)
     try:
@@ -171,7 +177,14 @@ def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) ->
         return Answer(data=data, remainder=(*notes, Remainder(kind="harness-settings", note=str(exc))))
     device = _vault_device(ctx.device)
     waiting, running = capture_vault.logs_since_capture(there, ctx.vault_dir, device, now=time.time())
-    return Answer(data={**data, "not_taken_in": {"logs": waiting, "still_written": running}}, remainder=notes)
+    lacks: dict[str, Any] = {"logs": waiting, "still_written": running}
+    try:
+        lacks["not_indexed"], lacks["unreadable"] = idx_query.logs_not_in(ctx.index_path, ctx.vault_dir, ctx.device)
+    except NewerIndexError as exc:
+        lacks["made_with"] = exc.made_with
+    except (IndexUnavailableError, VaultError, OSError):
+        return Answer(data=data, remainder=notes)
+    return Answer(data={**data, "not_taken_in": lacks}, remainder=notes)
 
 
 def _tags_that_wait(ctx: CallContext, tags: TagFilter = NO_TAGS_ASKED) -> tuple[Remainder, ...]:
@@ -230,13 +243,18 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 
 def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[Remainder]:
     """Let what was erased in one copy of a log be erased in the others: in this machine's vault, and on a server in
-    each account's, by itself. Says which copies it could not be sure of, and which folders are no account's. An
-    account it cannot do that for is put with those ``unreadable``: its copies may hold what was erased."""
-    vaults: dict[str | None, Path] = {None: ctx.vault_dir}
+    each account's, by itself. First of all what a push or an erasure still owes that was cut off there. Says which
+    copies it could not be sure of, and which folders are no account's. An account it cannot do that for is put with
+    those ``unreadable``: its copies may hold what was erased."""
+    stores: dict[str | None, tuple[Path, Path]] = {None: (ctx.vault_dir, ctx.annotations_dir)}
     unknown: list[Path] = []
     if ctx.accounts_dir is not None:
         accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
-        vaults |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
+        stores |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account) for account in accounts}
+    vaults = {account: vault_dir for account, (vault_dir, _) in stores.items()}
+    for vault_dir, annotations_dir in stores.values():
+        with contextlib.suppress(OSError):  # of a folder that may not be opened, whoever reads it says so
+            Store(vault_dir, annotations_dir, _vault_device(ctx.device)).tidy()
     erased_from = {
         account: vault_dir
         for account, vault_dir in vaults.items()
@@ -397,6 +415,10 @@ _IN_OLD_DATABASE = (
 )
 
 
+_WRITTEN_ANEW = "the harness writes all of a chat anew when it goes on, so siftd takes in nothing more of this one"
+_MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show the text until the next `siftd ingest`"
+
+
 def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
     """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does. A new survey of the
     atlas that is due is left to the next ingest: whoever takes something in or erases it does not wait for that."""
@@ -474,6 +496,18 @@ def _show_running(ctx: CallContext, session_id: str) -> Answer[dict[str, Any]]:
         data={"session": {**asdict(session), "path": str(session.path)}, "turns": [asdict(turn) for turn in turns]},
         remainder=(Remainder("not-indexed", note),),
     )
+
+
+def _tag_project(
+    ctx: CallContext, project: str, action: str, entity_id: str | None, tags: tuple[str, ...]
+) -> Answer[dict[str, Any]]:
+    if entity_id is not None or ctx.run_from is not None:
+        raise BadInput("--project tags a project, and an ID or --current a conversation; give one of them")
+    if action not in ("apply", "remove"):
+        raise BadInput(f"--project puts tags on a project or takes them off, and {action!r} changes a tag everywhere")
+    if not tags:
+        raise BadInput("say which tag: `siftd tag --project NAME review`")
+    return tag_project(ctx, project, tags, "apply" if action == "apply" else "remove")
 
 
 def translate_error(exc: Exception) -> Failure | None:
@@ -611,6 +645,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if done.also_kept_by:
                 others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
                 kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
+            if any(capture_vault.written_anew(source) for one in done.erasing for _, source in one.logs):
+                kept.append(Remainder(kind="no-more-of-it", note=_WRITTEN_ANEW))
             remainders = update_index_of(ctx)
             return Answer(
                 data={"erased": list(done.ids)},
@@ -620,12 +656,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         erased = capture_vault.erase_source(
             Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
         )
+        remainders: tuple[Remainder, ...] = ()
+        if idx_query.is_made_of(ctx.index_path, ctx.vault_dir):
+            _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
+        elif ctx.index_path.exists():  # it may be over other logs, and those of an account beside them
+            remainders = (Remainder(kind="index-behind", note=_MAY_STILL_SHOW),)
         return Answer(
             data={
                 "address": str(addr),
                 "removed_chunks": list(erased.removed),
                 "held_by": [str(a) for a in erased.held_by],
-            }
+            },
+            remainder=remainders,
         )
 
     def rebuild_op(
@@ -703,6 +745,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
 
     def query_op(
+        project: Annotated[str | None, Arg(short="-p", help="Filter by project, by its whole name")] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
@@ -728,6 +771,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         listed = functools.partial(
             idx_query.list_conversations,
             ctx.index_path,
+            project=project,
             workspace=workspace,
             model=model,
             harness=harness,
@@ -764,6 +808,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
         aside = (Remainder(kind="set-aside", note=note, count=hidden),) if hidden else ()
         return answer(titled(aside=False), *aside, *waiting)
+
+    def project_op(
+        name: Annotated[str | None, Arg(positional=True, help="Only the project of this name")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """List the projects: how many conversations each has and by what they are known to be in it, its tags, and the
+        folders and repositories that are said to be in it."""
+        return projects(_ctx(caller), name)
 
     def show_op(
         session_id: Annotated[
@@ -831,6 +883,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 help="Maximum results to return; else 10, and where some have all of the words, only those",
             ),
         ] = None,
+        project: Annotated[str | None, Arg(short="-p", help="Filter by project, by its whole name")] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
@@ -857,6 +910,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             mode=mode,
             view=view,
             n=10 if n is None else n,
+            project=project,
             workspace=workspace,
             model=model,
             harness=harness,
@@ -891,6 +945,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Put tags on a conversation or take them off, or rename or delete a tag; with nothing named, list the tags."""
         ctx = _ctx(caller)
+        if ctx.tagged_project is not None:
+            return _tag_project(ctx, ctx.tagged_project, action, entity_id, tags)
         if ctx.run_from is not None:
             return _tag_current(ctx, ctx.run_from, action, tags)
         if action == "apply" and not (entity_id or tags):
@@ -930,6 +986,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     def export_op(
         ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
         format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
+        project: Annotated[str | None, Arg(short="-p", help="Filter by project when no IDs are given")] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
         tag: Annotated[tuple[str, ...], Arg(short="-t", help=f"When no IDs are given: {_TAG}")] = (),
         all_tags: Annotated[tuple[str, ...], Arg(help=_ALL_TAGS)] = (),
@@ -949,6 +1006,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 idx_query.list_conversations(
                     ctx.index_path,
                     n=n,
+                    project=project,
                     workspace=workspace,
                     tags=TagFilter(tag, all_tags, no_tag),
                     since=bound(since, local_tz()),
@@ -1008,6 +1066,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         query(search_op, name="search"),
         query(query_op, name="query"),
         query(show_op, name="show"),
+        query(project_op, name="project"),
         command(tag_op, name="tag", idempotent=True, destructive=False),
         query(export_op, name="export"),
         query(stats_op, name="stats"),

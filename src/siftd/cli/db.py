@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -11,14 +12,16 @@ from typing import Any, TextIO
 from faceplate import Remainder
 from rawcask import VaultError
 
+from siftd.capture.exchange import Diverged, source_of
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import counted, render_json, sized
-from siftd.surface.sync import Choice, Pulled, Pushed, pull_from, push_to
+from siftd.surface.sync import Choice, Guess, Pulled, Pushed, pull_from, push_to
 
 COMMANDS = ("backup", "import", "pull", "push")
 _OWN = "what this machine itself captured and tagged"
@@ -47,7 +50,9 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "and sign in again. To restore, copy vault/, annotations/, accounts/ and siftd.db, as many of them as the "
             "backup has, back to siftd's data folder and run `siftd rebuild`. If siftd has been used on that machine "
             "since, move away what it has there first: a copy laid over it would take the place of newer logs and "
-            "tags. To restore one account, copy its folder back into accounts/ and run `siftd ingest`."
+            "tags. If the machine pushes to a server, run `siftd db pull NAME` next, before `siftd ingest` or `siftd "
+            "serve` takes in logs: what it captures anew, the server has as something else. To restore one account, "
+            "copy its folder back into accounts/ and run `siftd ingest`."
         ),
         parents=[shared],
     )
@@ -63,7 +68,8 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         description=(
             "Send a siftd server what this machine has captured, tagged and erased since the last push. What the "
             'server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
-            "projects by name. What was erased here is erased there too."
+            "projects by name. Such a server is not sent a conversation whose project is a guess, nor told the name of "
+            "any other project. What was erased here is erased there too."
         ),
         parents=[shared],
     )
@@ -125,6 +131,8 @@ def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: Tex
                 this.did(done.answer, (*done.warnings, *done.errors), whole=done.whole)
     except (RemoteError, VaultError, IndexUnavailableError, IndexBusyError, OSError, ValueError) as exc:
         stderr.write(f"error: {exc}\n")
+        if isinstance(exc, Diverged):
+            stderr.write(_how_to_go_on(ns, ctx) + "\n")
         return 2 if ns.db_command == "backup" and isinstance(exc, ValueError) else 1
     for kind, notes in (("warning", done.warnings), ("error", done.errors)):
         for note in notes:
@@ -134,6 +142,23 @@ def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: Tex
     elif not ns.quiet:
         stdout.write("\n".join(done.said) + "\n")
     return 0 if done.whole else 1
+
+
+def _how_to_go_on(ns: argparse.Namespace, ctx: CallContext) -> str:
+    """What a person can do whose machine and server do not have one history of it."""
+    if ns.db_command == "push":
+        return f"Nothing was sent. `siftd db pull {ns.remote}` brings what is missing here, or says why it cannot."
+    has = f"{ns.remote} has other logs under the name of this machine than there are here."
+    return f"{has} {_not_one_history(ns.remote, ctx)}"
+
+
+def _not_one_history(remote: str, ctx: CallContext) -> str:
+    return (
+        "If another machine has the name of this one too, give one of them another: `name` under [device] in "
+        "config.toml. If this one was set up again, or put back from a backup, and took in logs before it pulled, "
+        f"move {ctx.vault_dir} away and run `siftd rebuild`, `siftd db pull {remote}` and `siftd ingest`. "
+        "Keep what you moved until you see that nothing is missing."
+    )
 
 
 def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
@@ -187,7 +212,7 @@ def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
         side.check()
         done = push_to(ctx, remote, side, dry_run=ns.dry_run)
     choice = done.choice
-    return _Done(done, _as_json(done, choice), _said(done, choice), _warnings(done, choice))
+    return _Done(done, _as_json(done, choice), _said(done, choice), (*_apart(done, ctx), *_warnings(done, choice)))
 
 
 def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
@@ -199,24 +224,58 @@ def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     return _Done(done, _as_json(done, None), _said(done, None), (*notes, *_warnings(done, None)))
 
 
+_NAMED = 5  # logs in a line, of those that all have the same said of them
+
+
+def _apart(done: Pushed, ctx: CallContext) -> list[Remainder]:
+    """That logs were not sent of which the server has something else, and what a person can do."""
+    if not (names := [source_of(left.log) for left in done.left_out if isinstance(left.why, Diverged)]):
+        return []
+    those, more = ", ".join(names[:_NAMED]), f" and {len(names) - _NAMED:,} more" if len(names) > _NAMED else ""
+    note = (
+        f"{counted(len(names), 'log')} not sent, as {done.remote} has something else of {_it(len(names))} than this "
+        f"machine: {those}{more}. Neither copy changes, and what was erased of {_it(len(names))} here is still there. "
+        f"{_not_one_history(done.remote, ctx)}"
+    )
+    return [Remainder("log-left-out", note, len(names))]
+
+
 def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
-    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in done.left_out]
+    left_out = (left for left in done.left_out if not isinstance(left.why, Diverged))
+    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in left_out]
+    for server, count in done.not_own.items() if isinstance(done, Pushed) else ():
+        note = (
+            f"{_conversations(count)} not sent, as only {server} says that {_it(count)} came from this machine: "
+            "capture the log again where there still is one, or pull from a server that gets everything"
+        )
+        said.append(Remainder("not-sent", note, count))
     if choice and choice.unknown:
         names = " or ".join(map(repr, choice.unknown))
         said.append(Remainder("unknown-project", f"no project here is called {names}", len(choice.unknown)))
-    if choice and choice.held_back:
+    if choice and choice.unread:
         note = (
-            f"{counted(choice.held_back, 'log')} not sent, as the index does not say of which project all of it is: "
+            f"{counted(choice.unread, 'log')} not sent, as the index has not read all of {_it(choice.unread)}: "
             "`siftd ingest` reads what is new"
         )
-        said.append(Remainder("not-sent", note, choice.held_back))
+        said.append(Remainder("not-sent", note, choice.unread))
     if choice and choice.mixed:
         note = (
             f"{counted(choice.mixed, 'log')} not sent, with conversations of these projects and of others, or room "
             "for them (OpenCode keeps all of a person's in one file): siftd sends a log whole"
         )
         said.append(Remainder("not-sent", note, choice.mixed))
+    if choice and choice.guesses and isinstance(done, Pushed) and not done.dry_run:
+        count = len(choice.guesses)
+        note = (
+            f"{_conversations(count)} not sent, as the project of {_it(count)} is a guess: "
+            f"`siftd db push {done.remote} --dry-run` says which"
+        )
+        said.append(Remainder("not-sent", note, count))
     return said
+
+
+def _it(count: int) -> str:
+    return "it" if count == 1 else "them"
 
 
 def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
@@ -227,12 +286,20 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
         "left_out": [f"{left.device}/{left.log}" for left in done.left_out],
     }
     if isinstance(done, Pushed):
-        out["dry_run"] = done.dry_run
+        out |= {"dry_run": done.dry_run, "not_own": done.not_own}
     else:
         out["erased"] = [asdict(log) for log in done.erased]
+        out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name}
+        out |= {"not_theirs": done.not_theirs, "not_erased": done.not_erased}
     if choice:
         out["projects"] = [asdict(project) for project in choice.projects]
-        out["unknown_projects"], out["held_back"], out["mixed"] = choice.unknown, choice.held_back, choice.mixed
+        out["unknown_projects"] = choice.unknown
+        out["held_back"] = {
+            "unread": choice.unread,
+            "mixed": choice.mixed,
+            "in_no_project": choice.in_none,
+            "guessed": [asdict(guess) for guess in choice.guesses],
+        }
     return out
 
 
@@ -241,10 +308,26 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     size = sized(done.size)
     if isinstance(done, Pulled):
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
-        for log in done.erased:
-            why = f": {log.reason}" if log.reason else ""
-            what = f"some of {log.source}" if log.part else log.source
-            lines.append(f"  {log.by} erased {what} on {done.remote}, and it is gone here too{why}")
+        lines += _said_of_erased(done)
+        if done.not_heard:
+            times = "once" if done.not_heard == 1 else f"{done.not_heard:,} times"
+            lines.append(
+                f"  Not taken in: {times} it says which project something is in. That decides what is sent to a server "
+                "for some projects, so only one that gets everything may say it"
+            )
+        if done.in_our_name:
+            tags = "a tag" if done.in_our_name == 1 else f"{done.in_our_name:,} tags"
+            lines.append(
+                f"  Not taken in: {tags} in the name of this machine, which did not give {_it(done.in_our_name)}"
+            )
+        if done.not_theirs:
+            are = "It is" if done.not_theirs == 1 else "They are"
+            lines.append(
+                f"  Not taken in: what {done.remote} has more of {_conversations(done.not_theirs)} than this machine. "
+                f"{are} in the name of this machine, or here from another server"
+            )
+        if done.not_erased:
+            lines.append(f"  Not taken in: {counted(done.not_erased, 'erasure')} of what {done.remote} was not sent")
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:
@@ -254,7 +337,43 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         for project in choice.projects:
             lines.append(f"  {project.name}: {project.sessions:,} here")
             lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
+        lines += _said_of_guesses(choice)
+        if choice.in_none:
+            lines.append(
+                f"{counted(choice.in_none, 'log')} here {'is' if choice.in_none == 1 else 'are'} in no project"
+            )
     return lines
+
+
+def _said_of_erased(done: Pulled) -> list[str]:
+    """Which conversations went from this machine, by their logs: what they said is gone, and is not said here."""
+    if not done.erased:
+        return []
+    lines = [f"{_conversations(len(done.erased))} erased elsewhere, and now here too:"]
+    for log in done.erased:
+        what = f"some of {log.source}" if log.part else log.source
+        where = f"by {log.by} on {log.on}" if log.by else f"on {log.on}"
+        lines.append(f"  {what} of {log.device}, erased {where}{f': {log.reason}' if log.reason else ''}")
+    return lines
+
+
+def _said_of_guesses(choice: Choice) -> list[str]:
+    if not choice.guesses:
+        return []
+    lines = ["Not to be sent, as it is a guess that they are of these projects:"]
+    for (project, by), found in sorted(_together(choice.guesses).items()):
+        lines.append(f"  {project}: {_conversations(len(found))}, {KNOWN_BY[by]}")
+        folders = Counter(guess.folder for guess in found if guess.folder)
+        lines += [f"    {count:,} in {folder}" for folder, count in sorted(folders.items())]
+    lines.append("`siftd project NAME --folder PATH` says it of all in a folder, and `siftd project NAME ID` of one")
+    return lines
+
+
+def _together(guesses: Iterable[Guess]) -> dict[tuple[str, str], list[Guess]]:
+    found: dict[tuple[str, str], list[Guess]] = {}
+    for guess in guesses:
+        found.setdefault((guess.project, guess.project_by), []).append(guess)
+    return found
 
 
 def _back_up(ns: argparse.Namespace, ctx: CallContext) -> _Done:

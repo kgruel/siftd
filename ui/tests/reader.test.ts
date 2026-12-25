@@ -336,6 +336,17 @@ test('tag applies, removes and updates the caches', async () => {
   expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags.map((t) => t.name)).toEqual(['keep']);
 });
 
+test('a tag of its project comes off this conversation, and is the project\'s again when it is put back', async () => {
+  const conversation = { id: 'c1', workspace: '/w/siftd', project: 'siftd', project_by: 'repository', tags: ['client', 'mine'], project_tags: ['client'], turns: [] };
+  const { reader, written } = setup(1, { getJson: async () => ({ conversation: { ...conversation } }) as any, postJson: async () => ({ results: [{ status: 'removed' }] }) as any });
+  const worn = async () => (await reader.transcript(['c1', '', 0, 1, 0, '', '', '', 0])).tags.map((t) => [t.name, t.given, t.lead]);
+  expect(await worn()).toEqual([['mine', false, ''], ['client', true, 'from siftd']]);
+  await reader.tag(['c1', 'client', 'remove']);
+  expect(await worn()).toEqual([['mine', false, '']]);
+  await reader.tag(['c1', 'client', 'apply']);
+  expect([await worn(), written]).toEqual([[['mine', false, ''], ['client', true, 'from siftd']], [['c1', ['mine']], ['c1', ['mine', 'client']]]]);
+});
+
 test('tag refusals are replies, never throws; empty names are not asked', async () => {
   const { reader, posts } = setup(8, { postJson: async () => { throw new Error('no matching entities found'); } });
   expect(await reader.tag(['c1', '   ', 'apply'])).toEqual({ ok: false, error: 'A tag needs a name.' });

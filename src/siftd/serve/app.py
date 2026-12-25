@@ -16,7 +16,7 @@ from litestar.connection import ASGIConnection
 from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
-from litestar.exceptions import HTTPException, PermissionDeniedException
+from litestar.exceptions import HTTPException, NotFoundException, PermissionDeniedException
 from litestar.handlers import BaseRouteHandler, HTTPRouteHandler
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
@@ -33,6 +33,7 @@ from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
 from siftd.serve.erase_routes import erase_route, erasure_route, me_route
 from siftd.serve.origin import refusal
+from siftd.serve.project_routes import PROJECT_ROUTES
 from siftd.serve.refresh import Refresher, Replaced
 from siftd.serve.routes import (
     KeptColumns,
@@ -56,7 +57,7 @@ from siftd.serve.routes import (
 )
 from siftd.serve.sync_routes import SYNC_ROUTES, Incoming, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers, no_page
-from siftd.surface.live import LiveDesk
+from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
 log = logging.getLogger("siftd.serve")
@@ -83,6 +84,7 @@ _ROUTES = (
     tag_write_route,
     live_route,
     live_detail_route,
+    *PROJECT_ROUTES,
     *SYNC_ROUTES,
     me_route,
     erasure_route,
@@ -316,6 +318,7 @@ def create_app(
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
             ExchangeError: refused,
+            NotFoundException: lambda _request, _exc: Response({"error": "there is no such address"}, status_code=404),
             ValueError: _err_handler(400, "invalid request", scrub=False),
             FileNotFoundError: _err_handler(404, "resource not found"),
             LookupError: _err_handler(404, "resource not found"),
@@ -329,9 +332,20 @@ def create_app(
             "vectors_dir": Provide(_const(resolved_vectors)),
             "legacy_db": Provide(_const(legacy_db)),
             "device": Provide(_const(resolved_device)),
+            "stores": Provide(  # what a route needs that says something: the index, and where that is written
+                _const(
+                    {
+                        "index_path": index_path,
+                        "annotations_dir": resolved_annotations,
+                        "accounts_dir": resolved_accounts,
+                        "device": resolved_device,
+                    }
+                )
+            ),
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),
+            "archive": Provide(_const(Archive(index_path, resolved_annotations, resolved_device))),
             "kept_columns": Provide(_const(KeptColumns())),
             "sync_desk": Provide(
                 _const(
