@@ -9,6 +9,7 @@
 import { getJson, type Conversation } from './corpus';
 import { group } from './format';
 import type { FilterSpec } from './filter';
+import { questions } from './questions';
 import type { Moment, Quote } from './search';
 
 export type FileSpec = Extract<FilterSpec, { kind: 'file' | 'wrote' }>;
@@ -21,40 +22,28 @@ export interface Touched { ids: Set<string>; by: Map<string, Touch> }
 const whole = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
 const query = (spec: FileSpec) => `${spec.kind}=${encodeURIComponent(spec.value)}`;
 
-const asked = new Map<string, Promise<Touched>>();
-/** The answers that are here, by the same names: a tray and a row read them without waiting. */
-const here = new Map<string, Touched>();
-let unnamed: Promise<void> | null = null;
-let nameless: ReadonlySet<string> = new Set();
+/** By filter. A tray and a row read the answers that are here without waiting. */
+const touches = questions<Touched>();
+const unnamed = questions<ReadonlySet<string>>();
 
 /** The conversations that did file work and name no file: asked once, with the first filter; without an answer the tray does not speak of them. */
-function askUnnamed(): Promise<void> {
-  unnamed ??= getJson<{ conversations?: { id: string }[] }>('/api/v1/conversations?n=1000000&fields=id&files_recorded=false')
-    .then((body) => { nameless = new Set((body.conversations ?? []).map((c) => String(c.id))); }, () => { unnamed = null; });
-  return unnamed;
-}
-export const namesNoFile = (id: string): boolean => nameless.has(id);
+const askUnnamed = (): Promise<unknown> =>
+  unnamed.ask('', () => getJson<{ conversations?: { id: string }[] }>('/api/v1/conversations?n=1000000&fields=id&files_recorded=false')
+    .then((body) => new Set((body.conversations ?? []).map((c) => String(c.id))))).catch(() => {});
+export const namesNoFile = (id: string): boolean => unnamed.now('')?.has(id) ?? false;
 
 /** Who touched the file a filter names (changed it, for `wrote:`). Nobody touched a file with no name yet, and siftd is not asked. */
 export function touching(spec: FileSpec): Promise<Touched> {
   const key = query(spec);
   if (spec.value === '') return Promise.resolve({ ids: new Set(), by: new Map() });
-  let answer = asked.get(key);
-  if (!answer) {
-    answer = Promise.all([
-      getJson<{ conversations?: { id: string; touched?: any }[] }>(`/api/v1/conversations?n=1000000&fields=id,touched&${key}`),
-      askUnnamed(),
-    ]).then(([body]) => {
-      const by = new Map((body.conversations ?? []).map(({ id, touched: t }): [string, Touch] =>
-        [String(id), { reads: whole(t?.r), edits: whole(t?.e), writes: whole(t?.w), files: whole(t?.files), path: typeof t?.path === 'string' ? t.path : '' }]));
-      const found = { ids: new Set(by.keys()), by };
-      here.set(key, found);
-      return found;
-    });
-    answer.catch(() => asked.delete(key));
-    asked.set(key, answer);
-  }
-  return answer;
+  return touches.ask(key, () => Promise.all([
+    getJson<{ conversations?: { id: string; touched?: any }[] }>(`/api/v1/conversations?n=1000000&fields=id,touched&${key}`),
+    askUnnamed(),
+  ]).then(([body]) => {
+    const by = new Map((body.conversations ?? []).map(({ id, touched: t }): [string, Touch] =>
+      [String(id), { reads: whole(t?.r), edits: whole(t?.e), writes: whole(t?.w), files: whole(t?.files), path: typeof t?.path === 'string' ? t.path : '' }]));
+    return { ids: new Set(by.keys()), by };
+  }));
 }
 
 // ---- Said ------------------------------------------------------------------------------------
@@ -75,7 +64,7 @@ export function pathSaid(path: string, workspace: string): string {
 const lines = new WeakMap<Touched, Quote[]>();
 /** Why each row is here, for the rows of a list under this filter: `edited 3×, read 5× · lib/corpus.ts`. None before the answer is here. */
 export function touchLines(spec: FileSpec, all: readonly Conversation[]): Quote[] {
-  const found = here.get(query(spec));
+  const found = touches.now(query(spec));
   if (!found) return [];
   let said = lines.get(found);
   if (!said) {
@@ -92,7 +81,7 @@ export function touchLines(spec: FileSpec, all: readonly Conversation[]): Quote[
 
 /** Why a filter holds this one back: what is recorded of it, which is not all that it may have done. */
 export function whyUntouched(spec: FileSpec, id: string): string {
-  if (spec.negate) { const t = here.get(query(spec))?.by.get(id); return t ? didTo(t) : ''; }
+  if (spec.negate) { const t = touches.now(query(spec))?.by.get(id); return t ? didTo(t) : ''; }
   return namesNoFile(id) ? 'files not recorded' : spec.kind === 'wrote' ? 'no change recorded' : 'no touch recorded';
 }
 
@@ -100,24 +89,17 @@ export function whyUntouched(spec: FileSpec, id: string): string {
 
 /** Where a conversation touched the file, in reading order, and where to open it: at the first change, else the first touch. */
 export interface Calls { moments: Moment[]; opens: Moment | null }
-const inside = new Map<string, Promise<Calls>>();
+const inside = questions<Calls>();
 
 export function callsOn(id: string, spec: FileSpec): Promise<Calls> {
-  const key = `${id} ${query(spec)}`;
-  let answer = inside.get(key);
-  if (!answer) {
-    answer = getJson<{ files?: { calls?: { event_id?: string; turn?: number; ordinal?: number; op?: string }[] }[] }>(
-      `/api/v1/conversations/${encodeURIComponent(id)}/files?${query(spec)}`,
-    ).then((body) => {
-      const calls = (body.files ?? []).flatMap((f) => f.calls ?? [])
-        .map((c) => ({ changed: c.op !== 'r', at: { event: String(c.event_id ?? ''), turn: whole(c.turn), kind: 'call' as const, ordinal: whole(c.ordinal) } }))
-        .sort((a, b) => a.at.turn - b.at.turn || a.at.ordinal - b.at.ordinal);
-      return { moments: calls.map((c) => c.at), opens: (calls.find((c) => c.changed) ?? calls[0])?.at ?? null };
-    });
-    answer.catch(() => inside.delete(key));
-    inside.set(key, answer);
-  }
-  return answer;
+  return inside.ask(`${id} ${query(spec)}`, () => getJson<{ files?: { calls?: { event_id?: string; turn?: number; ordinal?: number; op?: string }[] }[] }>(
+    `/api/v1/conversations/${encodeURIComponent(id)}/files?${query(spec)}`,
+  ).then((body) => {
+    const calls = (body.files ?? []).flatMap((f) => f.calls ?? [])
+      .map((c) => ({ changed: c.op !== 'r', at: { event: String(c.event_id ?? ''), turn: whole(c.turn), kind: 'call' as const, ordinal: whole(c.ordinal) } }))
+      .sort((a, b) => a.at.turn - b.at.turn || a.at.ordinal - b.at.ordinal);
+    return { moments: calls.map((c) => c.at), opens: (calls.find((c) => c.changed) ?? calls[0])?.at ?? null };
+  }));
 }
 
 /** The filter a path on the page stands, as the address writes it; '' for one the grammar cannot carry. */
@@ -139,9 +121,8 @@ export function partOf(draft: string): Part | null {
   return part === null || part.includes('*') ? null : { kind: m?.[1]!.toLowerCase() === 'wrote' ? 'wrote' : 'file', part: part.toLowerCase() };
 }
 
-const offered = new Map<string, Named[]>();
-const offering = new Map<string, Promise<void>>();
 let landings = 0;
+const offered = questions<Named[]>(() => { landings++; });
 /** Counts the answers that brought names: a sift reads them again when it changes. */
 export const namesLanded = (): number => landings;
 const nameKey = ({ kind, part }: Part) => `view=${kind === 'wrote' ? 'wrote' : 'files'}&q=${encodeURIComponent(part)}`;
@@ -151,27 +132,15 @@ export function askNames(draft: string): Promise<void> {
   const of = partOf(draft);
   if (!of) return Promise.resolve();
   const key = nameKey(of);
-  let answer = offering.get(key);
-  if (!answer) {
-    answer = getJson<{ results?: { name?: string; ids?: string[] }[] }>(`/api/v1/search?${key}&mode=fts&log=false&n=${NAMED}`).then(
-      (body) => {
-        landings++;
-        offered.set(key, (body.results ?? []).filter((r) => typeof r.name === 'string' && r.name !== '').map(({ name, ids }) => {
-          const low = name!.toLowerCase();
-          return { name: name!, token: `${of.kind}:${low}`, ids: ids ?? [], begins: low.startsWith(of.part.replace(/^[./]+/, '')) };
-        }));
-      },
-      () => { offering.delete(key); },
-    );
-    offering.set(key, answer);
-  }
-  return answer;
+  return offered.ask(key, () => getJson<{ results?: { name?: string; ids?: string[] }[] }>(`/api/v1/search?${key}&mode=fts&log=false&n=${NAMED}`).then(
+    (body) => (body.results ?? []).filter((r) => typeof r.name === 'string' && r.name !== '').map(({ name, ids }) => {
+      const low = name!.toLowerCase();
+      return { name: name!, token: `${of.kind}:${low}`, ids: ids ?? [], begins: low.startsWith(of.part.replace(/^[./]+/, '')) };
+    }))).then(() => {}, () => {});
 }
-export const namesNow = (draft: string): readonly Named[] => { const of = partOf(draft); return of ? offered.get(nameKey(of)) ?? [] : []; };
+export const namesNow = (draft: string): readonly Named[] => { const of = partOf(draft); return of ? offered.now(nameKey(of)) ?? [] : []; };
 
 /** Every kept answer is forgotten. */
 export function forgetTouched(): void {
-  for (const kept of [asked, here, inside, offered, offering]) kept.clear();
-  unnamed = null;
-  nameless = new Set();
+  for (const kept of [touches, unnamed, inside, offered]) kept.forget();
 }

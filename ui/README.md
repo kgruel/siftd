@@ -387,6 +387,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/sift.ts` | The `sift` source: filters, shares and the strip's `+N`, the `tray`, suggestions, a `bay`'s readout and remove note (`readoutOf`); and `passages`, why the rows near the screen are here. |
 | `lib/list.ts` | The list: which conversations fold under which row (a swarm, a batch), how far down each row stands, and the rows round a scroll (`listRows`), which is all the view mounts. |
 | `lib/search.ts` | Everything the UI asks siftd to find: a word filter as a query (`ftsQuery`), which conversations hold it (`matching`; a word that looked finished, is in nothing and goes on, as `refre` does to `refresh`, is asked for as its beginning), which are near a meaning (`nearTo`), a row's passage (`passagesOf`, for the rows near the screen, 40 at a time), and where the words are in one conversation (`soughtIn`; `passageIn` answers sooner, with the row's passage alone). |
+| `lib/questions.ts` | What the page asks siftd under one list: each question once, its answer kept until another list is shown. |
 | `lib/touched.ts` | Who touched a file: what a `file:` or `wrote:` filter asks (`touching`: one answer has the ids and what each did), the names offered for a draft (`askNames`), where in one conversation the calls are (`callsOn`), and the filter a path on the page stands (`fileToken`). |
 | `lib/live.ts` | What runs now, from one answer (`/api/v1/live`). `lane` is the board, whatever the sift: the ids for `is:live` and the rings, the open conversation's state, and what waits for you (`waitsAfter`, `counted`). `drawLane` is called by the sift as it draws a list and says how many lines the `lane` has for it. `running` is that `lane`: the lines at their places (`placesOf`). `getLively` is how the reader asks for a conversation: from its log while it runs, else from the archive. |
 | `lib/prose.ts` | A text cut at its Markdown tables, into words and rows of cells. |
@@ -462,6 +463,8 @@ conversations.
   one it has on its owner's machine. siftd answers with its own, `transcript` says which it was asked by (`asked`), and
   the address takes siftd's (`named`, `app.contract`); everything else goes by that. An id that fits several is refused
   with which they are, and the page lists them (`fits`, `lib/reader.ts`).
+- **What was asked under one list says nothing of the next** (`lib/questions.ts`): its answer comes late, and may neither stand
+  in the place of the new one nor, when it fails, take that away. Keep such an answer in `questions`, not in a map of your own.
 - **What is erased is gone from the page too.** Exact keeps a source's last value when it is no longer asked for, so an
   erased conversation's transcript is still there: `gone` empties every place that draws from it (`arriving`,
   `reader.contract`), its bands' tooltips among them. The list loses it at once, and one that was asked for before the

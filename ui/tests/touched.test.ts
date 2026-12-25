@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { configure, seedCorpus, toConversation } from '../lib/corpus';
+import { configure, conversationNow, corpusNow, dropConversations, seedCorpus, toConversation } from '../lib/corpus';
 import { filesOf } from '../lib/files';
 import { allRows } from '../lib/list';
 import { describe, parseFilter } from '../lib/filter';
 import { fileOf } from '../lib/reader';
-import { forgetSearches, passageIn, soughtIn } from '../lib/search';
-import { answered, sift } from '../lib/sift';
+import { bestOf, forgetSearches, matching, nearTo, passageIn, soughtIn } from '../lib/search';
+import { answered, fileHints, sift } from '../lib/sift';
+import { askNames, callsOn, namesLanded, namesNoFile, touching, touchLines, type FileSpec } from '../lib/touched';
 import { buildFiles, type FileTouch } from '../tools/standin-detail';
 import { filesFilter, namesLike } from '../tools/standin-files';
 
@@ -111,4 +112,56 @@ test('what a file filter says of itself', () => {
     ['file', 'lib/corpus.ts', 'touched'], ['wrote', 'a b.md', 'not wrote'], ['file', 'src/', 'touched'], ['file', '*.sql', 'touched'], ['file', '', 'touched'], ['file', '', 'touched'],
   ]);
   expect(parseFilter('file:src*/a.ts')).toMatchObject({ kind: 'text', odd: true });
+});
+
+/**
+ * What the page asks siftd under one list, each as it is asked and as the page then has it. `n` counts the asks: siftd's
+ * answer to the first is of the list before, and no answer to a later one may be touched by it.
+ */
+const FILE = parseFilter('file:a.ts') as FileSpec;
+const QUESTIONS: Record<string, { of: (url: string) => boolean; says: (n: number) => unknown; ask: () => Promise<unknown>; now: (answer: unknown) => unknown; is: (n: number) => unknown }> = {
+  'the files offered for a draft': { of: (url) => url.includes('view=files'), says: (n) => ({ results: [{ name: `a-${n}.ts`, ids: ['01A'] }] }), ask: () => askNames('file:a'), now: () => fileHints('file:a', corpusNow()!, () => true).map((h) => h.value), is: (n) => [`a-${n}.ts`] },
+  'what each did to a file': { of: (url) => url.includes('touched&file='), says: (n) => ({ conversations: [{ id: '01A', touched: { r: n, files: 1, path: '/a.ts' } }] }), ask: () => touching(FILE), now: () => touchLines(FILE, [conversationNow('01A')!]).map((q) => q.hit), is: (n) => [`read ${n}×`] },
+  'who names no file': { of: (url) => url.includes('files_recorded'), says: (n) => ({ conversations: [{ id: `x${n}` }] }), ask: () => touching(FILE), now: () => ['x1', 'x2', 'x3'].filter(namesNoFile), is: (n) => [`x${n}`] },
+  'the calls on a file': { of: (url) => url.includes('/01A/files'), says: (n) => ({ files: [{ calls: [{ event_id: `E${n}`, turn: 0, ordinal: 0, op: 'e' }] }] }), ask: () => callsOn('01A', FILE), now: (a) => (a as Awaited<ReturnType<typeof callsOn>>).moments.map((m) => m.event), is: (n) => [`E${n}`] },
+  'who says a word': { of: (url) => url.includes('search='), says: (n) => ({ conversations: [{ id: `x${n}` }] }), ask: () => matching('sqlite*'), now: (a) => [...a as Set<string>], is: (n) => [`x${n}`] },
+  'who is near a meaning': { of: (url) => url.includes('mode=auto'), says: (n) => ({ results: [{ conversation_id: `x${n}` }] }), ask: () => nearTo('a meaning'), now: (a) => (a as Awaited<ReturnType<typeof nearTo>>).ids, is: (n) => [`x${n}`] },
+  'who says a word best': { of: (url) => url.includes('mode=fts&view=conversations'), says: (n) => ({ results: [{ conversation_id: `x${n}` }] }), ask: () => bestOf('sqlite*'), now: (a) => (a as Awaited<ReturnType<typeof bestOf>>).ids, is: (n) => [`x${n}`] },
+  'where a word is in one': { of: (url) => url.includes('view=hits'), says: (n) => ({ results: [{ event_id: `E${n}`, turn_index: 0, kind: 'prompt' }] }), ask: () => soughtIn('01A', 'sqlite*'), now: (a) => (a as Awaited<ReturnType<typeof soughtIn>>).moments.map((m) => m.event), is: (n) => [`E${n}`] },
+};
+const ORDERS = [['comes', 'before'], ['comes', 'after'], ['fails', 'before'], ['fails', 'after']] as const;
+
+for (const [name, q] of Object.entries(QUESTIONS)) {
+  test.each(ORDERS)(`${name}: an answer asked for under the list before %s %s the new one's, and is not the page's`, async (does, when) => {
+    const gates: PromiseWithResolvers<void>[] = [];
+    let asks = 0;
+    globalThis.fetch = (async (input: Request) => {
+      if (!q.of(input.url)) return Response.json({ results: [], conversations: [], files: [] });
+      const n = ++asks, gate = Promise.withResolvers<void>(); gates.push(gate);
+      await gate.promise;
+      return Response.json(q.says(n));
+    }) as unknown as typeof fetch;
+    const reaches = async (n: number) => { while (asks < n) await Bun.sleep(0); };
+    const letGo = async (n: number, fails = false) => { const gate = gates[n - 1]!; if (fails) gate.reject(new TypeError('lost')); else gate.resolve(); };
+    const old = q.ask().catch(() => 'lost'); await reaches(1);
+    // Another list is shown, and the same is asked of siftd again.
+    dropConversations(['01D']);
+    const anew = q.ask(); await reaches(2);
+    const landed = namesLanded();
+    if (when === 'before') { await letGo(1, does === 'fails'); await old; await letGo(2); } else { await letGo(2); await anew; expect(q.now(await anew)).toEqual(q.is(2)); await letGo(1, does === 'fails'); await old; }
+    const answer = await anew; await Bun.sleep(0);
+    expect(q.now(answer)).toEqual(q.is(2));
+    // It has not put the new one out of its place either: nobody asks a third time, and what came late was no news.
+    expect([q.now(await q.ask()), asks, namesLanded() - landed]).toEqual([q.is(2), 2, name === 'the files offered for a draft' ? 1 : 0]);
+  });
+}
+
+test('one that fails is asked again, and counts as no news', async () => {
+  let asks = 0;
+  globalThis.fetch = (async () => (++asks === 1 ? Response.json({}, { status: 503 }) : Response.json({ results: [{ name: 'a.ts', ids: ['01A'] }] }))) as unknown as typeof fetch;
+  const landed = namesLanded();
+  await askNames('file:a');
+  expect([namesLanded() - landed, asks]).toEqual([0, 1]);
+  await askNames('file:a'); await askNames('file:a');
+  expect([namesLanded() - landed, asks]).toEqual([1, 2]);
 });
