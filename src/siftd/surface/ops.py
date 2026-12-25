@@ -76,7 +76,7 @@ from siftd.surface.doctor import (
     why_the_whole_index,
 )
 from siftd.surface.erase import CannotErase, erase_conversation
-from siftd.surface.render import render_markdown
+from siftd.surface.render import counted, render_markdown
 from siftd.surface.when import bound
 
 _SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
@@ -387,14 +387,8 @@ def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
 
 
 def _tag_current(
-    ctx: CallContext, run_from: Iterable[Environ], action: str, entity_id: str | None, tags: tuple[str, ...]
+    ctx: CallContext, run_from: Iterable[Environ], action: str, tags: tuple[str, ...]
 ) -> Answer[dict[str, Any]]:
-    if entity_id is not None:
-        raise BadInput("--current is the conversation this command runs in; give it or an ID, not both")
-    if action not in ("apply", "remove"):
-        raise BadInput(f"--current is for tagging one conversation, and {action!r} changes a tag on all of them")
-    if not tags:
-        raise BadInput("--current requires at least one tag (-t)")
     own = current_session(run_from)
     data = idx_tagmut.apply_tag_mutation(
         index_path=ctx.index_path,
@@ -832,28 +826,32 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         return Answer(data=found, remainder=remainders)
 
     def tag_op(
-        action: Annotated[
-            Literal["apply", "remove", "rename", "delete"], Arg(short="-a", help="Annotation action")
-        ] = "apply",
-        entity_id: Annotated[str | None, Arg(short="-e", help="Target session ID, canonical ref, or prefix")] = None,
-        tags: Annotated[tuple[str, ...], Arg(short="-t", help="Tag name(s) to apply or remove")] = (),
+        action: Annotated[Literal["apply", "remove", "rename", "delete"], Arg(help="Annotation action")] = "apply",
+        entity_id: Annotated[str | None, Arg(help="Target session ID, canonical ref, or prefix")] = None,
+        tags: Annotated[tuple[str, ...], Arg(help="Tag name(s) to apply or remove")] = (),
         old_name: Annotated[str | None, Arg(help="Existing tag name (for rename)")] = None,
         new_name: Annotated[str | None, Arg(help="Replacement tag name (for rename)")] = None,
         tag_name: Annotated[str | None, Arg(help="Tag name (for delete)")] = None,
+        force: Annotated[bool, Arg(help="Delete a tag also where conversations have it")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Put tags on a conversation or take them off, or rename or delete a tag; with nothing named, list the tags."""
         ctx = _ctx(caller)
         if ctx.run_from is not None:
-            return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
+            return _tag_current(ctx, ctx.run_from, action, tags)
         if action == "apply" and not (entity_id or tags):
             return Answer(data=idx_query.list_tags(ctx.index_path), remainder=_tags_that_wait(ctx))
         if action in ("apply", "remove") and (not entity_id or not tags):
-            raise BadInput("say which conversation, and which tag: `siftd tag ID review`, or `--current` for this one")
+            raise BadInput(f"action {action!r} requires entity_id and tags")
         if action == "rename" and (not old_name or not new_name):
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
             raise BadInput("action 'delete' requires tag_name")
+        if action == "delete" and not force:
+            there = {row["name"]: row["conversation_count"] for row in idx_query.list_tags(ctx.index_path)["tags"]}
+            if has := there.get(tag_name):
+                have = f"{counted(has, 'conversation')} {'has' if has == 1 else 'have'}"
+                raise BadInput(f"{have} the tag {tag_name}: --force deletes it")
         data = dict(
             idx_tagmut.apply_tag_mutation(
                 index_path=ctx.index_path,

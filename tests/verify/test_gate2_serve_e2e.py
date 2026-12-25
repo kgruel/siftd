@@ -639,8 +639,8 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
         assert len(json.loads(_run("search", "README", "--owner", whose, "--json").stdout)["results"]) == count
     assert _run("show", sid, "--owner", "alice").returncode == 2, "whose they are is a filter of the lists alone"
 
-    assert _run("tag", "-a", "apply", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
-    assert _run("annotate", "-a", "remove", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
+    assert _run("tag", sid, "cli-smoke", "--json").returncode == 0
+    assert _run("tag", "remove", sid, "cli-smoke", "--json").returncode == 0
     assert json.loads(_run("stats", "--json").stdout)["counts"]["conversations"] == 1
     assert "tokens" in json.loads(_run("stats", "--economy", "--json").stdout)
     assert _run("config", "set", "serve.port", "8486", "--json").returncode == 0

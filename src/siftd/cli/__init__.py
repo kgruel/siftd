@@ -27,6 +27,7 @@ from siftd.cli import auth as cli_auth
 from siftd.cli import config as cli_config
 from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
+from siftd.cli import tag as cli_tag
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name, harnesses
 from siftd.config import serve_config as load_serve_config
@@ -118,18 +119,11 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
             description=op.doc,
             parents=[shared],
         )
-        faceplate_cli.add_args(op, sub)
         if op.name == "tag":
-            sub.add_argument(
-                "words", nargs="*", metavar="ID TAG", help="The conversation and the tags to put on it: ID review"
-            )
-            sub.add_argument(
-                "--current",
-                action="store_true",
-                help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
-                "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
-            )
-        if any(p.name == "tag" for p in op.params):
+            cli_tag.add_args(sub)
+        else:
+            faceplate_cli.add_args(op, sub)
+        if op.name != "tag" and any(p.name == "tag" for p in op.params):
             sub.add_argument("-l", dest="tag", action="append", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         if op.name == "show":
             sub.add_argument("--full", action="store_true", help="Print all of it, however long it is")
@@ -549,7 +543,11 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         parser.print_help(out)
         return 0
     try:
-        ns = parser.parse_args(args_list)
+        ns, more = parser.parse_known_args(args_list)
+        if ns.command == "tag" and not any(word.startswith("-") for word in more):
+            ns.words += more  # argparse has done with the words at the first option: `siftd tag remove --current NAME`
+        elif more:
+            parser.error(f"unrecognized arguments: {' '.join(more)}")
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
     if not ns.command:
@@ -593,10 +591,12 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
-    if words := getattr(ns, "words", None):  # `siftd tag ID NAME…`, and after --current names alone
-        if "entity_id" not in raw and not ns.current:
-            raw["entity_id"], *words = words
-        raw["tags"] = [*raw.get("tags", ()), *words]
+    if op.name == "tag":
+        try:
+            raw = cli_tag.asked(ns.words, current=ns.current, force=ns.force)
+        except ValueError as exc:
+            _err(str(exc), stderr=err)
+            return 2
     try:
         answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
     except Exception as exc:

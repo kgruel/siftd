@@ -1392,11 +1392,11 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
 
     # annotate alias for tag
     out, err = io.StringIO(), io.StringIO()
-    rc = cli_main(["annotate", "-e", "s_1", "-t", "pin", "--json"], stdout=out, stderr=err)
+    rc = cli_main(["annotate", "s_1", "pin", "--json"], stdout=out, stderr=err)
     assert rc == 0 and json.loads(out.getvalue())["results"][0]["status"] == "applied"
 
     # what was tagged is named, also where the index cannot be asked for its ID
-    assert _siftd("annotate", "-e", "s_1", "-t", "pin") == (0, "Tagged s_1 pin.\n", "")
+    assert _siftd("annotate", "s_1", "pin") == (0, "Tagged s_1 pin.\n", "")
     assert _siftd("config")[1].startswith("Nothing is set in ")
 
     # export outputs pure markdown by default
@@ -1813,7 +1813,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     [one, *_] = ids["alice_legacy_ids"]
     tagged = {row["id"]: row["tags"] for row in before}
     parent = json.loads(run("show", one, "--json")[1])["conversation"]["id"]
-    assert "alice-only" in tagged[parent] and run("tag", "-e", one, "-t", "alice-only", "-a", "remove")[0] == 0
+    assert "alice-only" in tagged[parent] and run("tag", "remove", one, "alice-only")[0] == 0
     rc, out, _err = run("erase", ids["codex_legacy_id"], "--json")
     assert rc == 0 and [r["kind"] for r in json.loads(out)["remainder"]] == ["old-database"]
     [gone] = json.loads(out)["erased"]
@@ -2086,7 +2086,7 @@ def test_a_config_that_is_not_there_stops_every_command_but_the_one_that_makes_i
     commands = [name for name in re.findall(r"^    (\w+)", _siftd()[1], flags=re.MULTILINE) if name not in without]
     assert {"peek", "serve", "mcp", "db", "auth", "rebuild", "tag"} <= {*commands}
     needs = {"auth": ["status"], "capture": ["--path", str(tmp_path)], "db": ["import"], "erase": ["one"]}
-    needs |= {"export": ["one"], "search": ["x"], "show": ["one"], "tag": ["-e", "one", "-t", "keep"]}
+    needs |= {"export": ["one"], "search": ["x"], "show": ["one"], "tag": ["one", "keep"]}
     for command in [
         *([name, *needs.get(name, [])] for name in commands),
         ["config"],
@@ -2180,7 +2180,7 @@ def test_a_named_config_is_the_only_one_that_any_command_reads(
     run("capture", "--path", str(log), "--force", "--quiet")
     run("ingest", "--skip-capture", "--no-atlas", "--quiet")
     run("rebuild", "--no-atlas", "--quiet")
-    run("tag", "-e", own, "-t", "keep", "--quiet")
+    run("tag", own, "keep", "--quiet")
     assert "keep" in run("show", own, "--json")
     for command in (("query",), ("search", "hello"), ("stats",), ("doctor",), ("export", own), ("config",)):
         run(*command, "--json")
@@ -2624,16 +2624,16 @@ def test_tag_current_from_a_shell_inside_a_harness(tmp_path: Path) -> None:
         ran = subprocess.run(shell, env=clean | (inside or {}), capture_output=True, text=True, timeout=60)
         return ran.returncode, ran.stdout, ran.stderr
 
-    code, out, _ = tag("--current", "-t", "review", "--json", said=inner)
+    code, out, _ = tag("--current", "review", "--json", said=inner)
     answer = json.loads(out)
     assert code == 0 and answer["conversation"] == f"session:claude_code/{sid}" and not answer["indexed"]
     assert [left["kind"] for left in answer["remainder"]] == ["not-indexed"]
     (off := tmp_path / "config.toml").write_text("[adapters.claude_code]\nenabled = false\n")
-    code, out, _ = tag("--current", "-t", "review", "--json", f"--config={off}", said=inner)
+    code, out, _ = tag("--current", "review", "--json", f"--config={off}", said=inner)
     (left,) = json.loads(out)["remainder"]
     assert code == 0 and f"adapters.claude_code.enabled is false in {off}" in left["note"], "no ingest will find it"
 
-    code, out, err = tag("--current", "-t", "nested", "--json", said=inner, inside=outer)
+    code, out, err = tag("--current", "nested", "--json", said=inner, inside=outer)
     if sys.platform == "linux":
         assert code == 0 and json.loads(out)["conversation"] == f"session:claude_code/{sid}"
     else:
@@ -2649,18 +2649,17 @@ def test_tag_current_from_a_shell_inside_a_harness(tmp_path: Path) -> None:
         return json.loads(_siftd("show", f"session:claude_code/{sid}", "--json", *data)[1])["conversation"]["tags"]
 
     assert "review" in tags()
-    code, out, _ = tag("--current", "-a", "remove", "-t", "review", "--json", said=inner)
+    code, out, _ = tag("remove", "--current", "review", "--json", said=inner)
     assert code == 0 and json.loads(out)["indexed"] and "review" not in tags()
 
     logged = (tmp_path / "tags").glob("*.jsonl")
     before = {path: path.read_bytes() for path in logged}
     for argv, said, status, says in (
-        (("--current", "-t", "x"), {}, 1, "CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_SESSION_ID (Codex)"),
-        (("--current", "-t", "x"), {"OPENCODE": "1"}, 1, "OpenCode"),
-        (("--current", "-t", "x"), inner | outer, 2, "session:codex_cli/c-outer"),
-        (("--current", "-t", "x", "-e", "s_1"), inner, 2, "not both"),
-        (("--current", "-a", "delete", "--tag-name", "review"), inner, 2, "all of them"),
-        (("--current",), inner, 2, "at least one tag"),
+        (("--current", "x"), {}, 1, "CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_SESSION_ID (Codex)"),
+        (("--current", "x"), {"OPENCODE": "1"}, 1, "OpenCode"),
+        (("--current", "x"), inner | outer, 2, "session:codex_cli/c-outer"),
+        (("--current", "delete", "review"), inner, 2, "all of them"),
+        (("--current",), inner, 2, "siftd tag --current review"),
     ):
         code, out, err = tag(*argv, said=said)
         assert (code, out) == (status, "") and says in err and err.count("\n") == 1, err
@@ -2699,7 +2698,7 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     assert _siftd("capture", "--path", str(log), "--force", "--quiet", *data) == (0, "", "")
     assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
     listed = json.loads(_siftd("query", "--set-aside", "--json", *data)[1])["conversations"]
-    assert _siftd("tag", "-e", listed[0]["id"], "-t", "keep", "--quiet", *data) == (0, "", "")
+    assert _siftd("tag", listed[0]["id"], "keep", "--quiet", *data) == (0, "", "")
 
     # A session captured while the backup runs is whole in the next one, and does not spoil this one
     late = tmp_path / "s-late.jsonl"
@@ -2807,7 +2806,7 @@ def test_a_store_that_is_not_there_empties_no_index(tmp_path: Path, monkeypatch:
     ingest = ("ingest", "--skip-capture", "--no-atlas", "--quiet")
     assert run(*ingest) == (0, "", "")
     own = session_id(session_ref("claude_code", "s-own"))
-    assert run("tag", "-e", own, "-t", "keep", "--quiet") == (0, "", "")
+    assert run("tag", own, "keep", "--quiet") == (0, "", "")
     before, mine = rows(), (own, "", ("keep", "siftd:unanswered"))
     assert {owner for _, owner, _ in before} >= {"", "ada"} and mine in before
 
@@ -2904,7 +2903,7 @@ def test_a_file_that_is_not_siftd_s_index_is_never_written_to_nor_replaced(
             ("ingest", "--no-atlas"),
             ("ingest", "--no-atlas", "--skip-capture"),
             ("serve", "--no-auth"),
-            ("tag", "-e", ref, "-t", "keep"),
+            ("tag", ref, "keep"),
         ):
             rc, out, err = _siftd(*places, *legacy, *command)
             assert rc != 0 and out == "" and not launched, command
@@ -4099,10 +4098,32 @@ def test_tags_are_put_on_by_id_and_name_and_listed(tidepool: tuple[list[str], di
     assert _siftd("tag", ids["decided"], "decision:queue", "review", *store)[0] == 0
     assert _siftd("tag", ids["late"], "review", *store)[0] == 0
     assert _siftd("tag", *store)[1] == "decision:queue  1\nreview  2\n"
-    assert _siftd("tag", "-a", "remove", ids["late"], "review", *store)[0] == 0
+    assert _siftd("tag", "remove", ids["late"], "review", *store)[0] == 0
     assert ids["decided"] in _siftd("query", "-t", "decision:queue", *store)[1]
     code, _, err = _siftd("tag", ids["late"], *store)
     assert code == 2 and "siftd tag ID review" in err
+
+
+def test_a_tag_is_renamed_and_deleted_by_words(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    """As with siftd 0.17, which kept a tag that conversations have until it was told twice."""
+    store, ids = tidepool
+    assert _siftd("tag", ids["decided"], "keep", *store)[0] == _siftd("tag", ids["late"], "keep", *store)[0] == 0
+    assert _siftd("tag", "rename", "keep", "kept", *store)[1] == "Renamed the tag keep to kept.\n"
+    assert _siftd("tag", "list", *store)[1] == _siftd("tag", *store)[1] == "kept  2\n"
+    code, out, err = _siftd("tag", "delete", "kept", *store)
+    assert (code, out) == (2, "") and "2 conversations have the tag kept: --force" in err
+    assert _siftd("tag", "delete", "kept", "--force", *store)[1] == "Deleted the tag kept.\n"
+    assert _siftd("tag", "list", *store)[1] == "No conversation in the index has a tag.\n"
+    for wrong in (
+        ("list", "kept"),
+        ("rename", "a"),
+        ("rename", "a", "b", "c"),
+        ("delete",),
+        ("remove", ids["late"]),
+    ):
+        assert _siftd("tag", *wrong, *store)[0] == 2
+    for gone in (("rename", "kept", "b"), ("delete", "kept")):
+        assert _siftd("tag", *gone, *store)[::2] == (1, "error: Tag not found: kept\n")
 
 
 def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
