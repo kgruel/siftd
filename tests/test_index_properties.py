@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import random
 import re
@@ -40,7 +41,15 @@ from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Reader, Vault
 from rawcask.address import disk_name
-from verify.helpers import DAMAGES, LOG_DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
+from verify.helpers import (
+    DAMAGES,
+    LOG_DAMAGES,
+    SAID,
+    DeterministicHashEmbedder,
+    damage_account,
+    damage_store,
+    vault_clock,
+)
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
@@ -647,7 +656,9 @@ def _index_stores(
 
 @contextlib.contextmanager
 def workdir() -> Iterator[Path]:
-    with tempfile.TemporaryDirectory(prefix="siftd_index_props_") as tmp:
+    """A folder, and vaults whose clock goes on by a second each time that they look."""
+    seconds = itertools.count(1_750_000_000)
+    with tempfile.TemporaryDirectory(prefix="siftd_index_props_") as tmp, vault_clock(lambda: float(next(seconds))):
         yield Path(tmp)
 
 
@@ -1560,8 +1571,13 @@ def _assert_an_import_changes_nothing(root: Path, pool: Pool, whole: Path) -> No
     moved = root / "moved"
     shutil.copytree(root, moved, ignore=lambda top, names: {*names} - _STORES if Path(top) == root else ())
     everybody = (None, *PEOPLE, OLD_PERSON)
-    said = {name: said_of(whole, name) for name in everybody}
+    for vault in (moved / "vault", *(account_dirs(moved / "accounts", name)[0] for name in PEOPLE)):
+        if (vault / "vault.json").is_file():
+            spread_erasures(Vault(vault, SERVER))  # as `siftd ingest` does first, and an import too
     index = index_pool(moved, pool)
+    said = {name: said_of(index, name) for name in everybody}
+    for name in everybody:  # What went then nobody was shown before, but which of its records nobody could read.
+        assert said_of(whole, name) | {"source_ledger": []} == said[name] | {"source_ledger": []}
 
     done, again = import_pool(moved), import_pool(moved)
     assert not done.left

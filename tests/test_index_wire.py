@@ -6,6 +6,7 @@ import contextlib
 import email.utils
 import gzip
 import hashlib
+import itertools
 import json
 import re
 import shlex
@@ -2019,6 +2020,47 @@ def test_a_tag_change_that_is_refused_is_written_nowhere(tmp_path: Path, monkeyp
             assert everything() == before, (tag, change["action"])
 
 
+def test_a_tag_change_is_heard_after_any_clock_and_says_where_it_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A machine may date a tag years ahead. Nothing comes after the last instant there is, so somebody who dates one so
+    keeps it, on their own conversations; everybody else's change, and the answer says that one is left."""
+    index, legacy_db, accounts = tmp_path / "index.db", tmp_path / "siftd.db", tmp_path / "accounts"
+    legacy_db.write_bytes(b"stub")
+    at, last = "2026-04-02T10:00:00Z", "9999-12-31T23:59:59.999999Z"
+    convs = {who: _make_conv(f"claude_code::{who}-1", started_at=at, ended_at=at) for who in ("ada", "bob", "eve")}
+    old = [LegacySession(f"01{who}", "claude_code", "", conv, owners=(who,)) for who, conv in convs.items()]
+    monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter(old))
+    refs = {who: session_ref("claude_code", f"{who}-1") for who in convs}
+    for who, ref in refs.items():
+        said = [AnnotationEvent(ref, "draft", "present", last if who == "eve" else "2099-01-01T00:00:00Z", who)]
+        said += [AnnotationEvent.placing(ref, "secret", at=last, by=who)] if who == "eve" else []
+        append_annotations(account_dirs(accounts, who)[1], "laptop", said)
+    rebuild_index(index_path=index, accounts_dir=accounts, legacy_db=legacy_db, device="hub", build_atlas=False)
+    to: dict[str, Any] = {"index_path": index, "annotations_dir": tmp_path / "own", "accounts_dir": accounts}
+    to |= {"device": "hub", "actor": "dora"}
+    ids = {who: session_id(ref, account=who) for who, ref in refs.items()}
+
+    def tags() -> dict[str, list[str]]:
+        rows = {row["id"]: row["tags"] for row in list_conversations(index, n=0)["conversations"]}
+        return {who: rows[one] for who, one in ids.items()}
+
+    apply_tag_mutation(**to, action="remove", entity_id=ids["ada"], tags=["draft"])
+    assert tags() == {"ada": [], "bob": ["draft"], "eve": ["draft"]}
+    answer = apply_tag_mutation(**to, action="rename", old_name="draft", new_name="sketch")
+    assert answer == {"status": "partly", "old_name": "draft", "new_name": "sketch", "left": 1}
+    assert tags() == {"ada": [], "bob": ["sketch"], "eve": ["draft"]}
+    assert apply_tag_mutation(**to, action="delete", tag_name="draft")["left"] == 1
+    for refused in (
+        lambda: apply_tag_mutation(**to, action="remove", entity_id=ids["eve"], tags=["draft"]),
+        lambda: say_project(**to, project="open", conversations=[ids["bob"], ids["eve"]]),
+    ):
+        with pytest.raises(ValueError, match="nothing comes after that"):
+            refused()
+    assert tags() == {"ada": [], "bob": ["sketch"], "eve": ["draft"]}
+    assert not any("open" in path.read_text() for path in tmp_path.rglob("hub.jsonl"))
+
+
 def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """By what it is known, and from where, so that a page can name the rule and take it back; and which of its tags
     come with the project. An agent goes with the conversation that sent it."""
@@ -2074,6 +2116,65 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
         "agent": ("org", "sender", boss, [], []),
         "lone": ("x", "repository", {"folder": "/notes/x"}, [], []),  # its log names a branch
     }
+
+
+@pytest.mark.parametrize("action", ["rename", "delete"])
+def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: Path, action: str) -> None:
+    """After any line, or in the middle of one, on this machine or on another that heard of it by then, and whether or
+    not the index has read of it since. Until then each has the old name or the new one."""
+    vault, tags, index = Vault(tmp_path / "vault", "laptop"), tmp_path / "tags", tmp_path / "index.db"
+    ids = {name: session_id(session_ref("claude_code", name)) for name in ("api-1", "api-2", "web-1", "web-2")}
+    for name in ids:
+        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": f"/w/{name[:3]}", "gitBranch": "x"}
+        log = tmp_path / f"{name}.jsonl"
+        log.write_text(json.dumps(asked | {"message": {"role": "user", "content": "Hold the lock"}}) + "\n")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "annotations_dir": tags}
+    who: dict[str, Any] = {"index_path": index, "annotations_dir": tags, "actor": "me"}
+    rebuild_index(**where, build_atlas=False)
+    for name in ("web-1", "web-2"):
+        apply_tag_mutation(**who, device="laptop", action="apply", entity_id=ids[name], tags=["old"])
+    tag_project(**who, device="laptop", project="api", tags=["old"])
+    log, before, before_said = tags / "laptop.jsonl", index.read_bytes(), (tags / "laptop.jsonl").read_bytes()
+    change: dict[str, Any] = {"action": "delete", "tag_name": "old"}
+    if action == "rename":
+        change = {"action": "rename", "old_name": "old", "new_name": "new"}
+
+    def named() -> dict[str, set[str]]:
+        rows = list_conversations(index, n=0)["conversations"]
+        return {row["id"]: {"old", "new"} & set(row["tags"]) for row in rows}
+
+    apply_tag_mutation(**who, device="laptop", **change)
+    done = named()
+    assert done == dict.fromkeys(ids.values(), {"new"} if action == "rename" else set())
+    after = log.read_bytes()
+    ends = [n + 1 for n in range(len(before_said) - 1, len(after)) if after[n : n + 1] == b"\n"]
+    assert len(ends) == 4  # the project has one line, and each of the others
+    for cut, device, was_read in itertools.product(
+        {*ends, *(end + 30 for end in ends[:-1])}, ("laptop", "bench"), (0, 1)
+    ):
+        index.write_bytes(before)
+        (tags / "bench.jsonl").unlink(missing_ok=True)
+        log.write_bytes(after[:cut])
+        if was_read:
+            update_index(**where, build_atlas=False)
+            assert all(len(one) == 1 for one in named().values()) or action == "delete"
+        if was_read and cut == ends[-1]:
+            with pytest.raises(FileNotFoundError):  # nothing is left to do
+                apply_tag_mutation(**who, device=device, **change)
+        else:
+            apply_tag_mutation(**who, device=device, **change)
+        assert named() == done
+        rebuild_index(**where, build_atlas=False)
+        assert named() == done
+
+    # What came in since with the old name goes the same way. A tag that somebody set by itself is another.
+    apply_tag_mutation(**who, device="laptop", action="apply", entity_id=ids["web-1"], tags=["old", "other"])
+    apply_tag_mutation(**who, device="laptop", **change)
+    assert named() == done
+    if action == "rename":
+        with pytest.raises(ValueError, match="Tag already exists: other"):
+            apply_tag_mutation(**who, device="laptop", action="rename", old_name="new", new_name="other")
 
 
 def test_the_tags_of_a_project_come_and_go_with_its_conversations_at_once(tmp_path: Path) -> None:

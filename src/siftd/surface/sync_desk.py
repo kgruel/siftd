@@ -6,6 +6,7 @@ account reaches its own store and no other; without sign-in there is one, the se
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -23,6 +24,7 @@ from siftd.capture.wire import (
     parcel_to_json,
     refusal_to_json,
 )
+from siftd.index.query import damaged_logs
 from siftd.paths import account_dirs
 
 __all__ = [
@@ -40,15 +42,20 @@ __all__ = [
 class SyncDesk:
     """The stores a server keeps. What a machine must not do raises :class:`ExchangeError`."""
 
-    def __init__(self, *, vault_dir: Path, annotations_dir: Path, accounts_dir: Path, device: str) -> None:
-        self._own = vault_dir, annotations_dir
+    def __init__(
+        self, *, vault_dir: Path, annotations_dir: Path, accounts_dir: Path, device: str, index_path: Path | None = None
+    ) -> None:
+        self._own, self._index = (vault_dir, annotations_dir), index_path
         self._accounts_dir, self._device = accounts_dir, normalize_device(device)
         self._stores: dict[str | None, Store] = {}
 
     def _store(self, account: str | None) -> Store:
         """One for each account, however many of its machines push at once: it knows what arrives of them all."""
         vault, annotations = self._own if account is None else account_dirs(self._accounts_dir, account)
-        return self._stores.setdefault(account, Store(vault, annotations, self._device))
+        if account not in self._stores:
+            damaged = partial(damaged_logs, self._index, account) if self._index is not None else frozenset
+            self._stores.setdefault(account, Store(vault, annotations, self._device, damaged))
+        return self._stores[account]
 
     def devices(self, account: str | None) -> dict[str, Any]:
         store = self._store(account)

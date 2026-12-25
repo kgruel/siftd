@@ -45,7 +45,7 @@ MAX_HELD, MAX_WORDS = 1 << 26, 1 << 20
 MAX_NAMED = 10_000
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-_HELD = re.compile(r"(0|[1-9][0-9]{0,18}) ([0-9a-f]{64})\Z")
+_HELD = re.compile(r"(0|[1-9][0-9]{0,18}) ([0-9a-f]{64})(?: (0|[1-9][0-9]{0,18}) ([0-9a-f]{64}))?\Z")
 _REFUSALS: dict[str, type[ExchangeError]] = {
     "diverged": Diverged,
     "damaged": Damaged,  # before what it is one of
@@ -65,12 +65,13 @@ def _held(raw: Any) -> Held:
     said = _HELD.match(raw) if isinstance(raw, str) else None
     _shaped(said, "what is held of a log")
     assert said is not None
-    return Held(int(said[1]), said[2])
+    return Held(int(said[1]), said[2], Held(int(said[3]), said[4]) if said[3] is not None else None)
 
 
 def _held_to_json(held: Held) -> str:
-    """One text, for there are hundreds of thousands: a list and a number would take twice as much in memory."""
-    return f"{held.size} {held.sha256}"
+    """One text, for there are hundreds of thousands: a list and a number would take twice as much in memory. Where some
+    of it is lost, what is whole comes after it in the same form."""
+    return f"{held.size} {held.sha256}" + (f" {_held_to_json(held.whole)}" if held.whole is not None else "")
 
 
 def _is_sha256(raw: object) -> bool:

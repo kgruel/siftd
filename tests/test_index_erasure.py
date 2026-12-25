@@ -28,9 +28,15 @@ from test_index_oracle import OPENS, assert_indexes_equal
 from verify.helpers import RoamSession, build_rich_v16_db
 
 from siftd.annotations import append_annotation
-from siftd.capture import capture_source, erase_source
+from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
-from siftd.index.query import captured_logs, get_conversation_detail, get_index_state, list_conversations
+from siftd.index.query import (
+    captured_logs,
+    get_conversation_detail,
+    get_index_state,
+    list_conversations,
+    list_workspaces,
+)
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
@@ -373,6 +379,29 @@ def test_an_automatic_tag_taken_off_by_hand_stays_off(tmp_path: Path, opens: str
     assert ingest("a", asked, more, how=rebuild_index) == {"a": [], "b": [tag]}
     answered = ingest("b", asked, _record("assistant", "Yes"))
     assert answered == {"a": [], "b": [] if tag == "siftd:unanswered" else [tag]}
+
+
+def test_the_index_stays_when_a_folder_loses_the_conversation_that_named_its_remote(tmp_path: Path) -> None:
+    """Whichever of them it was, another that is left names it, or nobody does."""
+    vault = Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"index_path": tmp_path / "index.db", "vault_dir": vault.root}
+    of = {}
+    for name in ("one", "two"):
+        host = HostFacts(git_remote=f"git@host:org/{name}.git")
+        at = capture_source(vault, CLAUDE, _log_of(tmp_path, name), force=True, host_facts=host).address
+        of[f"git@host:org/{name}.git"] = Address(at.device, at.source)
+    rebuild_index(**where, build_atlas=False)
+    stood = where["index_path"].stat().st_ino
+
+    def named() -> list[str | None]:
+        return [row["git_remote"] for row in list_workspaces(where["index_path"])["workspaces"]]
+
+    while of:
+        (remote,) = named()
+        erase_source(vault, of.pop(str(remote)), reason="gone")
+        update_index(**where, build_atlas=False)
+        assert named() == [*of]
+    assert where["index_path"].stat().st_ino == stood
 
 
 def test_what_was_left_out_of_a_log_goes_with_it(tmp_path: Path) -> None:

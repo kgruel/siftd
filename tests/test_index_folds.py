@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import itertools
 import json
@@ -156,6 +157,7 @@ from siftd.index.lineage import (
     select_primary_parent,
 )
 from siftd.index.projects import KNOWN, Facts, Placed, Said, place_all, places_over, where_it_ran
+from siftd.index.schema import insert_many, open_staging_index, refresh_workspaces
 from siftd.index.stamp import (
     FOLD_VERSION,
     build_stamp,
@@ -180,15 +182,6 @@ from siftd.index.tags import (
     plan_entity_tag_mutation,
     plan_global_tag_mutation,
     resolve_tag_action,
-)
-from siftd.index.workspaces import (
-    RemoteProvider,
-    SessionWorkspaceFact,
-    aggregate_workspace,
-    is_remote_provider_lost,
-    refresh_workspace_remote,
-    select_remote_provider,
-    session_time_bounds,
 )
 from siftd.pricing import (
     CostBreakdown,
@@ -3212,7 +3205,6 @@ def test_source_key_and_entry_codecs_round_trip(
     ]
     raw_state = encode_inc_state(
         sources={skey: enc},
-        ws_remotes={"w_1": ["s_1", "git@host:repo"]},
         derived={"s_1": derived_tags, "s_empty": []},
         legacy_derived={"s_2": leg_derived_tags},
         legacy_tags=leg_tags,
@@ -3222,7 +3214,6 @@ def test_source_key_and_entry_codecs_round_trip(
     assert parsed is not None and tuple(sorted(parsed)) == INC_STATE_KEYS
     assert parsed["derived"] == ({"s_1": sorted(set(derived_tags))} if derived_tags else {})
     assert parsed["legacy_derived"] == ({"s_2": sorted(set(leg_derived_tags))} if leg_derived_tags else {})
-    assert parsed["ws_remotes"] == {"w_1": ["s_1", "git@host:repo"]}
     assert parsed["legacy_tags"] == sorted(leg_tags)
     assert decode_unsaid(parsed["unsaid"]) == unsaid
 
@@ -3477,7 +3468,6 @@ def test_changes_rules_examples() -> None:
     )
     for bad_k, bad_val in (
         ("sources", []),
-        ("ws_remotes", []),
         ("derived", []),
         ("legacy_derived", []),
         ("legacy_tags", {}),
@@ -3861,18 +3851,6 @@ def test_lineage_candidate_and_primary_parent_examples() -> None:
         select_primary_parent(())
     assert select_primary_parent([("s_1", "fork"), (None, "subagent")]) == (None, "subagent")
     assert select_primary_parent([("s_1", "fork"), ("s_2", "resume")]) == ("s_1", "fork")
-
-
-_TS_ST = st.sampled_from(
-    ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-05T00:00:00Z", "2026-02-01T00:00:00Z"]
-)
-_WS_FACT_ST = st.builds(
-    SessionWorkspaceFact,
-    session_id=st.sampled_from(["s_1", "s_2", "s_3", "s_4", "s_5"]),
-    git_remote=st.sampled_from([None, "", "git@host:org/a", "git@host:org/b"]),
-    started_at=_TS_ST,
-    ended_at=st.one_of(st.none(), st.just(""), _TS_ST),
-)
 
 
 # A folder, its remote, whether its log names a branch, and what its project is called where all these are known. None
@@ -4418,122 +4396,48 @@ def test_no_log_from_elsewhere_makes_a_project_known(
             assert placed[one.ref].by not in KNOWN
 
 
-@given(
-    candidates=st.lists(
-        st.builds(
-            RemoteProvider,
-            session_id=st.sampled_from(["s_1", "s_2", "s_3"]),
-            git_remote=st.sampled_from(["", "git@host:a", "git@host:b", "git@host:c"]),
-        ),
-        max_size=8,
-    )
-)
-def test_select_remote_provider_picks_minimum_session_id_first_on_ties(candidates: list[RemoteProvider]) -> None:
-    """``select_remote_provider`` ignores empty remotes and picks the minimum ``session_id``, first-seen on ties."""
-    non_empty = [c for c in candidates if c.git_remote]
-    expected = min(non_empty, key=lambda c: c.session_id) if non_empty else None
-    assert select_remote_provider(c for c in candidates) == expected
-
-
-@given(facts=st.lists(_WS_FACT_ST, max_size=6, unique_by=lambda f: f.session_id))
-def test_aggregate_workspace_is_order_independent_for_unique_sessions(facts: list[SessionWorkspaceFact]) -> None:
-    """For unique ``session_id``s, streaming ``aggregate_workspace`` is order-independent and computes exact bounds."""
-    span = aggregate_workspace(f for f in facts)
-    assert span == aggregate_workspace(f for f in reversed(facts))
-    if not facts:
-        assert span is None
-        return
-    assert span is not None
-    assert span.first_seen_at == min(f.started_at for f in facts)
-    assert span.last_seen_at == max((f.ended_at or f.started_at) for f in facts)
-    cands = [RemoteProvider(f.session_id, f.git_remote) for f in facts if f.git_remote]
-    assert span.remote_provider == select_remote_provider(c for c in cands)
+_DAYS = st.sampled_from([f"2026-01-0{day}T00:00:00Z" for day in range(1, 5)])
 
 
 @given(
-    before_facts=st.lists(_WS_FACT_ST, max_size=5, unique_by=lambda f: f.session_id),
-    deleted_sids=st.sets(st.sampled_from(["s_1", "s_2", "s_3", "s_4", "s_5"]), max_size=3),
-    upserted_specs=st.lists(
+    rows=st.lists(
         st.tuples(
-            st.sampled_from(["s_1", "s_2", "s_3", "s_4", "s_5", "s_0"]),
-            st.sampled_from(["w_target", "w_other", None]),
-            st.sampled_from([None, "", "git@host:org/new-a", "git@host:org/new-b"]),
-            _TS_ST,
-            st.one_of(st.none(), st.just(""), _TS_ST),
+            st.sampled_from([None, "ada"]),
+            st.sampled_from(["/a", "/b", None]),
+            st.sampled_from([None, "", "git@host:one", "git@host:two"]),
+            _DAYS,
+            st.none() | st.just("") | _DAYS,
         ),
-        max_size=4,
-        unique_by=lambda x: x[0],
+        max_size=6,
     ),
+    owner=st.sampled_from([None, "ada"]),
+    only=st.none() | st.sets(st.sampled_from(["/a", "/b"])),
 )
-def test_refresh_workspace_remote_matches_full_aggregation_unless_provider_lost(
-    before_facts: list[SessionWorkspaceFact],
-    deleted_sids: set[str],
-    upserted_specs: list[tuple[str, str | None, str | None, str, str | None]],
+@settings(max_examples=60, deadline=None)
+def test_a_folder_says_what_the_conversations_in_it_do(
+    rows: list[tuple[str | None, str | None, str | None, str, str | None]], owner: str | None, only: set[str] | None
 ) -> None:
-    """Incremental ``refresh_workspace_remote`` matches full aggregation whenever the provider is not lost."""
-    old_span = aggregate_workspace(before_facts)
-    upserted_sids = {sid for sid, *_ in upserted_specs}
-    upserted_ws_by_sid = {sid: (wid, rem) for sid, wid, rem, _, _ in upserted_specs}
-    upserted_in_target = [
-        SessionWorkspaceFact(sid, rem, started, ended)
-        for sid, wid, rem, started, ended in upserted_specs
-        if wid == "w_target"
-    ]
-    upserted_candidates = [RemoteProvider(f.session_id, f.git_remote or "") for f in upserted_in_target]
-    unchanged = [f for f in before_facts if f.session_id not in deleted_sids and f.session_id not in upserted_sids]
-    new_span = aggregate_workspace([*unchanged, *upserted_in_target])
-
-    old_provider = old_span.remote_provider if old_span is not None else None
-    lost = is_remote_provider_lost(
-        old_provider,
-        workspace_id="w_target",
-        deleted_sids=deleted_sids,
-        upserted_workspace_by_sid=upserted_ws_by_sid,
-        upserted_candidates=upserted_candidates,
-    )
-    if not lost or not unchanged:
-        refreshed = refresh_workspace_remote(
-            old_provider,
-            deleted_sids=deleted_sids,
-            upserted_sids=upserted_sids,
-            upserted_candidates=upserted_candidates,
-        )
-        assert refreshed == (new_span.remote_provider if new_span is not None else None)
-
-
-def test_workspaces_boundary_examples() -> None:
-    """Pin boundary cases for ``session_time_bounds``, ``is_remote_provider_lost``, and ``refresh_workspace_remote``."""
-    t0, t1 = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
-    assert aggregate_workspace(iter(())) is None and select_remote_provider(iter(())) is None
-    assert session_time_bounds(t0, None) == (t0, t0) and session_time_bounds(t0, "") == (t0, t0)
-    assert session_time_bounds(t0, t1) == (t0, t1)
-
-    p2 = RemoteProvider("s_2", "git@host:orig")
-    for prov, del_, ws_map, cands, want in (
-        (None, {"s_2"}, {}, (), False),
-        (p2, set(), {}, (), False),
-        (p2, set(), {"s_2": ("w_target", "git@host:updated")}, [RemoteProvider("s_2", "git@host:updated")], False),
-        (p2, set(), {"s_2": ("w_other", "git@host:moved")}, (), True),
-        (p2, set(), {"s_2": ("w_target", None)}, (), True),
-        (p2, {"s_2"}, {}, [RemoteProvider("s_1", ""), RemoteProvider("s_2", "git@host:same")], True),
-        (p2, {"s_2"}, {}, [RemoteProvider("s_1", "git@host:smaller")], False),
-    ):
-        assert (
-            is_remote_provider_lost(
-                prov,
-                workspace_id="w_target",
-                deleted_sids=del_,
-                upserted_workspace_by_sid=ws_map,
-                upserted_candidates=cands,
-            )
-            is want
-        )
-    assert (
-        refresh_workspace_remote(
-            RemoteProvider("s_2", ""), deleted_sids=set(), upserted_sids=set(), upserted_candidates=()
-        )
-        is None
-    )
+    """Whatever it said before. Nothing of another owner's changes, nor of a folder that was not touched."""
+    asked = {f"{owner}{path}" for path in ("/a", "/b") if only is None or path in only}
+    with contextlib.closing(open_staging_index(None)) as conn:
+        before = {f"{who}{path}": (who, path, "x", "0", "0") for who in (None, "ada") for path in ("/a", "/b")}
+        folder = "id, owner, path, git_remote, first_seen_at, last_seen_at"
+        put = f"INSERT INTO workspaces ({folder}) VALUES (?, ?, ?, ?, ?, ?)"
+        conn.executemany(put, [(wid, *said) for wid, said in before.items()])
+        for n, (who, path, remote, began, ended) in enumerate(rows):
+            said = {"id": f"s_{n}", "owner": who, "canonical_ref": f"session:x/{n}", "harness": "x", "sid": n}
+            said |= {"external_id": n, "source_kind": "vault", "started_at": began, "ended_at": ended}
+            said |= {"workspace_id": f"{who}{path}" if path else None, "git_remote": remote}
+            insert_many(conn, "sessions", [said])
+        refresh_workspaces(conn, owner, None if only is None else asked)
+        found = conn.execute(f"SELECT {folder} FROM workspaces")
+        after = {row[0]: tuple(row)[1:] for row in found}
+    for wid, (who, path, *_) in before.items():
+        there = [row[2:] for row in rows if row[:2] == (who, path)]
+        remotes = [remote for remote, _, _ in there if remote]
+        span = [min(row[1] for row in there), max(row[2] or row[1] for row in there)] if there else []
+        now = (who, path, remotes[0] if remotes else None, *span) if there else None
+        assert after.get(wid) == (now if wid in asked else before[wid])
 
 
 # --- what harnesslog could not take in (index/ledger.py) ---------------------------------------------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import fcntl
 import functools
 import gc
@@ -85,7 +86,15 @@ from siftd.capture.exchange import (
     words_of,
 )
 from siftd.capture.host import Git
-from siftd.capture.vault import LogTooLarge, NotCaptured, Owing, UnknownFormat, note_received, received_logs
+from siftd.capture.vault import (
+    LogTooLarge,
+    NotCaptured,
+    Owing,
+    UnknownFormat,
+    find_erased_copies,
+    note_received,
+    received_logs,
+)
 from siftd.capture.wire import parcel_to_json
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
@@ -1351,6 +1360,65 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("b", facts))
 
 
+@pytest.mark.parametrize(
+    ("harness", "captured", "turns", "erased", "goes"),
+    [
+        ("claude_code", ["10:00"], 2, "whole", True),
+        ("claude_code", ["10:00"], 7, "whole", True),
+        ("vscode", ["10:00"], 2, "whole", True),
+        ("claude_code", ["10:00", "13:00"], 2, "whole", False),  # some was captured since, and may have been said since
+        ("vscode", ["10:00", "13:00"], 2, "whole", False),
+        ("claude_code", ["10:00"], 2, "all but a line", False),  # the conversation is still there
+        ("claude_code", ["10:00"], 2, "by siftd", False),  # as a person did in another copy, some time before
+        ("claude_code", ["10:00"], 2, "by a clock ahead", False),  # by which all is older that is ever captured
+    ],
+)
+def test_an_older_copy_goes_with_a_conversation_that_is_erased_whole(
+    tmp_path: Path, harness: str, captured: list[str], turns: int, erased: str, goes: bool
+) -> None:
+    """Whether it ends sooner, so that nothing proves its lines to be among those that were erased, or later. What
+    stands beside it goes too, and what is captured of it after that is new."""
+    claude, chat = harness == "claude_code", tmp_path / "chatSessions" / "s.json"
+
+    def capture(device: str, count: int, at: str) -> Address:
+        now = datetime.datetime.fromisoformat(f"2025-12-08T{at}:00Z").timestamp()
+        texts, path = [f"SECRET {n}" for n in range(count)], tmp_path / "s.jsonl" if claude else chat
+        path.parent.mkdir(exist_ok=True)
+        if claude:
+            asks = [{"type": "user", "uuid": text, "message": {"content": text}} for text in texts]
+            path.write_bytes(_jsonl_bytes([{**ask, "timestamp": "2025-12-08T09:00:00Z"} for ask in asks]))
+        else:
+            asks = [{"requestId": text, "timestamp": 1, "message": {"text": text}} for text in texts]
+            path.write_text(json.dumps({"version": 3, "sessionId": "s", "creationDate": 1, "requests": asks}))
+        source = claude_code.HARNESS if claude else vscode.HARNESS
+        return capture_source(Vault(tmp_path / "vault", device, now=lambda: now), source, path, force=True).address
+
+    gone = replace(capture("laptop", 5, "11:00"), generation=None)
+    twelve = datetime.datetime.fromisoformat(
+        "9999-12-08T12:00:00Z" if erased == "by a clock ahead" else "2025-12-08T12:00:00Z"
+    ).timestamp()
+    noon = Vault(tmp_path / "vault", "laptop", now=lambda: twelve)
+    reason = "erased in another copy" if erased == "by siftd" else "whole"
+    lines = [replace(gone, generation=1, line=n) for n in range(1, 5)] if erased == "all but a line" else [gone]
+    erase_sources(noon, lines, reason=reason)
+    for more, at in enumerate(captured):  # which comes from there later
+        copy = replace(capture("bench", turns + more, at), generation=None)
+
+    unsure = {replace(at, generation=None) for at in spread_erasures(noon).held_by}
+    left = [
+        zst for zst in (tmp_path / "vault").rglob("*.zst") if b"SECRET" in rawcask_zstd.decompress(zst.read_bytes())
+    ]
+    assert (unsure, bool(left)) == (set() if goes else {copy}, not goes)
+    beside = Address("bench", f"{copy.source}/facts.json")
+    assert (noon.generation(beside).erased != ()) is goes
+    if goes:
+        assert find_erased_copies(noon) == ([], [])
+    if goes and claude:
+        capture("bench", turns + 2, "14:00")
+        assert find_erased_copies(noon) == ([], [])
+        assert [line.data is None for line in noon.lines(copy)] == [True] * turns + [False] * 2
+
+
 def test_a_journal_loses_what_was_said_and_never_what_names_it(tmp_path: Path) -> None:
     """By the lines that name what was captured, a later capture knows what not to bring back. In another machine's
     journal, what goes is what says the same, wherever it stands."""
@@ -1523,8 +1591,11 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
     """Rows of siftd.db are not the lines of a log, so nobody can say which of them hold a line that was erased. Where
     a conversation is erased whole, what another machine imported of it goes too. Where it is not, or went on since,
     that stays and is told of; and so is a log of one whose rows were erased, unless it was erased with them. What it
-    was called goes as one, for each time it went in with all of before."""
-    vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    was called goes as one, for each time it went in with all of before. All of it is in one second, as a copy that is
+    older than the erasure goes too."""
+    vault, bench = (
+        Vault(tmp_path / "vault", device=device, now=lambda: 1_750_000_000.0) for device in ("laptop", "bench")
+    )
     ref, log = "session:claude_code/s1", tmp_path / "s1.jsonl"
     lines = {"line at the start": 1, "line": 2, "line of after": 4}
     log.write_bytes(b"".join(b'{"type":"user","message":{"content":"line %d"}}\n' % n for n in range(3)))
@@ -2099,6 +2170,30 @@ def test_what_is_yet_to_come_no_server_and_no_machine_erases(tmp_path: Path, pus
         assert [line.data for line in vault.lines(Address("laptop", source))] == reads
         push(laptop, hub)
         assert [line.data for line in Reader(hub.vault).lines(Address("laptop", source))] == reads
+        erase_source(vault, Address("laptop", source), reason="and what came is erased as ever")
+        assert not any(line.data for line in vault.lines(Address("laptop", source)))
+        assert spread_erasures(vault).held_by == ()
+
+
+def test_a_new_disk_pushes_though_what_it_erased_fills_more_than_a_parcel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That something of its logs was erased on a server for some projects says why this machine has none of it, and is
+    in whichever parcel."""
+    monkeypatch.setattr("siftd.capture.exchange.PARCEL_LOG_BYTES", 100)
+    work, laptop = _exchange_store(tmp_path, "work"), _exchange_store(tmp_path, "laptop")
+    log, vault = tmp_path / "s.jsonl", Vault(laptop.vault, "laptop")
+    log.write_bytes(b"one\n")
+    sources = [f"claude_code/{name}" for name in ("a", "b", "c")]
+    for source in sources:
+        vault.capture(source, log, force=True)
+    everything = Chosen({("laptop", source) for source in sources}, ())
+    push(laptop, work, everything)
+    for source in sources:
+        erase_source(vault, Address("laptop", source), reason="gone")
+    push(laptop, work, everything)
+    shutil.rmtree(tmp_path / "laptop")
+    assert pull(laptop, work, sent_some="work").left_out == push(laptop, work, everything).left_out == ()
 
 
 def test_a_server_for_some_projects_erases_nothing_that_it_was_not_sent(tmp_path: Path) -> None:

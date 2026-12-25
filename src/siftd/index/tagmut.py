@@ -55,21 +55,23 @@ from siftd.index.tags import (
 )
 from siftd.paths import account_dirs
 
+_LAST = format_utc_instant(datetime.max.replace(tzinfo=UTC))
 _Heard = Mapping[str | None, Sequence[AnnotationEvent]]  # all that is said in each account
 
 
 class _Word(NamedTuple):
-    """What is to be said of one thing, all of it at one instant: of tags, each with whether it is there, or of the
-    projects that it is in and, by None, that it is in no more."""
+    """What is to be said of one thing, all of it at one instant: of tags, each with whether it is there, and which one
+    it ``was`` before that is not; or of the projects that it is in and, by None, that it is in no more."""
 
     account: str | None
     target: str
     tags: tuple[tuple[str, AnnotationState], ...] = ()
     projects: tuple[str | None, ...] = ()
+    was: str | None = None
 
     def events(self, *, at: str, by: str) -> list[AnnotationEvent]:
         return [
-            *(AnnotationEvent(self.target, tag, state, at, by) for tag, state in self.tags),
+            *(AnnotationEvent(self.target, tag, state, at, by, was=self.was) for tag, state in self.tags),
             *(AnnotationEvent.placing(self.target, project, at=at, by=by) for project in self.projects),
         ]
 
@@ -98,29 +100,38 @@ class _Logs:
             device_log_path(folder, self.device)
         return {account: tag_events(account, folder, (), server=self.device) for account, folder in folders.items()}
 
-    def write(self, words: Iterable[_Word]) -> _Heard:
-        """Write each in its account's log, or refuse before any is written; what is said in those accounts then."""
+    def write(self, words: Iterable[_Word], *, what_can_be: bool = False) -> _Heard:
+        """Write each in its account's log, or refuse before any is written; what is said in those accounts then.
+
+        Nothing is heard after what somebody dated with the last instant there is. To say something of that is refused
+        as well, or with ``what_can_be`` left out."""
         words = list(words)
         heard, now = self.heard(dict.fromkeys(word.account for word in words)), datetime.now(UTC)
         last = {account: fold_annotations(events) for account, events in heard.items()}
         new: dict[str | None, list[AnnotationEvent]] = {account: [] for account in heard}
-        for account, target, tags, projects in words:
-            keys = [(target, tag) for tag, _ in tags] + [(target, None)] * bool(projects)
-            at = max([now, *(_just_after(last[account][key]) for key in keys if key in last[account])])
-            new[account] += _Word(account, target, tags, projects).events(at=format_utc_instant(at), by=self.actor)
+        for word in words:
+            about = {(ev.target, ev.tag) for line in word.events(at=_LAST, by=self.actor) for ev in line.each()}
+            said = last[word.account]
+            before = [said[key].at for key in about & said.keys()]
+            try:
+                at = max([now, *(parse_utc_instant(at) + timedelta(microseconds=1) for at in before)])
+            except OverflowError:
+                if what_can_be:
+                    continue
+                raise ValueError(f"what is said of {word.target} is dated {_LAST}: nothing comes after that") from None
+            new[word.account] += word.events(at=format_utc_instant(at), by=self.actor)
         for account, events in new.items():
             append_annotations(self._folder(account), self.device, events)
         return {account: [*heard[account], *events] for account, events in new.items()}
 
 
-def _just_after(event: AnnotationEvent) -> datetime:
-    at = parse_utc_instant(event.at)
-    return at + timedelta(microseconds=1) if at < datetime.max.replace(tzinfo=UTC) else at
-
-
-def _tag_used(conn: sqlite3.Connection, tag: str) -> bool:
-    used = "SELECT 1 FROM session_tags WHERE tag = ? UNION ALL SELECT 1 FROM project_lines WHERE tag = ? LIMIT 1"
-    return conn.execute(used, (tag, tag)).fetchone() is not None
+def _is_another_tag(conn: sqlite3.Connection, logs: _Logs, tag: str, was: str) -> bool:
+    """Whether some account has ``tag`` by itself, and not only since it ``was`` renamed: a rename that was cut off, or
+    after which more came in with the old name, goes on."""
+    has_it = "SELECT s.owner FROM session_tags t JOIN sessions s ON s.id = t.session_id WHERE t.tag = ? "
+    owners = conn.execute(f"{has_it}UNION SELECT owner FROM project_lines WHERE tag = ?", (tag, tag)).fetchall()
+    said = [fold_annotations(events).values() for events in logs.heard(row[0] for row in owners).values()]
+    return any(not any(ev.tag == tag and ev.was == was for ev in lines) for lines in said)
 
 
 def _tags_used_elsewhere(conn: sqlite3.Connection, tags: Sequence[str], *, exclude_session_id: str) -> set[str]:
@@ -279,7 +290,10 @@ def _mutate_global_tag(
     tag_name: str | None,
 ) -> dict[str, object]:
     """A tag that comes with a project is changed there, once, and not on each conversation in it. Where the project's
-    hid one that siftd itself gives, that has to go too."""
+    hid one that siftd itself gives, that has to go too.
+
+    Cut off, each has the one name or the other, and doing it again does the rest. The answer goes by what is so then:
+    it is ``partly`` done where somebody's line cannot be answered (:meth:`_Logs.write`)."""
     src, dst = parse_global_tag_names(action, old_name=old_name, new_name=new_name, tag_name=tag_name)
     projects = conn.execute("SELECT owner, target FROM project_lines WHERE tag = ? ORDER BY owner, target", (src,))
     of_projects = [(row["owner"], str(row["target"])) for row in projects]
@@ -289,21 +303,28 @@ def _mutate_global_tag(
         (src,),
     ).fetchall()
     targets = [(str(row["id"]), str(row["canonical_ref"])) for row in tagged] + [("", ref) for _, ref in of_projects]
-    dst_used = _tag_used(conn, dst) if (dst is not None and dst != src and targets) else False
+    dst_used = _is_another_tag(conn, logs, dst, src) if (dst is not None and dst != src and targets) else False
     plan = plan_global_tag_mutation(action, src=src, dst=dst, targets=targets, dst_used=dst_used)
-    if plan.apply_writes:
-        gone: tuple[tuple[str, AnnotationState], ...] = ((plan.src, "absent"),)
-        now = gone if plan.dst is None else (*gone, (plan.dst, "present"))
-        hidden = _hidden_by_projects(conn, [row for row in tagged if row["source"] == "project"], src)
-        words = [_Word(owner, ref, now) for owner, ref in of_projects]
-        for row in tagged:
-            if row["source"] != "project" or row["id"] in hidden:
-                word = gone if row["source"] == "project" else now
-                words.append(_Word(row["owner"], str(row["canonical_ref"]), word))
-        heard = logs.write(words)
-        _keep_lines(conn, logs, heard)
-        _reconcile(conn, [*tagged, *_in_projects(conn, of_projects)], heard)
-    return dict(plan.response)
+    if not plan.apply_writes:
+        return dict(plan.response)
+
+    def off(owner: str | None, ref: str) -> _Word:
+        return _Word(owner, ref, ((src, "absent"),))
+
+    def changed(owner: str | None, ref: str) -> _Word:
+        return off(owner, ref) if dst is None else _Word(owner, ref, ((dst, "present"),), was=src)
+
+    hidden = _hidden_by_projects(conn, [row for row in tagged if row["source"] == "project"], src)
+    words = [changed(owner, ref) for owner, ref in of_projects]
+    for row in tagged:
+        if row["source"] != "project" or row["id"] in hidden:
+            words.append((off if row["source"] == "project" else changed)(row["owner"], str(row["canonical_ref"])))
+    heard = logs.write(words, what_can_be=True)
+    _keep_lines(conn, logs, heard)
+    _reconcile(conn, [*tagged, *_in_projects(conn, of_projects)], heard)
+    now = {account: fold_annotations(events) for account, events in heard.items()}
+    left = sum((ev := now[w.account].get((w.target, src))) is None or ev.state == "present" for w in words)
+    return {**plan.response, "status": "partly", "left": left} if left else dict(plan.response)
 
 
 def tagged_and_not_indexed(

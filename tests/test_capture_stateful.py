@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -30,7 +31,7 @@ from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Generation, Reader, Span, Vault, VaultError, normalize_device
-from verify.helpers import RoamSession, stopped_at
+from verify.helpers import RoamSession, stopped_at, vault_clock
 
 from siftd.annotations import (
     AnnotationEvent,
@@ -113,7 +114,11 @@ def test_encode_segment_roundtrip_and_rawcask_validity(seg: str) -> None:
     assert unquote(encoded) == seg
 
 
-_HELD = st.builds(lambda data: Held.of(data), st.binary(max_size=8))
+_HELD = st.builds(
+    lambda data, whole: replace(Held.of(data), whole=None if whole is None else Held.of(whole)),
+    st.binary(max_size=8),
+    st.none() | st.binary(max_size=8),
+)
 _SHA = st.sampled_from(["0" * 64, "f" * 64, "0" * 63, "F" * 64, "../etc"])
 _N = st.sampled_from([-1, 0, 3, "03", 10**30])
 _JSON = st.recursive(
@@ -145,7 +150,8 @@ _JSON = st.recursive(
 def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[str, Held]) -> None:
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
-    assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
+    back = held_from_json(json.loads(json.dumps(held_to_json(held))))
+    assert back == held and [there.whole for there in back.values()] == [there.whole for there in held.values()]
     lines = ["0" * 64, "f" * 64]
     for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d"), Misplaced("e", lines)):
         back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
@@ -332,6 +338,7 @@ def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes
     [b"a\n", b"bb\n", b"dddd\n", b"a\n", b"cc\n", b"dddd\n"], {0, 3}, 0, "the next chunk", "nothing", "honest", False
 )
 @example([b"bb\n", b"dddd\n", b"bb\n", b"a\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
+@example([b"a\n", b"bb\n", b"cc\n", b"a\n", b"\n", b"cc\n"], {1, 3}, 1, "honest", "nothing", "silent", False)
 @example([b"bb\n", b"dddd\n", b"bb\n", b"cccc\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
 @settings(max_examples=250, deadline=None)
 def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
@@ -389,8 +396,8 @@ def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
         parcels = [Parcel((erasures,)), Parcel((log,))] if apart else [Parcel((erasures, log))]
         if here == "whole" and apart:
             here = "what is left"
-        if chunk.sha256 in log.chunks:
-            here = "whole"  # comes in with the log, as another part of it says the same
+        if chunk.sha256 in Parcel((log,)).chunks:
+            here = "whole"  # comes in with the log, as another part of it says the same, or is left with that
         refused = here != "whole" and not (sender == "honest" or sender == "lying" and fits)
         with pytest.raises(Unexplained) if refused else contextlib.nullcontext():
             for parcel in parcels:
@@ -1725,6 +1732,7 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     Whoever keeps ``work`` may make things up: logs in the name of any machine, also as more of one that is there, tags,
     and what is in which project. And a machine may lose its disk, and take back what the servers have of it.
+    All clocks are right, and a second passes with each step.
     """
 
     def __init__(self) -> None:
@@ -1732,6 +1740,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         self._tmp = tempfile.TemporaryDirectory(prefix="siftd_exchange_")
         self._small = patch("siftd.capture.exchange.PARCEL_LOG_BYTES", _SMALL)
         self._small.start()
+        self.now = 1_700_000_000.0
+        self._clock = vault_clock(lambda: self.now)
+        self._clock.start()
         self.root = Path(self._tmp.name)
         self.stores = {name: Store(self.root / name / "vault", self.root / name / "tags", name) for name in self._names}
         for name, store in self.stores.items():
@@ -1739,11 +1750,14 @@ class ExchangeMachine(RuleBasedStateMachine):
             Vault(store.vault, name)
         self.count = 0
         self.written: dict[tuple[str, str], list[bytes]] = {}
+        self.captured: dict[tuple[str, str], list[tuple[float, int]]] = {}  # when, and how much there was by then
         self.erased: set[bytes] = set()
         self.work_says_it_is_gone = False  # of the shared conversation
         self.not_for_sure: set[bytes] = set()  # of these, what only a server says that makes things up
         self.lines: list[tuple[str, AnnotationEvent]] = []
-        self.clock = 0
+        self.may_go: set[bytes] = set()  # what there was of the shared session when all of a copy was erased
+        self.own_whole: set[tuple[str, str]] = set()  # what a machine had captured of it and erased, all of it
+        self.whole_at = 0.0  # and when it last did
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
         self.is_honest, self.work_calls_itself = True, "work"  # whoever keeps work
@@ -1758,6 +1772,7 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     def teardown(self) -> None:
         self._small.stop()
+        self._clock.stop()
         self._tmp.cleanup()
 
     @initialize(
@@ -1793,12 +1808,27 @@ class ExchangeMachine(RuleBasedStateMachine):
         sealed = vault.capture(source, path, target=30, force=True).address
         if all(line.data is not None for line in vault.lines(sealed)):
             note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
+        self._note_captured(device, source)
 
     def _erased_by(self, name: str, texts: list[bytes]) -> None:
         """They may be gone from now on, and in the end they are; but for what a server says that makes things up."""
         self.erased.update(texts)
         if name == "work" and not self.is_honest:
             self.not_for_sure.update(texts)
+
+    def _note_captured(self, device: str, source: str) -> None:
+        self.captured.setdefault((device, source), []).append((self.now, len(self.written[device, source])))
+
+    def _note_erased(self, name: str) -> None:
+        """What says less than another copy, or something else, goes once all that there was of the other is erased."""
+        shared = {at: said for at, said in self.written.items() if at[1] in (_OPEN, _ROWS, _MORE)}
+        whole = {at for at, said in shared.items() for _, n in self.captured[at] if self.erased.issuperset(said[:n])}
+        if whole:
+            self.may_go.update(*shared.values())
+        own = {at for at in whole if at[0] == name and self.erased.issuperset(shared[at])}
+        if own - self.own_whole:
+            self.whole_at = self.now
+        self.own_whole |= own
 
     @rule(name=st.sampled_from(_names), pick=st.integers(0, 50), shared=st.booleans())
     def erase_line(self, name: str, pick: int, shared: bool) -> None:
@@ -1813,6 +1843,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             assert line.data is not None
             erase_source(vault, line.address, reason="exchange")
             self._erased_by(name, [line.data])
+            self._note_erased(name)
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1835,6 +1866,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         if lines[0] is not None and any(line is not None for line in lines[1:]):
             erase_source(vault, at, reason="exchange")
             self.erased.add(lines[0])
+            self._note_erased(name)
             lines[0] = None
         if None not in lines or not any(lines):
             return
@@ -1849,6 +1881,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             path = self.root / name / "logs" / f"forged-{self.count}.jsonl"
             path.write_bytes(text)
             vault.capture(own[1], path, force=True)
+            self._note_captured(*own)
         else:
             self.forged[sha] = name
         chunk_file = vault.root / "chunks" / sha[:2] / f"{sha}.zst"
@@ -1865,8 +1898,11 @@ class ExchangeMachine(RuleBasedStateMachine):
         """The same rows again change nothing, also once they are erased."""
         if device in self.on_a_new_disk:
             return
+        is_new = (device, source) not in self.written
         said = self.written.setdefault((device, source), [f"{device} in {source}\n".encode()])
         Vault(self.stores[device].vault, device).put(source, said[-1])
+        if is_new:
+            self._note_captured(device, source)
 
     @rule(device=st.sampled_from(_SPOKES))
     def import_other_names(self, device: str) -> None:
@@ -1880,6 +1916,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         ).erased:
             said.append(said[-1] + f"and {len(said)}\n".encode())
             vault.put(_OLD_NAMES, said[-1])
+            self._note_captured(device, _OLD_NAMES)
 
     @rule(name=st.sampled_from(_names))
     def erase_the_conversation(self, name: str) -> None:
@@ -1888,6 +1925,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         there = [at for at in vault.sources() if at.source in _SHARED]
         self._erased_by(name, [text for at in there for text in self._texts(vault, at) if text is not None])
         erase_sources(vault, there, reason="exchange")
+        self._note_erased(name)
 
     @precondition(lambda self: not self.is_honest)
     @rule(
@@ -1957,6 +1995,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             self._erased_by("work", [text for text in self._texts(vault, at) if text is not None])
             self._work_erases(by, vault.generation(at).address)
             self.work_says_it_is_gone = True
+        self._note_erased("work")
         if heard_by:
             self._exchange(heard_by, "work")
 
@@ -1982,6 +2021,25 @@ class ExchangeMachine(RuleBasedStateMachine):
             self.on_a_new_disk.add(name)
             if work_first:
                 self._exchange(name, "work")
+
+    @rule(spoke=st.sampled_from(_SPOKES), of_hub=st.booleans(), pick=st.integers(0, 50))
+    def lose_a_part(self, spoke: str, of_hub: bool, pick: int) -> None:
+        """Of a log that the other side has whole: the next exchange brings it back, to the hub from the machine that
+        the log is from. What was erased meanwhile stays erased."""
+        name, other = ("hub", spoke) if of_hub else (spoke, "hub")
+        here, chunks = Reader(self.stores[name].vault), [self.stores[one].vault / "chunks" for one in (name, other)]
+        gens = [here.generation(at) for at in self._sources(name) if at.device == spoke or not of_hub]
+        named = {
+            f"{chunk.sha256[:2]}/{chunk.sha256}.zst"
+            for gen in gens
+            for chunk in gen.chunks
+            if chunk.sha256 not in self.forged
+            and not any(a < chunk.first_byte + chunk.bytes and chunk.first_byte < a + n for a, n in gen.erased)
+        }
+        both = [part for part in sorted(named) if all((folder / part).is_file() for folder in chunks)]
+        if both and spoke not in self.on_a_new_disk:
+            (chunks[0] / both[pick % len(both)]).unlink()
+            self._exchange(spoke, "hub")
 
     def _received(self, name: str) -> set[tuple[str, str]]:
         """The logs that this store has noted: nobody goes by what they say."""
@@ -2024,8 +2082,8 @@ class ExchangeMachine(RuleBasedStateMachine):
             self._say(name, AnnotationEvent.placing(target, project, at=at, by=name))
 
     def _now(self) -> str:
-        self.clock += 1
-        return f"2026-12-22T10:{self.clock // 60:02d}:{self.clock % 60:02d}Z"
+        self.now += 1
+        return datetime.fromtimestamp(self.now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def _say(self, name: str, line: AnnotationEvent) -> None:
         append_annotations(self.stores[name].annotations, name, [line])
@@ -2140,6 +2198,11 @@ class ExchangeMachine(RuleBasedStateMachine):
         for at in there if self.is_honest else ():
             assert self._texts(Reader(work.vault), at) == self._texts(reader, at)
         self._rows_go_with_the_conversation(reader, unsure)
+        shown = {(at.device, at.source) for at in self._sources("hub")}
+        for name in (*_SPOKES, "hub"):
+            for at in spread_erasures(Vault(self.stores[name].vault, name)).held_by:
+                if (at.device, at.source) in shown and at.source in (_OPEN, _ROWS, _MORE):  # it may have gone on since
+                    assert self.captured[at.device, at.source][-1][0] > self.whole_at
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(self._texts(reader, at)))}
         spared.add(b"\n")  # what is left of a line, which a forged log says too
         for name, store in self.stores.items():
@@ -2194,7 +2257,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             source: {text for at, said in self.written.items() if at[1] == source for text in said}
             for source in _SHARED
         }
-        gone, by_name = set(self.erased), self._erased_by_name()
+        gone, by_name = self.erased | self.may_go, self._erased_by_name()
         gone = gone.union(*(said for (_, source), said in self.written.items() if source in by_name))
         gone |= of_it[_OPEN] if self.work_says_it_is_gone else set()
         shared = of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]
@@ -2209,6 +2272,10 @@ class ExchangeMachine(RuleBasedStateMachine):
                 said, now = self.written[at.device, at.source], self._texts(vault, at)
                 for text, read in zip(said, now, strict=at.device == name and name not in self.on_a_new_disk):
                     assert read == text or (read is None and text in gone)
+
+    @invariant()
+    def a_second_passes(self) -> None:
+        self.now += 1
 
     @invariant()
     def no_machine_takes_what_work_says_for_its_own_words(self) -> None:

@@ -3,8 +3,8 @@
 An index over accounts is updated an account at a time (:class:`_AccountUpdate`), all of them in one transaction. An
 account that is new is one whose sources are all new. One whose folder is gone, or cannot be read whole
 (:mod:`siftd.index.rebuild`), leaves with every row it has, and is new once it can be read again. None of that asks for
-a rebuild. What does ask for one (a git remote whose folder lost the session that gave it, an old copy that may come
-back, an account that is new here and that ``siftd.db`` knows) is judged in the account it happens in.
+a rebuild. What does ask for one (an old copy that may come back, an account that is new here and that ``siftd.db``
+knows) is judged in the account it happens in.
 
 Whether a conversation with nothing in it is listed goes by the tags as they were first read: one whose tag comes or
 goes while an update or a rebuild is at work is put right by the next ingest.
@@ -114,7 +114,7 @@ from siftd.index.rebuild import (
     told_of_vectors,
     without_unreadable_accounts,
 )
-from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
+from siftd.index.schema import insert_folded_session, insert_many, insert_workspace, refresh_workspaces
 from siftd.index.stamp import FOLD_VERSION, WholeReason, made_otherwise
 from siftd.index.tags import (
     TagRow,
@@ -122,13 +122,6 @@ from siftd.index.tags import (
     diff_session_tags,
     legacy_tags_to_events,
     person_tagged,
-)
-from siftd.index.workspaces import (
-    RemoteProvider,
-    SessionWorkspaceFact,
-    aggregate_workspace,
-    is_remote_provider_lost,
-    refresh_workspace_remote,
 )
 from siftd.legacy import reader as legacy_reader
 from siftd.paths import list_accounts
@@ -696,12 +689,11 @@ def _old_remotes(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPl
 
 def _collect_phase2_ops(
     conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, old_remotes: Mapping[str, str | None]
-) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str], dict[str, set[str]], dict[str, list[RemoteProvider]]]:
+) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str]]:
+    """What goes, what comes, and the folders that these were or are in."""
     deletes: list[_DeleteOp] = []
     upserts: list[_UpsertOp] = []
     touched_ws: set[str] = set()
-    ws_affected_sids: dict[str, set[str]] = {}
-    ws_upserted_remotes: dict[str, list[RemoteProvider]] = {}
 
     for cref in (*plan.to_delete, *(ref for ref, _ in plan.to_leave_out)):
         row = conn.execute(
@@ -715,7 +707,6 @@ def _collect_phase2_ops(
         deletes.append(_DeleteOp(sid, wid, str(row["harness"]), str(row["external_id"]), str(row["sid"])))
         if wid is not None:
             touched_ws.add(wid)
-            ws_affected_sids.setdefault(wid, set()).add(sid)
 
     for rank, folded in plan.to_upsert:
         row = conn.execute(
@@ -756,46 +747,10 @@ def _collect_phase2_ops(
         )
         if old_ws_id is not None:
             touched_ws.add(old_ws_id)
-            ws_affected_sids.setdefault(old_ws_id, set()).add(folded.session_id)
         if (ws := folded.workspace) is not None:
-            new_wid = str(ws["id"])
-            touched_ws.add(new_wid)
-            if ws["git_remote"]:
-                ws_upserted_remotes.setdefault(new_wid, []).append(
-                    RemoteProvider(session_id=folded.session_id, git_remote=str(ws["git_remote"]))
-                )
+            touched_ws.add(str(ws["id"]))
 
-    return deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes
-
-
-def _ws_remote_provider_lost(
-    conn: sqlite3.Connection,
-    ws_remotes: Mapping[str, RemoteProvider],
-    touched_ws: set[str],
-    deleted_sids: set[str],
-    upserted_ws_by_sid: Mapping[str, tuple[str | None, str | None]],
-    ws_affected_sids: Mapping[str, set[str]],
-    ws_upserted_remotes: Mapping[str, list[RemoteProvider]],
-) -> bool:
-    for wid in sorted(touched_ws):
-        if not is_remote_provider_lost(
-            ws_remotes.get(wid),
-            workspace_id=wid,
-            deleted_sids=deleted_sids,
-            upserted_workspace_by_sid=upserted_ws_by_sid,
-            upserted_candidates=ws_upserted_remotes.get(wid, ()),
-        ):
-            continue
-        aff = sorted(ws_affected_sids.get(wid, set()))
-        rem_count = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM sessions WHERE workspace_id = ? AND id NOT IN (SELECT value FROM json_each(?))",
-                (wid, json.dumps(aff)),
-            ).fetchone()[0]
-        )
-        if rem_count > 0:
-            return True
-    return False
+    return deletes, upserts, touched_ws
 
 
 def _unsaid_after(
@@ -813,50 +768,6 @@ def _unsaid_after(
         still = was is not None and was.legacy and (account.has_legacy or ref not in plan.read_again)
         after[ref] = Unsaid(why, bool(_old_ids_of(conn, account, plan, ref)) or still, False)
     return after
-
-
-def _refresh_touched_workspaces(
-    conn: sqlite3.Connection,
-    touched_ws: set[str],
-    ws_remotes: dict[str, RemoteProvider],
-    deleted_sids: set[str],
-    upserted_sids: set[str],
-    ws_upserted_remotes: Mapping[str, list[RemoteProvider]],
-) -> None:
-    for wid in sorted(touched_ws):
-        cur = conn.execute("SELECT id, started_at, ended_at FROM sessions WHERE workspace_id = ?", (wid,))
-        try:
-            span = aggregate_workspace(
-                SessionWorkspaceFact(
-                    session_id=str(r[0]),
-                    git_remote=None,
-                    started_at=str(r[1]),
-                    ended_at=str(r[2]) if r[2] is not None else None,
-                )
-                for r in cur
-            )
-        finally:
-            cur.close()
-        if span is None:
-            conn.execute("DELETE FROM workspaces WHERE id = ?", (wid,))
-            ws_remotes.pop(wid, None)
-            continue
-        chosen = refresh_workspace_remote(
-            ws_remotes.get(wid),
-            deleted_sids=deleted_sids,
-            upserted_sids=upserted_sids,
-            upserted_candidates=ws_upserted_remotes.get(wid, ()),
-        )
-        if chosen is not None:
-            ws_remotes[wid] = chosen
-            new_remote: str | None = chosen.git_remote
-        else:
-            ws_remotes.pop(wid, None)
-            new_remote = None
-        conn.execute(
-            "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
-            (span.first_seen_at, span.last_seen_at, new_remote, wid),
-        )
 
 
 def _resolve_affected_lineage(
@@ -980,32 +891,12 @@ def _resolve_affected_lineage(
 
 def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate) -> bool | None:
     """Carry out an account's plan, all but its projects and tags; whether a session changed. None when only a full
-    rebuild can say what the git remote of a folder is now, or of what ``siftd.db`` had."""
+    rebuild can say what git remote ``siftd.db`` had for one."""
     plan = account.plan
     assert plan is not None
     if (old_remotes := _old_remotes(conn, account, plan)) is None:
         return None
-    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(
-        conn, account, plan, old_remotes
-    )
-    deleted_sids = {d.sid for d in deletes}
-    upserted_sids = {u.folded.session_id for u in upserts}
-    upserted_ws_by_sid = {
-        u.folded.session_id: (
-            (str(u.folded.workspace["id"]), str(u.folded.workspace["git_remote"] or "") or None)
-            if u.folded.workspace is not None
-            else (None, None)
-        )
-        for u in upserts
-    }
-    ws_remotes: dict[str, RemoteProvider] = {
-        str(k): RemoteProvider(session_id=str(v[0]), git_remote=str(v[1]))
-        for k, v in account.state["ws_remotes"].items()
-    }
-    if _ws_remote_provider_lost(
-        conn, ws_remotes, touched_ws, deleted_sids, upserted_ws_by_sid, ws_affected_sids, ws_upserted_remotes
-    ):
-        return None
+    deletes, upserts, touched_ws = _collect_phase2_ops(conn, account, plan, old_remotes)
 
     conn.executemany(
         "DELETE FROM source_ledger WHERE owner IS ? AND device = ? AND source = ?",
@@ -1038,13 +929,12 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
             derived.pop(f.session_id, None)
         search_idx.put(f.session_id, f.search_units, f.search_chunks)
 
-    _refresh_touched_workspaces(conn, touched_ws, ws_remotes, deleted_sids, upserted_sids, ws_upserted_remotes)
+    refresh_workspaces(conn, account.name, touched_ws)
     _resolve_affected_lineage(conn, account.name, deletes, upserts)
 
     account.unsaid, account.derived = unsaid, derived
     account.record = encode_inc_state(
         sources=plan.new_sources,
-        ws_remotes={wid: [prov.session_id, prov.git_remote] for wid, prov in ws_remotes.items()},
         derived=derived,
         legacy_derived=account.state["legacy_derived"],
         legacy_tags=account.state["legacy_tags"],

@@ -11,6 +11,7 @@ import socket
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 
 from faceplate import Remainder
 from rawcask import normalize_device
@@ -32,7 +33,7 @@ from siftd.config import device_name
 from siftd.ids import session_id
 from siftd.index import require_stores
 from siftd.index.projects import KNOWN
-from siftd.index.query import CapturedLog, OwnConversation, captured_logs, conversations_in
+from siftd.index.query import CapturedLog, OwnConversation, captured_logs, conversations_in, damaged_logs
 from siftd.keys import EVERYTHING
 from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext, update_index_of
@@ -218,7 +219,8 @@ def _under_other_names(
 
 
 def own_store(ctx: CallContext) -> Store:
-    return Store(ctx.vault_dir, ctx.annotations_dir, normalize_device(ctx.device))
+    damaged = partial(damaged_logs, ctx.index_path, None)
+    return Store(ctx.vault_dir, ctx.annotations_dir, normalize_device(ctx.device), damaged)
 
 
 def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = False) -> Pushed:

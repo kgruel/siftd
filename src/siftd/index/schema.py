@@ -46,12 +46,13 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import glob
+import json
 import mmap
 import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -549,6 +550,21 @@ def insert_workspace(conn: sqlite3.Connection, workspace: Mapping[str, Any]) -> 
         "INSERT OR IGNORE INTO workspaces (id, owner, path, git_remote, first_seen_at, last_seen_at) "
         "VALUES (:id, :owner, :path, :git_remote, :first_seen_at, :last_seen_at)",
         workspace,
+    )
+
+
+def refresh_workspaces(conn: sqlite3.Connection, owner: str | None, only: Collection[str] | None = None) -> None:
+    """Have each folder of ``owner``'s, or ``only`` some, say what its conversations do: from when to when they ran
+    there, and the git remote of the first by id that has one. A folder with none left goes."""
+    these = "owner IS ?" if only is None else "owner IS ? AND id IN (SELECT value FROM json_each(?))"
+    args = (owner,) if only is None else (owner, json.dumps(sorted(only)))
+    in_it = "FROM sessions s WHERE s.workspace_id = workspaces.id"
+    conn.execute(f"DELETE FROM workspaces WHERE {these} AND NOT EXISTS (SELECT 1 {in_it})", args)
+    conn.execute(
+        "UPDATE workspaces SET (first_seen_at, last_seen_at) = "
+        f"(SELECT MIN(s.started_at), MAX(COALESCE(NULLIF(s.ended_at, ''), s.started_at)) {in_it}), "
+        f"git_remote = (SELECT s.git_remote {in_it} AND s.git_remote != '' ORDER BY s.id LIMIT 1) WHERE {these}",
+        args,
     )
 
 
