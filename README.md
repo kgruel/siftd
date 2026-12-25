@@ -65,6 +65,8 @@ enabled = false                      # leave these alone
 
 aider keeps its log in the project it is run in, so siftd finds it only in the folders you name. What siftd took in before you turned one off stays, and `siftd erase` erases it as ever. A name that is none, or a value of another kind, is an error that names the key and says what can stand there, and until it is mended nothing is taken in; `siftd doctor` says which are off, and which folder is not there. The page of a running `siftd serve` shows running sessions by what the config said when it started.
 
+What siftd did while nobody looked stands in `~/.local/state/siftd/siftd.log`, a few megabytes at most: a line for each run that changes something, by you, a timer or the server, with when it was, how it ended and what it did in counts, and under it each log that was left out. Runs that found nothing new are counted on one line. No text of a conversation is in it, and no tag, search or token, but the addresses of logs, folders and projects are. `siftd doctor` says from it when each last ran and whether it went well.
+
 ## Upgrading from 0.17
 
 Run `siftd rebuild` (the first `siftd ingest` does the same). It reads the old `siftd.db`, and with `embed.backend` set it takes over the vectors in the old `embeddings.db` instead of embedding the archive again:

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
+from faceplate import Remainder
 from rawcask import VaultError
 
-from siftd.capture.exchange import ExchangeError
 from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
@@ -18,6 +20,7 @@ from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import counted, render_json, sized
 from siftd.surface.sync import Choice, Pulled, Pushed, pull_from, push_to
 
+COMMANDS = ("backup", "import", "pull", "push")
 _OWN = "what this machine itself captured and tagged"
 _MOST_NAMED = 20  # in a warning or an error
 
@@ -94,26 +97,56 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
     old.add_argument("--dry-run", action="store_true", help="Say what would be imported, and import nothing")
 
 
+@dataclass(frozen=True)
+class _Done:
+    """What a command did, and how it says so: ``said`` to a person, ``as_json`` to a program."""
+
+    answer: object
+    as_json: Mapping[str, Any]
+    said: Sequence[str]
+    warnings: Sequence[Remainder] = ()
+    errors: Sequence[Remainder] = ()
+    whole: bool = True
+
+
 def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
-    command = {"backup": _back_up, "import": _import}.get(ns.db_command, _exchange)
-    return command(ns, ctx, stdout=stdout, stderr=stderr)
-
-
-def _import(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+    command, what = {
+        "backup": (_back_up, lambda: f"backup to {Path(ns.folder).expanduser().absolute()}"),
+        "import": (_import, lambda: "import"),
+        "pull": (_pull, lambda: f"pull from {ns.remote}"),
+        "push": (_push, lambda: f"push to {ns.remote}"),
+    }[ns.db_command]
     try:
-        done = import_old_database(ctx, dry_run=ns.dry_run)
-    except (ValueError, VaultError, IndexUnavailableError, IndexBusyError, OSError) as exc:
+        if getattr(ns, "dry_run", False):
+            done = command(ns, ctx)
+        else:
+            with journal.run(what(), ctx.index_path) as this:
+                done = command(ns, ctx)
+                this.did(done.answer, (*done.warnings, *done.errors), whole=done.whole)
+    except (RemoteError, VaultError, IndexUnavailableError, IndexBusyError, OSError, ValueError) as exc:
         stderr.write(f"error: {exc}\n")
-        return 1
-    for remainder in done.notes:
-        stderr.write(f"warning: {remainder.note}\n")
-    for why, count in done.left.items():
-        stderr.write(f"warning: {_conversations(count)} stay{'s' * (count == 1)} in siftd.db alone: {why}\n")
+        return 2 if ns.db_command == "backup" and isinstance(exc, ValueError) else 1
+    for kind, notes in (("warning", done.warnings), ("error", done.errors)):
+        for note in notes:
+            stderr.write(f"{kind}: {note.note}\n")
     if ns.out_json:
-        stdout.write(render_json(asdict(done)) + "\n")
+        stdout.write(render_json(done.as_json) + "\n")
     elif not ns.quiet:
-        stdout.write("\n".join(_said_of_import(done, ctx)) + "\n")
-    return 1 if done.left else 0
+        stdout.write("\n".join(done.said) + "\n")
+    return 0 if done.whole else 1
+
+
+def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    done = import_old_database(ctx, dry_run=ns.dry_run)
+    stay = [
+        Remainder(
+            "only-in-old-database",
+            f"{_conversations(count)} stay{'s' * (count == 1)} in siftd.db alone: {why}",
+            count,
+        )
+        for why, count in done.left.items()
+    ]
+    return _Done(done, asdict(done), _said_of_import(done, ctx), (*done.notes, *stay), whole=not done.left)
 
 
 def _conversations(count: int) -> str:
@@ -148,45 +181,41 @@ def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
     return lines
 
 
-def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
-    notes: tuple[str, ...] = ()
-    try:
-        remote = Remote.configured(ns.remote, ctx.config_path)
-        with HttpSide(remote) as side:
-            side.check()
-            if ns.db_command == "push":
-                done: Pushed | Pulled = push_to(ctx, remote, side, dry_run=ns.dry_run)
-            else:
-                done = pull_from(ctx, remote, side)
-        if isinstance(done, Pulled):  # also with nothing new: the index may have missed what an earlier pull brought
-            notes = tuple(remainder.note for remainder in update_index_of(ctx))
-    except (RemoteError, ExchangeError, IndexUnavailableError, IndexBusyError, OSError) as exc:
-        stderr.write(f"error: {exc}\n")
-        return 1
-    choice = done.choice if isinstance(done, Pushed) else None
-    for note in (*notes, *_warnings(done, choice)):
-        stderr.write(f"warning: {note}\n")
-    if ns.out_json:
-        stdout.write(render_json(_as_json(done, choice)) + "\n")
-    elif not ns.quiet:
-        stdout.write("\n".join(_said(done, choice)) + "\n")
-    return 0
+def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    remote = Remote.configured(ns.remote, ctx.config_path)
+    with HttpSide(remote) as side:
+        side.check()
+        done = push_to(ctx, remote, side, dry_run=ns.dry_run)
+    choice = done.choice
+    return _Done(done, _as_json(done, choice), _said(done, choice), _warnings(done, choice))
 
 
-def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
-    said = [f"{left.why}: it was left out" for left in done.left_out]
+def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    remote = Remote.configured(ns.remote, ctx.config_path)
+    with HttpSide(remote) as side:
+        side.check()
+        done = pull_from(ctx, remote, side)
+    notes = update_index_of(ctx)  # also with nothing new: the index may have missed what an earlier pull brought
+    return _Done(done, _as_json(done, None), _said(done, None), (*notes, *_warnings(done, None)))
+
+
+def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
+    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in done.left_out]
     if choice and choice.unknown:
-        said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
+        names = " or ".join(map(repr, choice.unknown))
+        said.append(Remainder("unknown-project", f"no project here is called {names}", len(choice.unknown)))
     if choice and choice.held_back:
-        said.append(
+        note = (
             f"{counted(choice.held_back, 'log')} not sent, as the index does not say of which project all of it is: "
             "`siftd ingest` reads what is new"
         )
+        said.append(Remainder("not-sent", note, choice.held_back))
     if choice and choice.mixed:
-        said.append(
+        note = (
             f"{counted(choice.mixed, 'log')} not sent, with conversations of these projects and of others, or room "
             "for them (OpenCode keeps all of a person's in one file): siftd sends a log whole"
         )
+        said.append(Remainder("not-sent", note, choice.mixed))
     return said
 
 
@@ -228,51 +257,49 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     return lines
 
 
-def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
-    try:
-        done = back_up(
-            Path(ns.folder).expanduser(),
-            vault_dir=ctx.vault_dir,
-            annotations_dir=ctx.annotations_dir,
-            legacy_db=ctx.legacy_db,
-            accounts_dir=ctx.accounts_dir,
-            verify=ns.verify,
-        )
-    except (OSError, ValueError) as exc:
-        stderr.write(f"error: {exc}\n")
-        return 2 if isinstance(exc, ValueError) else 1
-    for log in done.ahead[:_MOST_NAMED]:
-        stderr.write(f"warning: {log} has lost records that the backup still holds: the backup kept them\n")
+def _back_up(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    done = back_up(
+        Path(ns.folder).expanduser(),
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        legacy_db=ctx.legacy_db,
+        accounts_dir=ctx.accounts_dir,
+        verify=ns.verify,
+    )
+    kept = "has lost records that the backup still holds: the backup kept them"
+    warnings = [Remainder("log-shorter", f"{log} {kept}") for log in done.ahead[:_MOST_NAMED]]
     if (more := len(done.ahead) - _MOST_NAMED) > 0:
-        stderr.write(f"warning: and so {'has 1 other' if more == 1 else f'have {more:,} others'} (--json names all)\n")
+        others = "has 1 other" if more == 1 else f"have {more:,} others"
+        warnings.append(Remainder("log-shorter", f"and so {others} (--json names all)", more))
     if done.mended:
-        stderr.write(f"warning: {counted(done.mended, 'file')} in the backup had been damaged: copied again\n")
+        note = f"{counted(done.mended, 'file')} in the backup had been damaged: copied again"
+        warnings.append(Remainder("damaged", note, done.mended))
     for folder in done.not_accounts:
-        stderr.write(f"warning: {folder} is not named as an account's folder is: it was not backed up\n")
-    for gone in done.gone:
-        stderr.write(
-            f"error: {gone} is not there or has nothing in it, and the backup has: it keeps that. Is its disk mounted? "
-            "If you did away with it, begin a new backup in another folder\n"
-        )
+        note = f"{folder} is not named as an account's folder is: it was not backed up"
+        warnings.append(Remainder("not-an-account", note))
+    lost = (
+        "is not there or has nothing in it, and the backup has: it keeps that. Is its disk mounted? If you did away "
+        "with it, begin a new backup in another folder"
+    )
+    errors = [Remainder("gone", f"{gone} {lost}") for gone in done.gone]
     if done.own_left_out:
-        stderr.write(f"error: {_OWN} was not backed up: {done.own_left_out}. The backup keeps what it had of it\n")
+        note = f"{_OWN} was not backed up: {done.own_left_out}. The backup keeps what it had of it"
+        errors.append(Remainder("not-backed-up", note))
     for account, why in done.accounts_left_out.items():
-        stderr.write(f"error: {account} was not backed up: {why}. The backup keeps what it had of this account\n")
+        note = f"{account} was not backed up: {why}. The backup keeps what it had of this account"
+        errors.append(Remainder("not-backed-up", note))
     if done.legacy_left_out:
-        stderr.write(f"error: {done.legacy_left_out}. The backup keeps the copy it had, if it had one\n")
+        note = f"{done.legacy_left_out}. The backup keeps the copy it had, if it had one"
+        errors.append(Remainder("not-backed-up", note, ids=(str(ctx.legacy_db),)))  # `why` may quote sqlite
     if done.not_whole:
         logs = "1 log is" if len(done.not_whole) == 1 else f"{len(done.not_whole):,} logs are"
-        stderr.write(f"error: {logs} not whole in the backup, as some of the text is missing or damaged here too:\n")
-        for log in done.not_whole[:_MOST_NAMED]:
-            stderr.write(f"  {log.address}{f' of {log.account}' if log.account else ''}\n")
-        if (more := len(done.not_whole) - _MOST_NAMED) > 0:
-            stderr.write(f"  and {more:,} more (--json names them all)\n")
-    if ns.out_json:
-        stdout.write(render_json(asdict(done)) + "\n")
-    elif not ns.quiet:
-        stdout.write(_summary(done) + "\n")
-    left_out = done.own_left_out or done.accounts_left_out or done.legacy_left_out
-    return 1 if left_out or done.not_whole or done.gone else 0
+        which = tuple(f"{log.address}{f' of {log.account}' if log.account else ''}" for log in done.not_whole)
+        lines = [f"{logs} not whole in the backup, as some of the text is missing or damaged here too:"]
+        lines += [f"  {log}" for log in which[:_MOST_NAMED]]
+        if (more := len(which) - _MOST_NAMED) > 0:
+            lines.append(f"  and {more:,} more (--json names them all)")
+        errors.append(Remainder("log-not-whole", "\n".join(lines), len(which), which))
+    return _Done(done, asdict(done), [_summary(done)], warnings, errors, whole=not errors)
 
 
 def _summary(done: BackupResult) -> str:

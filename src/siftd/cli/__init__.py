@@ -42,9 +42,10 @@ from siftd.peek import (
     list_live_sessions,
     read_live_session,
 )
+from siftd.surface import journal
 from siftd.surface.backup import in_backup
 from siftd.surface.mcp_server import run_mcp_stdio
-from siftd.surface.ops import CallContext, build_faces, default_call_context
+from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context
 from siftd.surface.outline import render_show
 from siftd.surface.render import (
     emit,
@@ -522,7 +523,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
-        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
+        with journal.kept() if argv is None else contextlib.nullcontext():
+            code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
         out.flush()  # here, and not when Python ends, which could only complain
         return code
     except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
@@ -539,10 +541,18 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if not args_list:
         parser.print_help(out)
         return 0
+
+    def refused(why: str) -> int:
+        """The log says it too of what would have changed the archive: a timer's line may have no other reader."""
+        what = next((arg for arg in args_list if arg in ops_by_cmd or arg in cli_db.COMMANDS), None)
+        if what is not None and (what not in ops_by_cmd or changes_the_archive(ops_by_cmd[what])):
+            journal.not_begun(what, why)
+        return 2
+
     try:
         ns = parser.parse_args(args_list)
     except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 2
+        return refused("the command line is not one that this siftd knows") if exc.code else 0
     if not ns.command:
         parser.print_help(out)
         return 0
@@ -551,7 +561,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     config, makes_it = _opt_path(ns, "config_path"), ns.command == "config" and getattr(ns, "value", None) is not None
     if config is not None and not config.exists() and not makes_it:
         _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
-        return 2
+        return refused(f"there is no config at {config}")
     if ns.command in cli_install.COMMANDS:
         return cli_install.run(ns, stdout=out, stderr=err)
     try:
@@ -561,11 +571,11 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
             ctx = _context_from_args(ns)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
-        return 2
+        return refused(f"{config or config_file()} cannot be read")
     except ValueError as exc:
         if ns.command != "config":
             _err(str(exc), stderr=err)
-            return 2
+            return refused("something in the config cannot be used")
         ns.device = "local"  # it needs none, and is what mends one that cannot be used
         ctx = _context_from_args(ns)
     if ns.command == "peek":
