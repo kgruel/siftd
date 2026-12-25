@@ -1470,6 +1470,79 @@ def test_a_machine_asks_what_answers_before_it_sends_anything(answer: tuple[int,
     assert asked == ["/api/v1/sync/status"]
 
 
+def _siftd_of(root: Path, machine: str, *argv: str) -> tuple[int, str, str]:
+    """Run siftd as one of several machines, each with a folder in ``root`` that ends with its name."""
+    out, err, at = io.StringIO(), io.StringIO(), root / machine
+    named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
+    named |= {"vectors": "vectors", "legacy-db": "siftd.db"}
+    paths = [f"--{flag}={at / name}" for flag, name in named.items()]
+    args = [*paths, f"--config={root / 'config.toml'}", f"--device={at.name}", *argv]
+    return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+
+def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool) -> dict[str, Any]:
+    """Have the laptop capture a conversation that ran in ``folder``, and say what is in its log. Only with ``git`` does
+    anything say that this is a repository."""
+    log = root / "logs" / f"{sid}.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
+    said |= {"message": {"content": text}, **({"gitBranch": "main"} if git else {})}
+    log.write_text(json.dumps(said) + "\n")
+    assert _siftd_of(root, "laptop", "capture", "--path", str(log), "--force")[0] == 0
+    return said
+
+
+def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person says of one of two in a folder that it is another project's. Each is listed, counted and filtered by its
+    own, at once, in an index that follows and in one made anew; and a server for one of the projects gets that one. One
+    whose project is a guess is listed with it, and goes to nobody."""
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    siftd, ids = functools.partial(_siftd_of, tmp_path), {}
+
+    def capture(sid: str, folder: str, *, git: bool = True) -> None:
+        ids[session_id(session_ref("claude_code", sid))] = sid
+        _capture_one(tmp_path, sid, folder, f"WORDS-OF-{sid}", git=git)
+
+    def in_project(*argv: str) -> dict[str, str | None]:
+        rows = json.loads(siftd("laptop", "query", "-n", "0", "--set-aside", "--json", *argv)[1])["conversations"]
+        return {ids[row["id"]]: row["project"] for row in rows}
+
+    capture("one", "/code/api")
+    capture("two", "/code/api")
+    capture("maybe", "/gone/api", git=False)
+    ingest = "ingest", "--skip-capture", "--no-atlas"
+    assert siftd("laptop", *ingest)[0] == 0 and set(in_project().values()) == {"api"}
+    two = next(at for at, sid in ids.items() if sid == "two")
+    assert siftd("laptop", "project", "diary", two)[0] == 0
+    expected: dict[str, str | None] = {"one": "api", "two": "diary", "maybe": "api"}
+    for step in ((), ingest, ("rebuild", "--no-atlas")):
+        if step == ingest:  # it follows for what is new, by the same rule
+            capture("three", "/code/api")
+            expected["three"] = "api"
+        assert not step or siftd("laptop", *step)[0] == 0
+        assert in_project() == expected, step
+        for project in ("api", "diary"):
+            assert in_project("-p", project) == {sid: at for sid, at in expected.items() if at == project}, step
+            found = json.loads(siftd("laptop", "project", project, "--json")[1])["projects"]
+            assert [one["conversations"] for one in found] == [list(expected.values()).count(project)], step
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        for project, sent, guessed in (("diary", {"two"}, 0), ("api", {"one", "three"}, 1)):
+            token = _mint_jwt(f"for-{project}", scopes="siftd:write")
+            remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["{project}"]\n'
+            (tmp_path / "config.toml").write_text(f'{remote}[auth]\ntoken = "{token}"\n')
+            told = json.loads(siftd("laptop", "db", "push", "hub", "--json")[1])
+            assert (told["sessions"], len(told["held_back"]["guessed"])) == (len(sent), guessed)
+            there = Reader(account_dirs(tmp_path / "hub" / "accounts", f"for-{project}")[0])
+            text = b"".join(
+                line.data or b"" for at in there.sources() if "facts" not in at.source for line in there.lines(at)
+            )
+            assert {sid for sid in expected if f"WORDS-OF-{sid}".encode() in text} == sent
+
+
 def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1478,25 +1551,11 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
     config = tmp_path / "config.toml"
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
 
-    def siftd(machine: str, *argv: str) -> tuple[int, str, str]:
-        out, err, root = io.StringIO(), io.StringIO(), tmp_path / machine
-        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
-        paths = [
-            f"--{flag}={root / name}" for flag, name in {**named, "vectors": "vectors", "legacy-db": "old"}.items()
-        ]
-        args = [*paths, f"--config={config}", f"--device={Path(machine).name}", *argv]
-        return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
-
+    siftd = functools.partial(_siftd_of, tmp_path)
     ran_in = {"api-1": "/code/api", "diary-1": "/code/diary", "api-2": "/gone/api"}
     guess = session_id(session_ref("claude_code", "api-2"))
     for name, folder in ran_in.items():
-        log = tmp_path / "logs" / f"{name}.jsonl"
-        log.parent.mkdir(exist_ok=True)
-        said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
-        said |= {"message": {"content": f"about the {Path(folder).name}"}}
-        said |= {} if name == "api-2" else {"gitBranch": "main"}
-        log.write_text(json.dumps(said) + "\n")
-        assert siftd("laptop", "capture", "--path", str(log), "--force")[0] == 0
+        said = _capture_one(tmp_path, name, folder, f"about the {Path(folder).name}", git=name != "api-2")
 
     with TestClient(app=app) as client:
         monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
@@ -1617,12 +1676,9 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
     app, updates = _sync_server(hub, audience="siftd", updates=True)
 
     def siftd(machine: str, *argv: str) -> Any:
-        out, err, root = io.StringIO(), io.StringIO(), tmp_path / machine
-        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
-        named |= {"vectors": "vectors", "legacy-db": "siftd.db"}
-        args = [*(f"--{flag}={root / name}" for flag, name in named.items()), f"--config={config}", "--json"]
-        assert main([*args, f"--device={machine}", *argv], stdout=out, stderr=err) == 0, err.getvalue()
-        return json.loads(out.getvalue())
+        rc, out, err = _siftd_of(tmp_path, machine, "--json", *argv)
+        assert rc == 0, err
+        return json.loads(out)
 
     def listed(machine: str, project: str) -> list[dict[str, Any]]:
         rows = siftd(machine, "query", "-n", "0", "--set-aside")["conversations"]
