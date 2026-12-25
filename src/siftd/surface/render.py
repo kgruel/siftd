@@ -797,9 +797,7 @@ def _said_tag(payload: Mapping[str, Any]) -> list[str]:
     if payload.get("status") == "partly":
         old, new = payload.get("tag_name", payload.get("old_name")), payload.get("new_name")
         why = "what is said there is dated 9999-12-31, and nothing can be said after that"
-        return [
-            f"Left the tag {old} on {payload['left']:,}: {why}. The others {f'have {new} now' if new else 'lost it'}."
-        ]
+        return [f"{payload['left']:,} kept the tag {old}: {why}. The others {f'have {new} now' if new else 'lost it'}."]
     if payload.get("status") == "renamed":
         return [f"Renamed the tag {payload['old_name']} to {payload['new_name']}."]
     if payload.get("status") == "deleted":

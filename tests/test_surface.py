@@ -4599,7 +4599,7 @@ def test_a_tag_is_renamed_and_deleted_by_words(tidepool: tuple[list[str], dict[s
     line = {"target": "session:claude_code/late", "tag": "last", "state": "present", "by": "me"}
     append_annotation(tmp_path / "annotations", "other", **line, at="9999-12-31T23:59:59.999999Z")
     assert _siftd("tag", ids["decided"], "last", *store)[0] == _siftd("rebuild", *store)[0] == 0
-    why = "Left the tag last on 1: what is said there is dated 9999-12-31, and nothing can be said after that."
+    why = "1 kept the tag last: what is said there is dated 9999-12-31, and nothing can be said after that."
     assert _siftd("tag", "rename", "last", "first", *store)[1] == f"{why} The others have first now.\n"
     assert _siftd("tag", "delete", "last", "--force", *store)[1] == f"{why} The others lost it.\n"
     code, _, err = _siftd("tag", "remove", ids["late"], "last", *store)
