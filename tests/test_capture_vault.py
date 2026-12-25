@@ -1591,8 +1591,11 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
     """Rows of siftd.db are not the lines of a log, so nobody can say which of them hold a line that was erased. Where
     a conversation is erased whole, what another machine imported of it goes too. Where it is not, or went on since,
     that stays and is told of; and so is a log of one whose rows were erased, unless it was erased with them. What it
-    was called goes as one, for each time it went in with all of before."""
-    vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    was called goes as one, for each time it went in with all of before. All of it is in one second, as a copy that is
+    older than the erasure goes too."""
+    vault, bench = (
+        Vault(tmp_path / "vault", device=device, now=lambda: 1_750_000_000.0) for device in ("laptop", "bench")
+    )
     ref, log = "session:claude_code/s1", tmp_path / "s1.jsonl"
     lines = {"line at the start": 1, "line": 2, "line of after": 4}
     log.write_bytes(b"".join(b'{"type":"user","message":{"content":"line %d"}}\n' % n for n in range(3)))

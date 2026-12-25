@@ -2468,7 +2468,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         alone_before = self._only_in_the_old_database()
         with contextlib.closing(open_index_ro(self.index_path)) as conn:
             taken = conn.execute("SELECT owner, canonical_ref FROM sessions WHERE source_kind = 'legacy'").fetchall()
-        shown = {(owner, ref.partition("/")[2]) for owner, ref in taken}  # as nothing the vault has stands for it
+        taken_sids = {(owner, ref.partition("/")[2]) for owner, ref in taken}  # as nothing the vault has stands for it
+        accounts = self.accounts_dir.is_dir()  # without them all is this machine's own, whoever siftd.db names
+        shown = {one for one in alone_before if (one[0] if accounts else None, one[1]) in taken_sids}
         if cut_after is not None:
             with _cut_off(cut_after):
                 self._import()
