@@ -4575,7 +4575,7 @@ def test_tags_are_put_on_by_id_and_name_and_listed(tidepool: tuple[list[str], di
     assert code == 2 and "siftd tag ID review" in err
 
 
-def test_a_tag_is_renamed_and_deleted_by_words(tidepool: tuple[list[str], dict[str, str]]) -> None:
+def test_a_tag_is_renamed_and_deleted_by_words(tidepool: tuple[list[str], dict[str, str]], tmp_path: Path) -> None:
     """As with siftd 0.17, which kept a tag that conversations have until it was told twice."""
     store, ids = tidepool
     assert _siftd("tag", ids["decided"], "keep", *store)[0] == _siftd("tag", ids["late"], "keep", *store)[0] == 0
@@ -4595,6 +4595,15 @@ def test_a_tag_is_renamed_and_deleted_by_words(tidepool: tuple[list[str], dict[s
         assert _siftd("tag", *wrong, *store)[0] == 2
     for gone in (("rename", "kept", "b"), ("delete", "kept")):
         assert _siftd("tag", *gone, *store)[::2] == (1, "error: Tag not found: kept\n")
+
+    line = {"target": "session:claude_code/late", "tag": "last", "state": "present", "by": "me"}
+    append_annotation(tmp_path / "annotations", "other", **line, at="9999-12-31T23:59:59.999999Z")
+    assert _siftd("tag", ids["decided"], "last", *store)[0] == _siftd("rebuild", *store)[0] == 0
+    why = "Left the tag last on 1: what is said there is dated 9999-12-31, and nothing can be said after that."
+    assert _siftd("tag", "rename", "last", "first", *store)[1] == f"{why} The others have first now.\n"
+    assert _siftd("tag", "delete", "last", "--force", *store)[1] == f"{why} The others lost it.\n"
+    code, _, err = _siftd("tag", "remove", ids["late"], "last", *store)
+    assert code == 2 and "nothing comes after that" in err
 
 
 def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
