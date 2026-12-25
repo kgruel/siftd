@@ -288,10 +288,7 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
                 f"{are} in the name of this machine, or here from another server"
             )
         if done.not_erased:
-            lines.append(
-                f"  Not taken in: {counted(done.not_erased, 'erasure')} of what {done.remote} was not sent, or of what "
-                "this machine has yet to capture"
-            )
+            lines.append(f"  Not taken in: {counted(done.not_erased, 'erasure')} of what {done.remote} was not sent")
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:

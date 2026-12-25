@@ -54,6 +54,7 @@ from siftd.index import rebuild as idx_rebuild
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
+from siftd.index.embedder import HOW_TO_SET_UP, goes_to
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
@@ -271,9 +272,19 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
 def _must_embed(ctx: CallContext) -> None:
     """Refuse ``--embed`` before anything is done where there is nothing that makes vectors."""
     if resolve_embedder(ctx.config_path) is None:
-        raise BadInput(
-            "nothing makes vectors yet: `siftd install embed-local`, then `siftd config set embed.backend fastembed`"
-        )
+        raise BadInput(f"nothing makes vectors yet. Set it up with {HOW_TO_SET_UP}")
+
+
+def _of_vectors(res: idx_rebuild.RebuildResult) -> Iterator[Remainder]:
+    """What a run that makes vectors says of those it could not have."""
+    if res.vectors_stopped is not None:
+        without = counted(res.without_vectors, "conversation")
+        note = f"{without} cannot be found by meaning yet, only by words: {res.vectors_stopped}. What was made is kept"
+        why = (res.vectors_stopped,)
+        yield Remainder(kind="embed-unavailable", note=f"{note}, and `siftd ingest` goes on from there", ids=why)
+    if refused := res.texts_refused:
+        note = f"{counted(refused, 'text')} got no vector, however short it was cut: found by words only"
+        yield Remainder(kind="embed-refused", note=note, count=refused)
 
 
 def _run_rebuild(
@@ -297,6 +308,8 @@ def _run_rebuild(
     except ValueError as exc:
         embed_new = False  # nobody's text goes anywhere on a guess
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
+    if embed_new and ctx.tell is not None and (where := goes_to(embedder, ctx.vectors_dir)):
+        ctx.tell(where)
     legacy_db = ctx.legacy_db if include_legacy else None
     legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db, ctx.config_path) if legacy_db is not None else None
     on_whole = None
@@ -342,6 +355,7 @@ def _run_rebuild(
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
     if res.unread:
         remainders += (unread(res.unread),)
+    remainders += tuple(_of_vectors(res))
     if res.old_vectors_note is not None:  # may have sqlite's words in it, so that it names what it is about
         remainders += (Remainder(kind="old-vectors", note=res.old_vectors_note, ids=(str(legacy_vectors),)),)
     return (
@@ -896,6 +910,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             embedder=embedder,
             to_read=True,
         )
+        if why := found.pop("by_words_as", None):
+            remainders += (Remainder(kind="embed-unavailable", note=f"this went by words, not by meaning: {why}"),)
         hits = found["results"]
         if not hits:
             return _nothing_found(found, ctx, *remainders)

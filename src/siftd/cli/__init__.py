@@ -30,9 +30,17 @@ from siftd.cli import install as cli_install
 from siftd.cli import project as cli_project
 from siftd.cli import tag as cli_tag
 from siftd.config import auth_config as load_auth_config
-from siftd.config import given_device_name, harnesses
+from siftd.config import embeds_new, given_device_name, harnesses
 from siftd.config import serve_config as load_serve_config
-from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.index import (
+    IndexBusyError,
+    NotAnIndexError,
+    StoresGoneError,
+    refuse_early,
+    require_stores,
+    resolve_embedder,
+)
+from siftd.index.embedder import sent_to
 from siftd.keys import as_minutes, as_port, as_switch
 from siftd.paths import config_file
 from siftd.peek import (
@@ -476,6 +484,11 @@ def _run_serve(
     for left in no_such_keys(ctx.config_path):  # its own ingests say nothing
         stderr.write(f"{left.note}\n")
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
+    try:
+        if sent := sent_to(resolve_embedder(ctx.config_path), texts=embeds_new(ctx.config_path)):
+            stderr.write(f"{sent}\n")
+    except ValueError as exc:  # its own ingests do not say that either
+        stderr.write(f"nothing is made ready for search by meaning: {exc}\n")
     if every:
         often = "every minute" if every == 1 else f"every {every:g} minutes"
         stderr.write(f"taking in this machine's logs {often}; --ingest-every 0 turns that off\n")

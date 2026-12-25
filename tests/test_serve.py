@@ -1096,8 +1096,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     monkeypatch.setitem(sys.modules, "fastembed", None)
     for name, raw_toml, expected_status, expected_snippet in (
         ("fastembed", '[embed]\nbackend = "fastembed"\n', 400, "embed-local"),
-        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd rebuild"),
-        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "siftd rebuild"),
+        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd ingest --embed"),
+        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "weights missing"),
     ):
         cfg = tmp_path / f"{name}.toml"
         cfg.write_text(raw_toml, encoding="utf-8")
@@ -1510,8 +1510,7 @@ def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkey
 
 
 def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A log of tags comes whole, however many parcels it would fill, and a chunk that is larger than nearly all are
-    comes too."""
+    """A log of tags that fills many parcels, and a chunk that is larger than nearly all are."""
     monkeypatch.setattr("siftd.surface.remote.TARGET", 1 << 18)
     app, _pushes = _sync_server(tmp_path / "hub")
     hub, bench = Store(tmp_path / "hub/vault", tmp_path / "hub/tags", "hub"), _machine(tmp_path / "bench", "bench")
@@ -1522,8 +1521,9 @@ def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: 
         tag = f"{n}{'"' * 100_000}"
         append_annotation(hub.annotations, "hub", target="session:claude_code/large", tag=tag, state="present", by="x")
     with TestClient(app=app) as client:
-        asked = {ANNOTATIONS: [0, hashlib.sha256().hexdigest()]}
-        assert len(client.post("/api/v1/sync/devices/hub/lacking", json=asked).content) > MAX_PARCEL
+        asked = held_to_json({ANNOTATIONS: Held.of(b"")})
+        answered = len(client.post("/api/v1/sync/devices/hub/lacking", json=asked).content)
+        assert 2 * PARCEL_LOG_BYTES * 0.9 < answered <= MAX_PARCEL
         pull(bench, _as(client, ""))
     assert _read(bench) == _read(hub) and bench.held("hub") == hub.held("hub")
 
@@ -1816,7 +1816,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
                 records.write(json.dumps(made_up) + "\n")
         old = "  claude_code/api-2 of laptop, erased by ada on hub: old\n"
         no_such = '  claude_code/api-1 of laptop, erased on hub: by " [2J": no such thing\n'
-        refused = "  Not taken in: 2 erasures of what hub was not sent, or of what this machine has yet to capture\n"
+        refused = "  Not taken in: 2 erasures of what hub was not sent\n"
         for machine, left, told in (
             ("laptop", {"api-1", "diary-1"}, f"1 conversation erased elsewhere, and now here too:\n{old}"),
             ("bench", {"api-1"}, f"2 conversations erased elsewhere, and now here too:\n{old}{no_such}"),
@@ -1888,7 +1888,8 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))
         assert siftd("bench", "db", "pull", "hub")["sessions"] == 4
-        assert listed("bench", "shared") == before == listed("laptop", "shared")
+        came = {"came_from": {"server": "hub", "device": "laptop"}}
+        assert listed("bench", "shared") == [row | came for row in before] and listed("laptop", "shared") == before
 
         # The log of one turns up after all: it is what is listed, and neither it nor the rows are held back
         siftd("laptop", "capture", "--path", str(tmp_path / "logs" / "bob-shared.jsonl"), "--force")

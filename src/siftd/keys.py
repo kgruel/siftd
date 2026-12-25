@@ -55,6 +55,14 @@ def as_port(raw: Any) -> int:
     return port
 
 
+def as_count(raw: Any) -> int:
+    """A whole number above 0; siftd 0.17 wrote it as text."""
+    count = int(raw) if not isinstance(raw, bool) and re.fullmatch("[0-9]{1,9}", str(raw).strip()) else 0
+    if count < 1:
+        raise ValueError(f"{raw!r} is no whole number above 0")
+    return count
+
+
 def as_switch(raw: Any) -> bool:
     said = raw if isinstance(raw, bool) else _SWITCH.get(raw.strip().lower()) if isinstance(raw, str) else None
     if said is None:
@@ -120,6 +128,7 @@ PLACE = Kind("a path", as_text, _itself)
 ADDRESS = Kind("an address, https://...", as_address, _itself)
 DEVICE = Kind("a name", as_device)
 PORT = Kind("a port", as_port)
+COUNT = Kind("a whole number", as_count)
 SWITCH = Kind("true or false", as_switch, _switched)
 MINUTES = Kind("minutes, or 0", as_minutes)
 NAMES = Kind("a list of names", _as_names)
@@ -161,8 +170,20 @@ KEYS: tuple[Key, ...] = (
     Key("device.name", DEVICE, "What this machine is called in its vault and its tags; unset, its host name"),
     Key("adapters.NAME.enabled", SWITCH, "Whether to take in the logs of the harness NAME", True),
     Key("adapters.NAME.locations", FOLDERS, "Where to look for the logs of the harness NAME, and nowhere else"),
-    Key("embed.backend", TEXT, "What makes the vectors for search by meaning: fastembed, or off"),
-    Key("embed.model", TEXT, "The model that makes the vectors, where not the usual one"),
+    Key(
+        "embed.backend",
+        TEXT,
+        "What makes the vectors for search by meaning: fastembed or ollama, on this machine; voyage, openai, gemini, "
+        "jina or mistral, which are sent the text of every conversation; custom; or off",
+    ),
+    Key("embed.api_key", TEXT, "The key to show whoever makes the vectors: itself, env:NAME or file:PATH"),
+    Key("embed.api_key_command", TEXT, "A command that prints that key"),
+    Key("embed.model", TEXT, "The model that makes the vectors, where not the usual one; ollama and custom need it"),
+    Key("embed.model_path", PLACE, "The folder with the files of that model, for fastembed without a network"),
+    Key("embed.dimensions", COUNT, "How long the vectors are to be, for a model that can make shorter ones"),
+    Key("embed.base_url", ADDRESS, "Where whoever makes the vectors answers, up to /embeddings; custom needs it"),
+    Key("embed.document_prefix", TEXT, "What goes in front of each text of a conversation, for ollama and custom"),
+    Key("embed.query_prefix", TEXT, "What goes in front of what is searched for, for ollama and custom"),
     Key("embed.auto_index", SWITCH, "Whether siftd ingest makes vectors for what is new", True),
     Key("embed.db_path", PLACE, "Where siftd 0.17 kept its vectors, if not beside its database"),
     Key("serve.host", TEXT, "The address that siftd serve listens at", "127.0.0.1"),

@@ -5,10 +5,10 @@ A server is ``[sync.remotes.<name>]`` in config.toml: ``path`` is its address, `
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-import subprocess
 import time
 import tomllib
 from collections import Counter
@@ -25,13 +25,12 @@ from urllib.parse import quote
 import httpx
 from rawcask import TARGET
 
-from siftd.capture.exchange import ANNOTATIONS, ERASURES, Held, Parcel, TooLarge
+from siftd.capture.exchange import ANNOTATIONS, ERASURES, MAX_ABOUT_ALL, Held, Parcel, TooLarge
 from siftd.capture.vault import in_bytes
 from siftd.capture.wire import (
     MAX_HELD,
     MAX_PACKED,
     MAX_PARCEL,
-    MAX_WHOLE,
     MAX_WORDS,
     PROTOCOL,
     held_from_json,
@@ -40,12 +39,16 @@ from siftd.capture.wire import (
     parcel_to_json,
     refusal_from_json,
 )
-from siftd.config import load_config
+from siftd.config import SecretError, load_config, printed_by, referred
 from siftd.keys import EVERYTHING, as_address, names_or
 from siftd.surface.credentials import Issuer, SignInError, current
 
 _AT_ONCE = 8  # chunks on their way at a time: one after the other, a first push waits for the network all day
 ASKED_AT_ONCE = 256  # logs in one question
+#: Characters in the texts of an answer, for each beside them. What is held of 100,000 conversations has 23, and that is
+#: the least of all long answers: a parcel of the shortest logs has 12, and is not as long as what any may have besides.
+TEXT_FOR_ONE = 16
+_NOTHING = Held.of(b"")
 _TRIES = (1.0, 4.0)  # seconds to wait before trying again: every step may be made twice
 _NOT_NOW = frozenset({502, 503, 504})  # what a proxy says for a server that is starting again, and a busy one itself
 _TOKEN_ENV = "SIFTD_SERVE_TOKEN"
@@ -149,43 +152,22 @@ class _Token:
             if (env := os.environ.get(_TOKEN_ENV)) and not own:
                 token = env
             elif command := auth.get("token_command"):
-                token = self._from_command(str(command))
+                token = printed_by(str(command), key=f"{self._remote.auth_table} token_command")
             elif auth.get("issuer"):
                 token = current(self._remote.issuer, rejected=rejected)[0].access_token
             else:
-                token = _referred(str(auth.get("token") or ""))
+                token = referred(str(auth.get("token") or ""))
         except SignInError as exc:
             self.problem = str(exc)
+            return None
+        except SecretError as exc:
+            self.problem = f"{exc}: {exc.quoted}" if exc.quoted else str(exc)
             return None
         token = token.strip()
         if not token.isascii() or not token.isprintable() or " " in token:
             self.problem = "the token has a space, a line break or a sign in it that no token has"
             return None
         return token if token and token != rejected else None
-
-    def _from_command(self, command: str) -> str:
-        try:
-            done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise SignInError(f"{self._remote.auth_table} token_command did not finish") from exc
-        if done.returncode:
-            raise SignInError(f"{self._remote.auth_table} token_command failed: {done.stderr.strip()[:300]}")
-        return done.stdout.strip()
-
-
-def _referred(ref: str) -> str:
-    """The token a setting stands for: ``env:NAME``, ``file:PATH``, or the token itself."""
-    kind, _, rest = ref.partition(":")
-    if kind == "env":
-        if not (value := os.environ.get(rest)):
-            raise SignInError(f"the token is to come from the environment, and {rest} is not set")
-        return value
-    if kind == "file":
-        try:
-            return Path(rest).expanduser().read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise SignInError(f"cannot read the token from {rest}: {exc.strerror}") from exc
-    return ref
 
 
 class _Endless(RemoteError):
@@ -207,7 +189,7 @@ class _Answer(NamedTuple):
 def _is_text(body: bytes) -> bool:
     """Whether JSON is mostly text, names and hashes and lines of a log, as all that siftd says is. Any other may take
     thirty times its size in memory: ``[],`` takes 80 bytes."""
-    most = (1 << 16) + len(body) // 4
+    most = (1 << 16) + len(body) // TEXT_FOR_ONE
     texts = islice(_TEXTS.finditer(body), most // 2)  # with more of them, their quotes are too many already
     return len(body) - sum(len(text[0]) - 2 for text in texts) <= most
 
@@ -315,25 +297,54 @@ class HttpSide:
 
     def parcels(self, device: str, theirs: Mapping[str, Held]) -> Iterator[Parcel]:
         """What the server has of ``device`` and a store that holds ``theirs`` has not. Of a log longer than a parcel it
-        sends the beginning, and is asked on from there for as long as ``theirs`` has grown by it."""
-        nothing = Held.of(b"")
+        sends the beginning, and is asked on from there for as long as ``theirs`` has grown by it. Erasures first."""
         here = self.held(device)
-        ask = [(log, held) for log, there in here.items() if (held := theirs.get(log, nothing)) != there]
-        path = f"devices/{quote(device, safe='')}/lacking"
+        ask = [(log, held) for log, there in here.items() if (held := theirs.get(log, _NOTHING)) != there]
+        if (erased := dict(ask).get(ERASURES)) is not None:
+            yield from self._about_every_session(device, ERASURES, erased, theirs)
+        tagged = dict(ask).get(ANNOTATIONS)
+        ask = [(log, held) for log, held in ask if log not in (ERASURES, ANNOTATIONS)]
         while ask:
             batch = dict(ask[:ASKED_AT_ONCE])
-            at_most = MAX_WHOLE if batch.keys() & {ERASURES, ANNOTATIONS} else MAX_PARCEL
-            parcel = parcel_from_json(self._ask("POST", path, at_most=at_most, json=held_to_json(batch)).told())
+            parcel = self._lacking(device, batch)
             answered = {tail.log for tail in parcel.tails}
-            if not answered <= batch.keys():
-                raise RemoteError(f"{self._remote.name} answered with logs that it was not asked for")
             if parcel.tails:
                 yield parcel
             # It answers in the order asked: of a log before the last one it answered with, it has nothing to send.
             last = max((i for i, log in enumerate(batch) if log in answered), default=len(batch) - 1)
             log, asked = ask[last]
-            now = theirs.get(log, nothing) if log in answered else asked
+            now = theirs.get(log, _NOTHING) if log in answered else asked
             ask = [*([(log, now)] if asked.size < now.size < here[log].size else []), *ask[last + 1 :]]
+        if tagged is not None:
+            yield from self._about_every_session(device, ANNOTATIONS, tagged, theirs)
+
+    def _about_every_session(self, device: str, log: str, held: Held, theirs: Mapping[str, Held]) -> Iterator[Parcel]:
+        """What the server has of such a log and ``theirs`` has not, a parcel at a time. It goes on after what is
+        ``held`` where the server's begins with the same lines. Otherwise it sends its own from the first line, and is
+        asked on by what it has sent so far, for how ``theirs`` has grown by that says nothing then."""
+        sent, size = None, 0
+        while (parcel := self._lacking(device, {log: held})).tails:
+            yield parcel
+            if sent is None and parcel.tails[0].after == _NOTHING:
+                sent = hashlib.sha256()
+            if sent is None:
+                now = theirs.get(log, _NOTHING)
+            else:
+                for tail in parcel.tails:
+                    sent.update(tail.data)
+                    size += len(tail.data)
+                now = Held(size, sent.hexdigest())
+            if now == held or now.size > MAX_ABOUT_ALL:  # more than that no store takes in
+                break
+            held = now
+
+    def _lacking(self, device: str, theirs: Mapping[str, Held]) -> Parcel:
+        """One question: of the logs in ``theirs``, what the server has besides."""
+        path = f"devices/{quote(device, safe='')}/lacking"
+        parcel = parcel_from_json(self._ask("POST", path, at_most=MAX_PARCEL, json=held_to_json(theirs)).told())
+        if not {tail.log for tail in parcel.tails} <= theirs.keys():
+            raise RemoteError(f"{self._remote.name} answered with logs that it was not asked for")
+        return parcel
 
     def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
         """Several at a time, for nearly all are small. One that is not is given up, and asked for again when it is its

@@ -38,7 +38,9 @@ from siftd.index.schema import survey_turn
 #: The row of ``index_meta`` that says by which projects the atlas was drawn (:func:`projects_digest`).
 ATLAS_PROJECTS = "atlas_projects"
 ATLAS_BASIS = "conversation-mean-centred"
-ATLAS_HINT = "siftd config set embed.backend fastembed && siftd rebuild"
+ATLAS_HINT = (
+    "set embed.backend to fastembed, ollama or a provider (`siftd config keys` says more), then run `siftd rebuild`"
+)
 ATLAS_NN = 3
 DUPLICATE_AT = 0.99
 _KIN_RANK = {"parent": 0, "child": 1, "fork": 2, "sibling": 3}

@@ -85,7 +85,7 @@ class Pulled:
     not_heard: int = 0  # how often it says which project something is in
     in_our_name: int = 0  # tags in this machine's name that this machine did not give
     not_theirs: int = 0  # sessions that it has more of
-    # Nor does it erase what it was not sent; and no server erases what this machine has yet to capture.
+    # Nor does it erase what it was not sent.
     not_erased: int = 0
 
 

@@ -25,7 +25,6 @@ from zoneinfo import ZoneInfo
 import pytest
 import rawcask._zstd as rawcask_zstd
 from harnesslog import (
-    AdapterParseError,
     Bundle,
     Harness,
     Line,
@@ -84,7 +83,7 @@ from siftd.capture.exchange import (
     push,
 )
 from siftd.capture.host import Git
-from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat, note_received, received_logs
+from siftd.capture.vault import LogTooLarge, NotCaptured, Owing, UnknownFormat, note_received, received_logs
 from siftd.capture.wire import parcel_to_json
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
@@ -1405,7 +1404,8 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ails: str
 ) -> None:
     """The one that can be read loses the conversation, and the other is named. Of a journal that itself cannot be read
-    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and nothing is added to it again."""
+    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and what is said from then on is kept,
+    and nothing of before, also not where the database is found in another place."""
     roam = RoamSession(tmp_path / "workers", "roam")
     agent = roam.send_agent(1)
     roam.ask(agent, "TOP_SECRET")
@@ -1431,16 +1431,18 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     erase_source(bench, Address("bench", there.source), reason="nobody can read it")
     gen = bench.generation(there)
     assert sum(size for _, size in gen.erased) == gen.through_byte
-    with pytest.raises(AdapterParseError, match="the last line of its journal is erased"):
-        capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
-    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
-    held = {at: bench.generation(at).through_byte for at in bench.sources(device="bench")}
-    failed: list[NotCaptured] = []
-    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
-    assert not capture_all(bench, harnesses=[pi_roam.HARNESS], force=True, failed=failed)
-    assert {each.path for each in failed} == {roam.path, copy}
-    assert {at: bench.generation(at).through_byte for at in bench.sources(device="bench")} == held
     assert here in spread_erasures(laptop).held_by  # what bench's named, nobody knows
+    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
+    monkeypatch.undo()
+    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
+    for says in ("", "said since"):
+        if says:
+            roam.ask(agent, says)
+        assert len(capture_all(bench, harnesses=[pi_roam.HARNESS], force=True)) == 2
+        spread_erasures(bench)
+        journals = [at for at in bench.sources(device="bench") if at.source.count("/") == 1]
+        shown = repr([assemble(reconstruct_bundle(bench, pi_roam.HARNESS, at).bundle) for at in journals])
+        assert len(journals) == 2 and says in shown and "TOP_SECRET" not in shown and "more" not in shown
 
 
 def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:
@@ -1761,6 +1763,48 @@ def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
 
 
+@pytest.mark.parametrize("what", ["a log in the way", "a log that was faster", "an erasure", "a step that was stopped"])
+def test_what_others_do_clears_away_no_chunk_that_waits_but_an_erased_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Or one machine could have another send its chunks again for ever. What is refused is owed nothing."""
+    hub, waiting = _exchange_store(tmp_path, "hub", b"own\n"), tmp_path / "hub" / "vault-incoming"
+    laptop, bench = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "bench", b"SECRET\n")
+    secret = Address("bench", "claude_code/s")
+    if what != "a log that was faster":
+        push(bench, hub)
+    hub.stage((_packed(laptop) | _packed(bench)).items())
+    erased = _packed(bench).keys()
+    if what in ("a log in the way", "a log that was faster"):
+        erased, again = set(), _exchange_store(tmp_path / "again", "bench")  # rawcask would not have both in one vault
+        log = tmp_path / "below.jsonl"
+        log.write_bytes(b"two\n")
+        Vault(again.vault, "bench").capture(f"{secret.source}.jsonl/below", log, force=True)
+        (parcel,) = again.parcels("bench", {})
+        hub.stage(again.chunks(parcel.chunks))
+        note = Owing.note
+
+        def noted(owing: Owing, sent: Mapping[Address, str]) -> None:
+            assert what == "a log that was faster"
+            note(owing, sent)
+            monkeypatch.undo()
+            push(bench, hub)
+
+        monkeypatch.setattr(Owing, "note", noted)
+        with pytest.raises(ExchangeError, match="cannot be kept"):
+            hub.receive("bench", parcel)
+        assert not set(parcel.chunks) & {path.stem for path in (hub.vault / "chunks").rglob("*.zst")}
+    elif what == "an erasure":
+        erase_source(Vault(bench.vault, "bench"), secret)
+        push(bench, hub)
+    else:
+        erase_source(Vault(hub.vault, "hub"), secret)
+        (waiting / "left.owed").touch()
+        hub.tidy()
+    assert not list(waiting.glob("*.owed")) and _packed(laptop).keys() <= {path.stem for path in waiting.iterdir()}
+    assert not erased & _packed(hub).keys()
+
+
 def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:
     """Together they may be more than fits in memory: whoever is at the other end says how large they are."""
     laptop, hub = _exchange_store(tmp_path, "laptop"), _exchange_store(tmp_path, "hub")
@@ -1960,9 +2004,48 @@ def test_a_log_comes_after_the_erasure_that_says_what_is_gone_from_it(tmp_path: 
     assert [line.data for line in lines] == [b"one\n", None, b"two\n"]
 
 
-def test_nobody_erases_what_a_machine_has_yet_to_capture_or_was_never_sent(tmp_path: Path) -> None:
-    """Not a server that gets everything either, nor a machine what is the server's own. One that gets some projects may
-    say that something is gone, but not what else a log said: that is what stands in for a text that is erased."""
+_ALL_OF_IT = {"lines": 99, "first_byte": 0, "bytes": 99}
+_YET_TO_COME = [  # of a log with two lines, and of one that is not there
+    {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/claude_code/{at}", **lines, "reason": ""}
+    for at, lines in (
+        ("s@2:1", _ALL_OF_IT),
+        ("s@1:1", _ALL_OF_IT),
+        ("s@1", {}),
+        ("t@1:1", _ALL_OF_IT),
+        ("t@1", {}),
+    )
+]
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+def test_what_is_yet_to_come_no_server_and_no_machine_erases(tmp_path: Path, pushed: bool) -> None:
+    """Such an erasure takes what there is. What a machine captures later passes over all the numbers that it names, be
+    it pulled from a server or pushed to one that captures too."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    push(laptop, hub)
+    lies = b"".join(json.dumps(record).encode() + b"\n" for record in _YET_TO_COME)
+    if pushed:
+        where = {"vault_dir": laptop.vault, "annotations_dir": laptop.annotations, "accounts_dir": tmp_path}
+        parcel = parcel_to_json(Parcel((Tail(ERASURES, Held.of(b""), lies),)))
+        SyncDesk(**where, device="laptop").receive(None, "bench", parcel)
+    else:
+        (hub.vault / "devices" / "hub").mkdir()
+        (hub.vault / "devices" / "hub" / ERASURES).write_bytes(lies)
+        assert pull(laptop, hub).not_erased == 0
+    log, vault = tmp_path / "laptop" / "s.jsonl", Vault(laptop.vault, "laptop")
+    log.write_bytes(b"one\ntwo\nthree\n")
+    for source, reads in (
+        ("claude_code/s", [None, None, b"three\n"]),
+        ("claude_code/t", [b"one\n", b"two\n", b"three\n"]),
+    ):
+        vault.capture(source, log, force=True)
+        assert [line.data for line in vault.lines(Address("laptop", source))] == reads
+        push(laptop, hub)
+        assert [line.data for line in Reader(hub.vault).lines(Address("laptop", source))] == reads
+
+
+def test_a_server_for_some_projects_erases_nothing_that_it_was_not_sent(tmp_path: Path) -> None:
+    """Nor does it say what else a log said: that is what stands in for a text that is erased."""
     laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
     work, log = _exchange_store(tmp_path, "work"), tmp_path / "laptop" / "s.jsonl"
 
@@ -1971,24 +2054,11 @@ def test_nobody_erases_what_a_machine_has_yet_to_capture_or_was_never_sent(tmp_p
 
     push(laptop, hub)
     push(laptop, work, Chosen(frozenset({("laptop", "claude_code/s")}), frozenset(), frozenset(), frozenset()))
-    all_of_it = {"lines": 99, "first_byte": 0, "bytes": 99}
-    made_up = [("s@2:1", all_of_it), ("s@1:1", all_of_it), ("s@1", {}), ("t@1:1", all_of_it), ("t@1", {})]
-    records = [
-        {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/claude_code/{at}", **lines, "reason": ""}
-        for at, lines in made_up
-    ]
-    lies = b"".join(json.dumps(record).encode() + b"\n" for record in records)
-    parcel = Parcel((Tail(ERASURES, Held.of(b""), lies),))
-    # Pushed to a server that captures too, none of that holds there either. Of a log of another machine, that may know
-    desk = SyncDesk(vault_dir=laptop.vault, annotations_dir=laptop.annotations, accounts_dir=tmp_path, device="laptop")
-    assert desk.receive(None, "bench", parcel_to_json(parcel)) == ({"lacking": []}, None)
-    assert laptop.erased_by() == [] and hub.without_lies(parcel) == parcel
-    for server, some, told in ((hub, None, 5), (work, "work", 3)):  # what work says of no log that is here is left
-        said = server.vault / "devices" / server.device / ERASURES
-        said.parent.mkdir()
-        said.write_bytes(lies)
-        took = pull(laptop, server, sent_some=some)
-        assert (took.not_erased, took.erased) == (told, ())
+    (work.vault / "devices" / "work").mkdir()
+    lies = b"".join(json.dumps(record).encode() + b"\n" for record in _YET_TO_COME)
+    (work.vault / "devices" / "work" / ERASURES).write_bytes(lies)
+    took = pull(laptop, work, sent_some="work")
+    assert (took.not_erased, took.erased) == (3, ())  # what it says of no log that is here is left
     log.write_bytes(b"one\ntwo\nthree\n")
     vault = Vault(laptop.vault, "laptop")
     vault.capture("claude_code/s", log, force=True)
@@ -2006,6 +2076,7 @@ def test_nobody_erases_what_a_machine_has_yet_to_capture_or_was_never_sent(tmp_p
     assert [json.loads(line)["reason"] for _, line in pull(laptop, work, sent_some="work").erased] == ["mine"]
     assert read("claude_code/s") == [None, b"two\n", b"three\n"] and "replace" in stands_in
     # Said once more, by another server, nothing more goes by it
+    (hub.vault / "devices" / "hub").mkdir()
     (hub.vault / "devices" / "hub" / ERASURES).write_bytes(records.read_bytes().splitlines(keepends=True)[0])
     assert pull(laptop, hub).erased == ()
     log.write_bytes(b"four\n")

@@ -16,8 +16,10 @@ import tempfile
 import threading
 import traceback
 import warnings
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -121,6 +123,72 @@ class DeterministicHashEmbedder:
         if not rows:
             return np.zeros((0, self.dim), dtype=np.float32)
         return np.asarray(rows, dtype=np.float32)
+
+
+class _Quiet(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """siftd hangs up on an answer that is too long."""
+
+
+class EmbeddingServer:
+    """OpenAI's ``POST /embeddings`` over real HTTP, with vectors drawn from each text's hash.
+
+    ``answers`` says how it behaves: given the number of the request and what was asked, None for a good answer, or
+    ``(status, headers, body)`` for another. ``asked`` has every request, and ``paid`` counts the texts of good answers.
+    """
+
+    def __init__(self, *, dimension: int = 8) -> None:
+        self.dimension = dimension
+        self.answers: Callable[[int, dict[str, Any]], tuple[int, dict[str, str], bytes] | None] = (
+            lambda _nr, _asked: None
+        )
+        self.asked: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+        self.paid: Counter[str] = Counter()
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                server.asked.append((self.path, dict(self.headers), asked))
+                other = server.answers(len(server.asked), asked)
+                if other is not None and other[0] == 0:  # it hangs up
+                    self.close_connection = True
+                    return
+                status, headers, body = other or (200, {}, server.good(asked))
+                if other is None:
+                    server.paid.update(asked["input"])
+                self.send_response(status)
+                for name, value in {"Content-Length": str(len(body)), **headers}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                with contextlib.suppress(OSError):  # nobody has to read it to the end
+                    self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                """Nobody is told."""
+
+        self._http = _Quiet(("127.0.0.1", 0), Handler)
+        self.port = self._http.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}/v1"
+
+    def vector(self, text: str) -> list[float]:
+        seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+        drawn = np.random.default_rng(seed).normal(size=self.dimension)
+        return [float(x) for x in drawn / np.linalg.norm(drawn)]
+
+    def good(self, asked: Mapping[str, Any]) -> bytes:
+        rows = [{"index": nr, "embedding": self.vector(text)} for nr, text in enumerate(asked["input"])]
+        return json.dumps({"data": rows[::-1], "model": asked["model"]}).encode()  # in any order
+
+    def __enter__(self) -> EmbeddingServer:
+        threading.Thread(target=self._http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._http.shutdown()
+        self._http.server_close()
 
 
 class ConceptStubEmbedder:
