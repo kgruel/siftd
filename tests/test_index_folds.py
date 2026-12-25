@@ -332,7 +332,10 @@ def test_a_conversation_is_derivative_once_it_reads_others(call: tuple[str, dict
 
 def test_each_tool_that_reads_conversations_over_mcp_makes_one_derivative(tmp_path: Path) -> None:
     server = build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
-    reads = {tool.name for tool in anyio.run(server.list_tools)} - {"doctor"}  # which tells of siftd alone
+    reads = {tool.name for tool in anyio.run(server.list_tools)} - {
+        "doctor",
+        "list_projects",
+    }  # which say what no conversation says
     assert {name for name in reads if is_derivative_tool_call(f"mcp__siftd__{name}", {})} == reads
 
 

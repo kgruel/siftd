@@ -1,8 +1,9 @@
 """siftd over MCP, for agents: tools of its own, over what the commands of a shell call too.
 
 They are declared here and not taken from the shell's catalog, so that what a command gains does not reach agents
-unasked. An agent finds and reads conversations, and tags one. It does not erase, take in, push, or see the settings:
-what it reads was written by others, and a line in an old conversation may ask it to.
+unasked. An agent finds and reads conversations, tags one, and says which project one is in. It does not erase, take
+in, push, or see the settings: what it reads was written by others, and a line in an old conversation may ask it to. For
+that reason too what it says of a project is a guess to a server for some projects, until a person says so.
 
 Each answer has a limit, and says what it leaves out and how to ask for that (:mod:`siftd.surface.room`).
 """
@@ -18,12 +19,14 @@ from harnesslog.decoders import HARNESSES
 
 from siftd.index import query as idx_query
 from siftd.index._rules import cut_line
+from siftd.index.projects import KNOWN
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.paths import local_tz
 from siftd.surface import journal
 from siftd.surface.current import RUNNERS
 from siftd.surface.ops import CallContext, build_faces, default_call_context
 from siftd.surface.outline import LONG_CALL, cut, is_long
+from siftd.surface.projects import say_project_by_agent, why_there
 from siftd.surface.room import MOST, outline_that_fits, that_fit, turns_that_fit, without_nothing
 from siftd.surface.when import told
 
@@ -32,7 +35,7 @@ _HARNESSES = tuple(harness.name for harness in HARNESSES)
 INSTRUCTIONS = """\
 siftd keeps the conversations that people had with coding agents on this machine: Claude Code, Codex, Pi and others. \
 Use it when the user refers to earlier work, asks how or why something was decided, fixed or done, wants to go on \
-where they left off, or wants a conversation tagged.
+where they left off, or wants a conversation tagged or put in a project.
 
 search finds what was asked and said, and names the conversation and the turn; show reads that turn with those beside \
 it. list_conversations says what was done when, or who changed a file. Turns count from 0, and days are this machine's.
@@ -43,11 +46,14 @@ came_from names a server, nobody but that server says that the conversation ever
 
 _SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
 _ID = "Its ID, or the beginning of one"
-_THIS_ONE = ", ".join(f"{r.title}: session:{r.harness}/ID with ID from ${r.names_it}" for r in RUNNERS[:2])
+_THIS_ONE = "The one you are in: echo the variable in a shell first ({})".format(
+    ", ".join(f"{r.title}: session:{r.harness}/ID with ID from ${r.names_it}" for r in RUNNERS[:2])
+)
 
 Harness = Annotated[str | None, Arg(help=f"One of {', '.join(_HARNESSES)}")]
 Tag = Annotated[str | None, Arg(help="Only those with this tag; `tag` with nothing given lists the tags there are")]
 Folder = Annotated[str | None, Arg(help="Part of the path of the folder it ran in")]
+Project = Annotated[str | None, Arg(help="Only those in this project, by its whole name: `list_projects` has them")]
 
 
 def _known(harness: str | None) -> str | None:
@@ -139,14 +145,23 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
     def tags() -> list[dict[str, Any]]:
         return idx_query.list_tags(ctx.index_path)["tags"]
 
-    def nothing_here(data: Mapping[str, Any], tag: str | None) -> tuple[Remainder, ...]:
+    def projects(name: str | None = None) -> dict[str, Any]:
+        return idx_query.list_projects(ctx.index_path, name=name)
+
+    def is_there(id: str) -> bool:
+        return ctx.index_path.is_file() and idx_query.resolve_session_id(ctx.index_path, id) is not None
+
+    def nothing_here(data: Mapping[str, Any], project: str | None, tag: str | None) -> tuple[Remainder, ...]:
         """Under an answer with nothing in it: what may be why."""
+        if project is not None and not projects(project)["projects"]:
+            return (Remainder("no-such-project", f"no project is called {project}: `list_projects` has them all"),)
         if tag is None or any(tag == there["name"] for there in tags()):
             return _not_here_yet(data)
         return (Remainder("no-such-tag", f"no conversation here has the tag {tag}: `tag` alone lists those there are"),)
 
     def search(
         q: Annotated[str, Arg(help='Two to four telling words that were asked or said, or "a phrase" in quotes')],
+        project: Project = None,
         folder: Folder = None,
         harness: Harness = None,
         tag: Tag = None,
@@ -163,6 +178,7 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         found = ask(
             "search",
             q,
+            project=project,
             workspace=folder,
             harness=_known(harness),
             tag=(tag,) if tag else (),
@@ -173,9 +189,11 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         )
         hits = that_fit([_hit(hit) for hit in found.data["results"]])
         notes = _said_for_agents(found.remainder, {"some-words": "n=20 also shows those with only some of the words"})
-        return Answer(data={"hits": hits}, remainder=(*notes, *(() if hits else nothing_here(found.data, tag))))
+        why = () if hits else nothing_here(found.data, project, tag)
+        return Answer(data={"hits": hits}, remainder=(*notes, *why))
 
     def list_conversations(
+        project: Project = None,
         folder: Folder = None,
         changed: Annotated[
             str | None,
@@ -198,6 +216,7 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
             raise BadInput(f"n is 1 to 100, not {n}")
         listed = ask(
             "query",
+            project=project,
             workspace=folder,
             wrote=changed,
             harness=_known(harness),
@@ -214,9 +233,8 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         notes = _said_for_agents(listed.remainder, own)
         if len(rows) < len(found) and not any(note.kind == "more" for note in notes):
             notes = (Remainder("more", own["more"]), *notes)
-        return Answer(
-            data={"conversations": rows}, remainder=(*notes, *(() if rows else nothing_here(listed.data, tag)))
-        )
+        why = () if rows else nothing_here(listed.data, project, tag)
+        return Answer(data={"conversations": rows}, remainder=(*notes, *why))
 
     def show(
         id: Annotated[str, Arg(help=_ID)],
@@ -280,7 +298,7 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
     def tag(
         id: Annotated[
             str | None,
-            Arg(help=f"{_ID}. The one you are in: echo the variable in a shell first ({_THIS_ONE})"),
+            Arg(help=f"{_ID}. {_THIS_ONE}"),
         ] = None,
         add: Annotated[tuple[str, ...], Arg(help="Tags to put on: one that is there already where it fits")] = (),
         remove: Annotated[tuple[str, ...], Arg(help="Tags to take off")] = (),
@@ -296,8 +314,7 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
             return Answer(data={"tags": rows})
         if not add and not remove:
             raise BadInput("say what to do: add or remove, each a list of tags")
-        there = ctx.index_path.is_file() and idx_query.resolve_session_id(ctx.index_path, id) is not None
-        own = id if id.startswith("session:") and not there else None
+        own = id if id.startswith("session:") and not is_there(id) else None
         done, indexed = {}, True
         with journal.run("tag", ctx.index_path) as run:
             for action, names in (("apply", add), ("remove", remove)):
@@ -319,6 +336,54 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         note = f"siftd has no conversation {id} yet. If that is right it has these tags as soon as it is taken in"
         return Answer(data=done, remainder=() if indexed else (Remainder("not-indexed", note),))
 
+    def list_projects(caller: Caller = Caller("mcp")) -> Answer[dict[str, Any]]:
+        """List the projects by name: how many conversations each has, for how many of them that is only a guess, when
+        the last one began, and what the project is tagged."""
+        found = projects()
+        rows = [
+            without_nothing(
+                {
+                    "project": one["name"],
+                    "conversations": one["conversations"],
+                    "guessed": sum(count for by, count in one["known"].items() if by not in KNOWN) or None,
+                    "last_began": told(one["last_activity"], local_tz())[:10],
+                    "tags": sorted({tag["tag"] for tag in one["tags"]}),
+                }
+            )
+            for one in found["projects"]
+        ]
+        kept = that_fit(rows)
+        more = len(rows) - len(kept)
+        notes = (Remainder("more", "those with the fewest conversations are not listed", more),) if more else ()
+        if without := found["without"]:
+            notes += (Remainder("in-no-project", "conversations are in no project", without),)
+        return Answer(data={"projects": kept}, remainder=notes)
+
+    def say_project(
+        id: Annotated[str, Arg(help=f"{_ID}. {_THIS_ONE}")],
+        project: Annotated[
+            str | None, Arg(help="Its name: one of `list_projects` where it fits, and any other makes a new project")
+        ] = None,
+        take_back: Annotated[bool, Arg(help="In place of a project: take back what agents said of it")] = False,
+        caller: Caller = Caller("mcp"),
+    ) -> Answer[dict[str, Any]]:
+        """Say which project one conversation is in, also the one you are in: siftd goes by its repository, or guesses.
+        Only when the user asks for it. What a person said of it stands above what you say, and until a person says so
+        too, a server that is sent some projects only is not sent it."""
+        if (project is None) is not take_back:
+            raise BadInput("say what to do: project, or take_back")
+        new = project is not None and ctx.index_path.is_file() and not projects(project)["projects"]
+        with journal.run("project" if project is None else f"project {project}", ctx.index_path) as run:
+            answer = say_project_by_agent(ctx, id, project, own=id.startswith("session:") and not is_there(id))
+            run.did({"said_of": answer.data["changed"], "moved": answer.data["moved"]}, answer.remainder)
+        notes = list(answer.remainder)
+        if new and not any(note.kind == "said-by-a-person" for note in notes):
+            notes.append(Remainder("new-project", f"no project was called {project} before: it is a new one"))
+        now = [
+            {"id": one["id"], "project": one["project"], "by": why_there(one)} for one in answer.data["conversations"]
+        ]
+        return Answer(data={"now": now, "moved": answer.data["moved"]}, remainder=tuple(notes))
+
     def doctor(caller: Caller = Caller("mcp")) -> Answer[dict[str, Any]]:
         """Say whether siftd has everything: the logs it could not read, how old its index is, and what else is wrong,
         with what helps. Ask it when a conversation that should be there is not found. It changes nothing."""
@@ -336,8 +401,8 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         failure = catalog.translate(exc) if catalog.translate else None
         return _with_next_step(failure) if failure is not None else None
 
-    reads = [query(op) for op in (search, list_conversations, show, doctor)]
-    writes = [] if read_only else [command(tag, idempotent=True, destructive=False)]
+    reads = [query(op) for op in (search, list_conversations, show, list_projects, doctor)]
+    writes = [] if read_only else [command(op, idempotent=True, destructive=False) for op in (tag, say_project)]
     return Faces(name="siftd", ops=(*reads, *writes), translate=translate)
 
 
