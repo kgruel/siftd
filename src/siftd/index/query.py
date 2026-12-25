@@ -622,6 +622,14 @@ def get_event_detail(index_path: Path, event_id: str, *, neighbors: bool = False
         return build_event_detail(conn, row, neighbors=neighbors) if row is not None else None
 
 
+def turn_of_event(index_path: Path, event_id: str) -> tuple[str, int] | None:
+    """The conversation and the turn that an event is in, by its ID, the one it had with siftd 0.17, or the beginning of
+    either."""
+    with ro_connection(index_path) as conn:
+        row = resolve_event_row(conn, event_id)
+        return (str(row["session_id"]), int(row["turn"])) if row is not None else None
+
+
 def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
     if not marks:
         return text

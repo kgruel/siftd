@@ -617,9 +617,11 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         out.flush()
         return 0
     if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
-        part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
+        said = answer.data["conversation"]
+        asked = raw.keys() & {"at_turn", "around", "from_end", "turns"}
+        part = bool(asked) or len(said["turns"]) < said.get("turn_count", 0)  # of an event, its turn alone
         print_rendered(
-            render_show(answer.data["conversation"], part=part, full=ns.full, tools=raw.get("tools", False)),
+            render_show(said, part=part, full=ns.full, tools=raw.get("tools", False)),
             stream=out,
             use_ansi=use_ansi,
         )

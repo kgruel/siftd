@@ -727,7 +727,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         return answer(titled(aside=False), *aside, *waiting)
 
     def show_op(
-        session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
+        session_id: Annotated[
+            str, Arg(help="A conversation's ID, or the beginning of one; the ID of an event shows the turn it is in")
+        ],
         thinking: Annotated[bool, Arg(help="Include model thinking blocks")] = False,
         tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
         metrics: Annotated[bool, Arg(help="Include per-turn metrics and shell tool tags")] = False,
@@ -748,14 +750,19 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Read a conversation, or a few turns of it, by its ID or the beginning of one."""
         ctx = _ctx(caller)
         window = _window(at_turn=at_turn, around=around, from_end=from_end, turns=turns)
-        data = idx_query.get_conversation_detail(
+        detail = partial(
+            idx_query.get_conversation_detail,
             ctx.index_path,
-            session_id,
             include_thinking=thinking,
             include_tool_content=tools,
             visible=frozenset({"metrics"}) if metrics else frozenset(),
-            **window,
         )
+        data = detail(session_id, **window)
+        if data is None and (event := idx_query.turn_of_event(ctx.index_path, session_id)):
+            if at_turn is not None or around is not None or from_end:
+                raise BadInput(f"{session_id} is an event, in turn {event[1]} of {event[0]}: it says itself which turn")
+            window = _window(at_turn=event[1], around=None, from_end=False, turns=turns)
+            data = detail(event[0], **window)
         if data is None:
             return _show_running(ctx, session_id)
         if window and not data["conversation"]["turns"]:

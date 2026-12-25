@@ -244,6 +244,7 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
 
     monkeypatch.setattr(idx_query, "list_conversations", fake_list)
     monkeypatch.setattr(idx_query, "get_conversation_detail", fake_detail)
+    monkeypatch.setattr(idx_query, "turn_of_event", lambda _p, _id: None)
     monkeypatch.setattr(idx_query, "search_index", fake_search)
     monkeypatch.setattr(idx_query, "get_stats", fake_stats)
     monkeypatch.setattr(idx_query, "get_stats_economy", fake_econ)
@@ -1278,6 +1279,7 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(
         idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
     )
+    monkeypatch.setattr(idx_query, "turn_of_event", lambda _p, _id: None)
     monkeypatch.setattr(
         idx_query,
         "search_index",
@@ -1371,6 +1373,7 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
     monkeypatch.setattr(
         idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
     )
+    monkeypatch.setattr(idx_query, "turn_of_event", lambda _p, _id: None)
     monkeypatch.setattr(idx_query, "search_index", lambda _p, q, **kw: {"q": q, "mode": "fts", "results": []})
     monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: {"counts": {"conversations": 1}})
     monkeypatch.setattr(
@@ -4068,6 +4071,22 @@ def test_show_takes_the_turns_it_is_asked_for(
         assert [int(n) for n in re.findall(r"^## Turn (\d+)$", out, re.MULTILINE)] == shown
         turns = json.loads(_siftd("show", ids["decided"], *asked, "--json", *store)[1])["conversation"]["turns"]
         assert [turn["turn"] for turn in turns] == shown
+
+
+def test_show_takes_the_id_of_an_event_for_the_turn_it_is_in(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    store, ids = tidepool
+    with contextlib.closing(sqlite3.connect(store[1])) as conn:
+        find = "SELECT id FROM events WHERE session_id LIKE ? || '%' AND turn = 7 AND kind = ?"
+        for kind in ("prompt", "response", "tool_call"):
+            ((event,),) = conn.execute(find, (ids["decided"], kind))
+            for asked in (event, event[:14]):
+                shown = _siftd("show", asked, *store)
+                assert shown[0] == 0 and shown == _siftd("show", ids["decided"], "--at-turn", "7", *store)
+            for turns in ((), ("--turns", "0:2")):
+                by_turn = _siftd("show", ids["decided"], "--at-turn", "7", *turns, "--json", *store)
+                assert _siftd("show", event, *turns, "--json", *store) == by_turn
+        code, _, err = _siftd("show", event, "--from-end", *store)
+    assert code == 2 and "in turn 7 of" in err
 
 
 def test_a_list_says_what_each_was_about_by_the_clock_of_this_machine(
