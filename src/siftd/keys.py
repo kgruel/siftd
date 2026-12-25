@@ -92,20 +92,35 @@ def names_or(word: str, raw: Any) -> tuple[str, ...] | None:
     return tuple(raw)
 
 
+def _itself(typed: str) -> str:
+    return typed
+
+
+def _switched(typed: str) -> bool | str:
+    return {"true": True, "false": False}.get(typed.lower(), typed)
+
+
+def _as_toml(typed: str) -> Any:
+    try:
+        return tomllib.loads(f"value = {typed}")["value"]
+    except tomllib.TOMLDecodeError:
+        return typed  # a word: everything, or one that is none
+
+
 class Kind(NamedTuple):
     """What kind of value a key takes."""
 
     says: str
-    read: Callable[[Any], object]  # ValueError where a value is of another kind
-    is_text: bool = False  # what is typed for it is the value, and no TOML
+    read: Callable[[Any], object]  # what the value comes to, or ValueError where it is of another kind
+    typed: Callable[[str], Any] = _as_toml  # the value that is written for what somebody types
 
 
-TEXT = Kind("text", as_text, is_text=True)
-PLACE = Kind("a path", as_text, is_text=True)
-ADDRESS = Kind("an address, https://...", as_address, is_text=True)
+TEXT = Kind("text", as_text, _itself)
+PLACE = Kind("a path", as_text, _itself)
+ADDRESS = Kind("an address, https://...", as_address, _itself)
 DEVICE = Kind("a name", as_device)
 PORT = Kind("a port", as_port)
-SWITCH = Kind("true or false", as_switch)
+SWITCH = Kind("true or false", as_switch, _switched)
 MINUTES = Kind("minutes, or 0", as_minutes)
 NAMES = Kind("a list of names", _as_names)
 FOLDERS = Kind("a list of folders", as_folders)
@@ -285,13 +300,7 @@ def checked(key: str, typed: str) -> Any:
         before = _instead(parts := parts_of(key))
         why = f"it was a key of siftd 0.17, and now {before}" if before else _nearest(parts)
         raise ValueError(f"{key}: {why}. `siftd config keys` lists them all")
-    value: Any = typed
-    if not entry.kind.is_text:
-        try:
-            read = tomllib.loads(f"value = {typed}")
-            value = read["value"] if len(read) == 1 else typed
-        except tomllib.TOMLDecodeError:
-            pass  # a word: yes, everything, or one that is none
+    value = entry.kind.typed(typed)
     try:
         entry.kind.read(value)
     except ValueError as exc:
@@ -300,11 +309,13 @@ def checked(key: str, typed: str) -> Any:
 
 
 def _set_in(config: Mapping[str, Any], *above: str) -> Iterator[tuple[list[str], Any]]:
+    """Every key that ``config`` sets, with its value; a table is a value only where siftd has a key of that name."""
     for name, value in config.items():
-        if isinstance(value, Mapping):
-            yield from _set_in(value, *above, name)
+        parts = [*above, name]
+        if isinstance(value, Mapping) and not any(_fits(entry.name, parts) for entry in KEYS):
+            yield from _set_in(value, *parts)
         else:
-            yield [*above, name], value
+            yield parts, value
 
 
 def unknown_keys(config: Mapping[str, Any]) -> dict[str, str]:

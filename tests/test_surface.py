@@ -2319,7 +2319,8 @@ def test_config_writes_what_siftd_reads_and_nothing_else(setting: tuple[str, Any
         if (wrong := dotted([*parts[:-1], short])) != key and short and key_for(wrong) is None:
             rc, out, err = config("set", wrong, "--", typed(good))
             assert (rc, out) == (2, "") and err.startswith(f"error: {wrong}: there is no such key")
-            table[short] = table.pop(parts[-1])
+            del table[parts[-1]]
+            table[short] = good
             assert list(unknown_keys(said)) == ([] if parts[0] == "adapters" else [wrong])
         assert file.read_text() == stood
 
