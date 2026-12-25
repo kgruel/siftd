@@ -368,8 +368,9 @@ def _tools(ctx: CallContext, *, read_only: bool) -> Faces:
         caller: Caller = Caller("mcp"),
     ) -> Answer[dict[str, Any]]:
         """Say which project one conversation is in, also the one you are in: siftd goes by its repository, or guesses.
-        Only when the user asks for it. What a person said of it stands above what you say, and until a person says so
-        too, a server that is sent some projects only is not sent it."""
+        Say it when the user does, or when the conversation is plainly about another project than the folder it ran in,
+        and never to guess. What a person said of it stands above what you say, and until a person says so too, a
+        server that is sent some projects only is not sent it."""
         if (project is None) is not take_back:
             raise BadInput("say what to do: project, or take_back")
         new = project is not None and ctx.index_path.is_file() and not projects(project)["projects"]
