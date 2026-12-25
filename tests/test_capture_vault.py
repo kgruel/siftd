@@ -24,7 +24,6 @@ from zoneinfo import ZoneInfo
 import pytest
 import rawcask._zstd as rawcask_zstd
 from harnesslog import (
-    AdapterParseError,
     Bundle,
     Harness,
     Line,
@@ -1214,7 +1213,8 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ails: str
 ) -> None:
     """The one that can be read loses the conversation, and the other is named. Of a journal that itself cannot be read
-    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and nothing is added to it again."""
+    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and what is said from then on is kept,
+    and nothing of before, also not where the database is found in another place."""
     roam = RoamSession(tmp_path / "workers", "roam")
     agent = roam.send_agent(1)
     roam.ask(agent, "TOP_SECRET")
@@ -1240,16 +1240,18 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     erase_source(bench, Address("bench", there.source), reason="nobody can read it")
     gen = bench.generation(there)
     assert sum(size for _, size in gen.erased) == gen.through_byte
-    with pytest.raises(AdapterParseError, match="the last line of its journal is erased"):
-        capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
-    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
-    held = {at: bench.generation(at).through_byte for at in bench.sources(device="bench")}
-    failed: list[NotCaptured] = []
-    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
-    assert not capture_all(bench, harnesses=[pi_roam.HARNESS], force=True, failed=failed)
-    assert {each.path for each in failed} == {roam.path, copy}
-    assert {at: bench.generation(at).through_byte for at in bench.sources(device="bench")} == held
     assert here in spread_erasures(laptop).held_by  # what bench's named, nobody knows
+    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
+    monkeypatch.undo()
+    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
+    for says in ("", "said since"):
+        if says:
+            roam.ask(agent, says)
+        assert len(capture_all(bench, harnesses=[pi_roam.HARNESS], force=True)) == 2
+        spread_erasures(bench)
+        journals = [at for at in bench.sources(device="bench") if at.source.count("/") == 1]
+        shown = repr([assemble(reconstruct_bundle(bench, pi_roam.HARNESS, at).bundle) for at in journals])
+        assert len(journals) == 2 and says in shown and "TOP_SECRET" not in shown and "more" not in shown
 
 
 def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:

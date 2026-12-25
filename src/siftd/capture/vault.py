@@ -47,7 +47,7 @@ from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vau
 from rawcask import Line as VaultLine
 from rawcask.address import disk_name
 
-from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
+from siftd.capture.journal import capture_journal, journaled, naming_lines, read_lines, said_lines, unnamed_lines
 from siftd.ids import (
     OLD_KINDS,
     OLD_MORE,
@@ -1224,13 +1224,17 @@ def _erased_lines_in(
     """
     if erased.shape == "blob":
         return _same_blob(erased, copy), False
-    if journaled(erased.address.source):
+    if harness := journaled(erased.address.source):
         # Its rows stand elsewhere in another journal, and it names those that are erased. One that says something else
-        # there is another text. Where the end of it is erased, which names what was captured, nobody can tell.
+        # there is another text. Where what names them is erased too, nobody can tell. A conversation's name stays in
+        # the copy, if it is erased here: it holds no text, and what is said later goes by it.
         again = set(said_again(read_lines(vault, erased.address), read_lines(vault, copy.address)))
-        unnamed = any(first + size == erased.through_byte for first, size in erased.erased)
-        spans = _spans(line for line in vault.lines(copy.address) if line.address.line in again)
-        return spans, unnamed and sum(size for _, size in copy.erased) < copy.through_byte
+        found = [line for line in vault.lines(copy.address) if line.address.line in again]
+        lines = (Line(line.address.line or 0, line.offset, line.data) for line in found)
+        names = naming_lines(harness, PurePath(copy.path or ""), lines)
+        spans = _spans(line for line in found if line.address.line not in names)
+        untold = sum(size for _, size in copy.erased) < copy.through_byte
+        return spans, untold and bool(unnamed_lines(read_lines(vault, erased.address)))
     spans: list[Span] = []
     unsure = False
     gone_lines, copy_lines = vault.lines(erased.address), vault.lines(copy.address)
