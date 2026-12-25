@@ -7,6 +7,7 @@ back and counted. Its tags have no say in it, and neither has the server.
 
 from __future__ import annotations
 
+import socket
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -14,8 +15,20 @@ from dataclasses import dataclass, field
 from faceplate import Remainder
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, holds_conversation, offered, pull, push
+from siftd.capture.exchange import (
+    Chosen,
+    LeftOut,
+    Moved,
+    Side,
+    Store,
+    holds_conversation,
+    log_of,
+    offered,
+    pull,
+    push,
+)
 from siftd.capture.vault import received_logs
+from siftd.config import device_name
 from siftd.ids import session_id
 from siftd.index import require_stores
 from siftd.index.projects import KNOWN
@@ -73,6 +86,7 @@ class Pushed:
     dry_run: bool = False
     erasures: int = 0  # that the server heard of
     not_own: Mapping[str, int] = field(default_factory=dict)  # by the server that alone says they are this machine's
+    other_names: Mapping[str, int] = field(default_factory=dict)  # by the name that this machine had, and they go under
 
 
 @dataclass(frozen=True)
@@ -172,6 +186,37 @@ def _not_own(ctx: CallContext, ours: Store) -> dict[str, int]:
     return {server: len(conversations_in(ctx.index_path, logs)) for server, logs in sorted(given.items())}
 
 
+def _under_other_names(
+    ctx: CallContext, ours: Store, remote: Remote, side: Side, choice: Choice | None
+) -> dict[str, int]:
+    """How many conversations this server lacks that a push would send if this machine still had the name that they are
+    here under, by that name.
+
+    What is here of another machine came from a server that gets everything, and which has it. So where there is another
+    such server than this one, a name may be such a machine's, unless it is the host name of this one: that is what a
+    machine is called until somebody gives it a name."""
+    now = {ours.device, normalize_device(device_name(path=ctx.config_path))}  # the second where --device gave the first
+    before = [name for name in ours.devices() if name not in now and ours.logs_of(name)]
+    if remote.beside_one_of_all:
+        before = [name for name in before if name == normalize_device(socket.gethostname())]
+    if not before:
+        return {}
+    known, received = set(side.devices()), received_logs(ours.vault)
+    own = conversations_in(ctx.index_path, {(ours.device, source) for source in ours.logs_of(ours.device)})
+    found = {}
+    for name in before:
+        there = side.held(name) if name in known else {}
+        logs = {
+            (name, source)
+            for source, its in ours.logs_of(name).items()
+            if log_of(source) not in there and (name, source) not in received and any(map(holds_conversation, its))
+        }
+        lacking = conversations_in(ctx.index_path, logs) - own
+        if count := sum(choice is None or ref in choice.chosen.refs for ref in lacking):
+            found[name] = count
+    return found
+
+
 def own_store(ctx: CallContext) -> Store:
     return Store(ctx.vault_dir, ctx.annotations_dir, normalize_device(ctx.device))
 
@@ -189,7 +234,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
     if remote.push != EVERYTHING:
         logs, conversations = captured_logs(ctx.index_path, ctx.vault_dir, ctx.annotations_dir, ours.device)
         choice = choose(logs, conversations, remote.push, device=ours.device, server=remote.name)
-    chosen = choice.chosen if choice else None
+    chosen, others = choice.chosen if choice else None, _under_other_names(ctx, ours, remote, side, choice)
     if dry_run:
         moved = Moved()
         for one in offered(ours, side, chosen):
@@ -202,7 +247,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         moved = push(ours, side, chosen)
     not_own = _not_own(ctx, ours) if remote.push == EVERYTHING else {}
     sessions = len(conversations_in(ctx.index_path, moved.said_in))
-    return Pushed(remote.name, sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own=not_own)
+    return Pushed(remote.name, sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own, others)
 
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:

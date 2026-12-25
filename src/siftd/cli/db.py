@@ -248,6 +248,12 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
             "capture the log again where there still is one, or pull from a server that gets everything"
         )
         said.append(Remainder("not-sent", note, count))
+    for name, count in done.other_names.items() if isinstance(done, Pushed) else ():
+        note = (
+            f"{_conversations(count)} not sent, as {'it is' if count == 1 else 'they are'} here under the name {name}, "
+            f"which this machine does not have now: `siftd --device {name} db push {done.remote}` sends {_it(count)}"
+        )
+        said.append(Remainder("not-sent", note, count))
     if choice and choice.unknown:
         names = " or ".join(map(repr, choice.unknown))
         said.append(Remainder("unknown-project", f"no project here is called {names}", len(choice.unknown)))
@@ -285,7 +291,7 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
         "left_out": [f"{left.device}/{left.log}" for left in done.left_out],
     }
     if isinstance(done, Pushed):
-        out |= {"dry_run": done.dry_run, "not_own": done.not_own}
+        out |= {"dry_run": done.dry_run, "not_own": done.not_own, "other_names": done.other_names}
     else:
         out["erased"] = [asdict(log) for log in done.erased]
         out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name}
