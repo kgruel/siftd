@@ -2155,11 +2155,13 @@ def test_vectors_that_a_provider_made_for_the_old_release_are_not_paid_for_again
                 build_atlas=False,
             )
 
-        server.answers = lambda _nr, _asked: (503, {}, b"")
-        for make in (rebuild_index, update_index):
+        for make, status in ((rebuild_index, 503), (update_index, 401)):
+            server.asked.clear()  # it turns down only the first who comes, and that ends the run
+            server.answers = lambda nr, _asked, status=status: (status, {}, b"") if status == 503 or nr == 1 else None
             down = run(make)
+            assert server.paid == {}
             assert (down.sessions_indexed, down.vectors_embedded, down.vectors_taken_over) == (10, 0, 0)
-            assert down.without_vectors == 10 and "(HTTP 503)" in str(down.vectors_stopped)
+            assert down.without_vectors == 10 and f"(HTTP {status})" in str(down.vectors_stopped)
         server.answers = lambda _nr, _asked: None
         up = run(update_index)
         assert (up.vectors_stopped, up.without_vectors, up.chunks_with_vectors) == (None, 0, 10)

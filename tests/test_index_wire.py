@@ -34,7 +34,7 @@ from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from harnesslog.decoders import HARNESSES, claude_code
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
-from hypothesis import HealthCheck, event, given, settings
+from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
 from verify.helpers import ConceptStubEmbedder, EmbeddingServer, free_port
@@ -2069,10 +2069,23 @@ _SETTINGS = {
     "query_prefix": st.sampled_from(["", "query: "]),
     "api_key": st.sampled_from(["one", "two"]),
 }
+_USUAL = {
+    **{"backend": "voyage", "base_url": "http://127.0.0.1:{}/v1", "model": "voyage-4-lite", "dimensions": None},
+    **{"document_prefix": "", "query_prefix": "", "api_key": "one"},
+}
 
 
 @settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(one=st.fixed_dictionaries(_SETTINGS), other=st.fixed_dictionaries({}, optional=_SETTINGS))
+@given(
+    one=st.fixed_dictionaries(_SETTINGS),
+    other=st.one_of(
+        *(st.fixed_dictionaries({name: values}) for name, values in _SETTINGS.items()),
+        st.fixed_dictionaries({}, optional=_SETTINGS),
+    ),
+)
+@example(one=_USUAL, other={"dimensions": 1024})
+@example(one=_USUAL, other={"backend": "openai"})
+@example(one={**_USUAL, "backend": "ollama"}, other={"backend": "custom"})
 def test_vectors_are_used_again_where_the_same_would_be_made_and_nowhere_else(
     server: EmbeddingServer, one: dict[str, Any], other: dict[str, Any]
 ) -> None:
@@ -2116,6 +2129,10 @@ def test_each_is_asked_as_it_takes_it(
     common = {"model": "m", "input": ["x"], length: 8}
     assert [body for _, _, body in server.asked] == [{**common, **asks_document}, {**common, **asks_query}]
     assert {path for path, _, _ in server.asked} == {"/v1/embeddings"}
+    preset = presets()[backend]
+    server.dimension = preset.dimensions or 8
+    _remote(server, backend, model=preset.model or "m").embed(["x"])
+    assert length not in server.asked[-1][2]  # not every model knows of it
 
 
 def test_who_is_sent_texts_and_where_each_usually_is() -> None:
@@ -2323,6 +2340,18 @@ def test_what_goes_wrong_is_tried_a_little_and_said_in_words_of_siftd_s_own(
         with pytest.raises(EmbedderUnavailable, match=re.escape(says)):
             embedder.embed(["three"], "query")
         assert len(server.asked) == requests
+
+
+def test_no_proxy_stands_between_siftd_and_this_machine(
+    server: EmbeddingServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fresh(server)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{free_port()}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    assert _remote(server).embed(["x"]).shape == (1, 8)
+    with pytest.raises(EmbedderUnavailable):
+        _remote(server, base_url=f"http://0.0.0.0:{server.port}/v1").embed(["x"])
 
 
 def test_nobody_answers_where_nothing_runs() -> None:
