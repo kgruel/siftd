@@ -288,7 +288,7 @@ describe('the reader of a running session', () => {
   const NOWHERE = { moments: [], words: [], best: -1, all: true, near: false };
   const turns = (n: number) => ({ id: 'a', workspace: '/w/siftd', project: 'siftd', model: 'm', started_at: '2026-12-22T06:00:00Z', tags: ['release', 'siftd:derivative'], project_tags: ['release'], turns: Array.from({ length: n }, (_, i) => ({ timestamp: '', prompt: `Prompt ${i}`, narrative: [] })) });
   const reading = (s: ReturnType<typeof server>) => {
-    const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE });
+    const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, putTag: () => {}, tagsSince: () => () => undefined, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE });
     s.live.onGrown(reader.forget);
     return (show = '') => reader.transcript(['a', show, 0, 1_000_000, 'UTC', '', '', '', NOW] as never, undefined as never, undefined as never, undefined as never) as Promise<{ total: number; tags: string[]; via: string }>;
   };
@@ -325,7 +325,7 @@ describe('the reader of a running session', () => {
   });
 
   test('its head is there before its turns: from the board when the listing does not know it, opened from the lane or by its address', async () => {
-    const cover = (s: ReturnType<typeof server>) => makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE })
+    const cover = (s: ReturnType<typeof server>) => makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, putTag: () => {}, tagsSince: () => () => undefined, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE })
       .cover(['a', 'UTC'] as never, undefined as never, undefined as never, undefined as never) as Promise<{ title: string; total: number; via: string; workspace: string }>;
     const cold = server();
     cold.at.sessions = [row({ id: 'a', title: 'Mend the login test', turns: 7 })];

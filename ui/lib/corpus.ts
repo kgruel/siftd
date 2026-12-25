@@ -153,8 +153,10 @@ const LIST = '/api/v1/conversations?shape=columns&n=0';
 interface Edition {
   /** Counts them, from 1. */
   seq: number;
-  /** The answer's own name for itself (its ETag), '' when it gave none. */
+  /** The answer's own name for itself (its ETag); '' when it gave none, and once the page has changed what is in it. */
   tag: string;
+  /** Which ask it answers, or was last said to be the answer to (`asks`). */
+  asked: number;
   /** Newest first. */
   all: Conversation[];
   byId: Map<string, Conversation>;
@@ -165,35 +167,54 @@ let shown: Edition | null = null;
 let waiting: Edition | null = null;
 let editions = 0;
 let asking: Promise<void> | null = null;
-/** Counts the erasures: a list asked for before one may still have what it erased. */
-let erasures = 0;
+let asks = 0;
+/** Counts the page's own writes that siftd has taken: tags, projects and erasures alike. A list that was asked for before the last of them may not have it, and is not shown. */
+let writes = 0;
+/** A write moved more than the page can work out: the next list that is read is shown at once, whoever's hand is on this one. */
+let due = false;
 /** What `pourNews` last said. */
 let told: Result<'pour'> | null = null;
 
-const edition = (list: Conversation[], tag: string): Edition => {
+const edition = (list: Conversation[], tag: string, asked: number): Edition => {
   // siftd sends it so, and a list left as it came keeps what its columns said of it (`alikeIn`).
   if (list.some((c, i) => i > 0 && c.at > list[i - 1]!.at)) list = [...list].sort((a, b) => b.at - a.at);
-  return { seq: ++editions, tag, all: list, byId: new Map(list.map((c) => [c.id, c])) };
+  return { seq: ++editions, tag, asked, all: list, byId: new Map(list.map((c) => [c.id, c])) };
 };
 
+/** Reads the list, to wait until it is taken. One that a write has overtaken meanwhile is not kept. */
 async function readList(): Promise<void> {
-  const since = erasures;
+  const since = writes, asked = ++asks;
   const response = await send(LIST, { cache: 'no-cache' }, CORPUS_WAIT);
   // It says so when there is no index to list from, and whether it is making one.
   if (!response.ok) throw refused(response.status, LIST, '', null, String((response.status === 503 ? await response.json().catch(() => null) : null)?.kind ?? ''));
   const tag = response.headers.get('etag') ?? '';
   // Known by its name: its body need not be read again.
   const known = tag === '' ? null : [shown, waiting].find((e) => e?.tag === tag);
-  if (known) { waiting = known === waiting ? waiting : null; void response.body?.cancel(); return; }
+  if (since !== writes || known) void response.body?.cancel();
+  if (since !== writes) return;
+  if (known) { known.asked = asked; if (known === shown) waiting = null; return came(); }
   // A page or a file that something else sent in siftd's place is an answer too, and not columns; a body cut short is none.
   const answer = await response.json().catch((e: unknown) => { if ((e as Error)?.name === 'SyntaxError') return null; throw e; });
-  if (since !== erasures) return readList();
-  waiting = edition(decodeColumns(answer as Columns), tag);
+  if (since !== writes) return;
+  waiting = edition(decodeColumns(answer as Columns), tag, asked);
+  came();
 }
+/** The list is as siftd has it now. */
+function came(): void { if (due) { due = false; takeEdition(Infinity); } }
 
+/**
+ * A read, and one more where a write overtook it, whether it came or failed: what it was asked for is still wanted.
+ * One that is overtaken again is left to the next ask, which is never long in coming, so that writes that go on do not
+ * keep the page asking.
+ */
+async function askAnew(): Promise<void> {
+  const since = writes;
+  try { await readList(); } catch (error) { if (since === writes) throw error; }
+  if (since !== writes) await readList();
+}
 /** Ask for the list, once however many callers want it now. */
 function askList(): Promise<void> {
-  asking ??= readList().finally(() => { asking = null; });
+  asking ??= askAnew().finally(() => { asking = null; });
   return asking;
 }
 
@@ -216,11 +237,11 @@ export const corpusNow = (): Conversation[] | null => shown?.all ?? null;
 
 /** The same, once there are any. The first answer is asked for once; a failed ask is not kept. */
 export async function loadCorpus(): Promise<Conversation[]> {
-  if (shown === null) {
+  while (shown === null) {
     await askList();
     takeEdition(Infinity);
   }
-  return shown!.all;
+  return shown.all;
 }
 
 /** Whether the filter nobody writes holds it back (lib/filter.ts `ASIDE`). A running session has no reply yet, and is no noise. */
@@ -236,11 +257,10 @@ const inView = (c: Conversation | undefined): boolean => c !== undefined && !set
  */
 export async function pourNews(): Promise<Result<'pour'>> {
   let trouble = '';
-  try { await askList(); } catch (error) {
+  try { await (shown === null ? loadCorpus() : askList()); } catch (error) {
     if (shown === null) throw error;
     trouble = (error instanceof Refusal || error instanceof Unread) && error.reason !== '' ? error.reason : 'silent';
   }
-  if (shown === null) takeEdition(Infinity);
   const old = shown!.byId;
   const now = {
     shown: shown!.seq,
@@ -256,7 +276,8 @@ export function seedCorpus(conversations: readonly Conversation[] | null): void 
   forgetAnswers();
   waiting = null;
   whole = null;
-  shown = conversations === null ? null : edition([...conversations], '');
+  due = false;
+  shown = conversations === null ? null : edition([...conversations], '', ++asks);
 }
 
 /** One the page shows, without waiting for the corpus. */
@@ -267,28 +288,49 @@ export async function findConversation(id: string): Promise<Conversation | undef
   return shown?.byId.get(id);
 }
 
-/** After a tag write, so the next sift sees it. Nothing to do before the corpus has loaded. */
-export function setTags(id: string, tags: string[]): void {
-  const c = shown?.byId.get(id);
-  if (c) c.tags = [...tags];
+/** Tags with this one put on, or taken off. */
+export const tagsWith = (tags: readonly string[], tag: string, on: boolean): string[] =>
+  !on ? tags.filter((t) => t !== tag) : tags.includes(tag) ? [...tags] : [...tags, tag];
+
+/**
+ * After a tag was put on a conversation or taken off, that and nothing else is changed in its row: in the list shown and
+ * in one that waits, for both were read before it. Neither is what its ETag names any more, so the next answer is read,
+ * and believed whatever it says. The page waits for no list here, and none moves under a hand.
+ */
+export function putTag(id: string, tag: string, on: boolean): void {
+  writes++;
+  for (const list of [shown, waiting]) {
+    const c = list?.byId.get(id);
+    if (c) c.tags = tagsWith(c.tags, tag, on);
+    if (list) list.tag = '';
+  }
+}
+
+/**
+ * Asked for as a conversation is read: which tags are on it since. None while the list shown is no later than that, for
+ * then what was read knows better; once a later one is shown, those of its row.
+ */
+export function tagsSince(id: string): () => readonly string[] | undefined {
+  const since = asks;
+  return () => (shown !== null && shown.asked > since ? shown.byId.get(id)?.tags : undefined);
 }
 
 /** After an erasure: the list without them, at once. One read before it, waiting or on its way, is not shown. */
 export function dropConversations(ids: readonly string[]): void {
-  erasures++;
+  writes++;
   waiting = null;
   if (shown === null) return;
   const gone = new Set(ids);
   forgetAnswers();
-  shown = edition(shown.all.filter((c) => !gone.has(c.id)), '');
+  shown = edition(shown.all.filter((c) => !gone.has(c.id)), '', shown.asked);
 }
 
-/** After something was said that many conversations go by: the list as siftd has it now, shown at once. */
+/** After something was said that many conversations go by: the list as siftd has it now, shown as soon as it is read, though that takes more than one ask. */
 export async function renewCorpus(): Promise<void> {
-  // One that was asked for before may still say what held then.
-  await asking?.catch(() => {});
+  writes++;
+  waiting = null;
+  due = true;
   await askList();
-  takeEdition(Infinity);
 }
 
 /** What was found in one edition says nothing of the next. */

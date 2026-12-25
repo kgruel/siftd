@@ -1,5 +1,5 @@
 import type { Sources } from '../app.contract.d.ts';
-import { calledOf, getFile, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
+import { calledOf, getFile, postJson, putTag, oreOf, Refusal, tagsSince, tagsWith, toConversation, type Conversation } from './corpus';
 import { inSight, toTranscript, turnsOpened, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { barredBy } from './auth';
 import { personSaid, whoSaid } from './people';
@@ -15,7 +15,10 @@ export interface Deps {
   getFile(path: string): Promise<{ name: string; text: string }>;
   postJson<T>(path: string, body: unknown): Promise<T>;
   findConversation(id: string): Promise<Conversation | undefined>;
-  setTags(id: string, tags: string[]): void;
+  /** After siftd has put a tag on or taken it off: the list has it from now on. */
+  putTag(id: string, tag: string, on: boolean): void;
+  /** Asked for as a conversation is read: its tags as the list has them, once that is the later of the two. */
+  tagsSince(id: string): () => readonly string[] | undefined;
   oreOf(vendor: string): string;
   /** Where the sift's words are in a conversation: everywhere, and (sooner) the passage its row shows. */
   soughtIn(id: string, stack: string): Promise<Sought>;
@@ -171,20 +174,24 @@ export function took(startedAt: string, completedAt: string): string {
 }
 
 export function makeReader(deps: Deps) {
-  const bases = new Map<string, Promise<any>>();
+  /** Each conversation as siftd answered it, and what the list has learnt of its tags since. */
+  const bases = new Map<string, { answer: Promise<any>; tags: () => readonly string[] | undefined }>();
   const blocks = new Map<string, Promise<any[]>>();
   const calls = new Map<string, Remembered>();
 
   const base = (id: string): Promise<any> => {
-    let p = bases.get(id);
-    if (!p) {
-      p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
-      const asked = p;
-      bases.set(id, asked);
-      // Asked by another of its names, it is known by its own from here on, which the address is about to say.
-      asked.then((c) => { const own = String(c?.id ?? ''); if (own !== '' && !bases.has(own)) bases.set(own, asked); }, () => { if (bases.get(id) === asked) bases.delete(id); });
-    }
-    return p;
+    const known = bases.get(id);
+    if (known) return known.answer;
+    const tags = deps.tagsSince(id), answer = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
+    const mine = { answer, tags };
+    bases.set(id, mine);
+    answer.then((c) => {
+      // Asked by another of its names, it is known by its own from here on, which the address is about to say. One that
+      // was forgotten on its way is known by none.
+      const own = String(c?.id ?? '');
+      if (own !== '' && !bases.has(own) && bases.get(id) === mine) bases.set(own, { answer, tags: deps.tagsSince(own) });
+    }, () => { if (bases.get(id) === mine) bases.delete(id); });
+    return answer;
   };
 
   const block = (id: string, start: number, total: number): Promise<any[]> => {
@@ -248,7 +255,7 @@ export function makeReader(deps: Deps) {
     // The row that was pressed and the head it opens under say one thing: the listing's title, and the answer's own
     // where the listing has none yet.
     const known = meta ?? toConversation(conv), title = calledOf({ ...known, title: known.title || String(conv?.title ?? '') });
-    const laidOut = toTranscript({ ...conv, turns }, {
+    const laidOut = toTranscript({ ...conv, turns, tags: bases.get(id)?.tags() ?? conv?.tags }, {
       show, shown, sought, at: now, zone, title, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
     return { asked: id, ...laidOut };
@@ -341,11 +348,10 @@ export function makeReader(deps: Deps) {
       if (results.length > 0 && results.every((x) => x?.status === 'not_found')) {
         return { ok: false, error: action === 'remove' ? 'That tag is not on this conversation.' : 'That tag could not be put on.' };
       }
-      const cached = await bases.get(id)?.catch(() => undefined);
-      const current: string[] = cached ? cached.tags : ((await deps.findConversation(id))?.tags ?? []);
-      const next = action === 'remove' ? current.filter((t) => t !== label) : current.includes(label) ? current.slice() : [...current, label];
-      if (cached) cached.tags = next;
-      deps.setTags(id, next);
+      const on = action !== 'remove';
+      deps.putTag(id, label, on);
+      // What was read of it, or is on its way, was asked for before: it takes this change and no other.
+      void bases.get(id)?.answer.then((conv) => { if (conv) conv.tags = tagsWith(conv.tags ?? [], label, on); }, () => {});
       return { ok: true, error: '' };
     } catch (e) {
       if (e instanceof Refusal && e.status === 403) return { ok: false, error: barredBy('This sign-in does not permit tagging.', e.message) };
@@ -355,7 +361,7 @@ export function makeReader(deps: Deps) {
 
   /** Its log has grown: ask again for all of it but the blocks whose turns are over. */
   const forget = (id: string): void => {
-    void bases.get(id)?.then((conv) => {
+    void bases.get(id)?.answer.then((conv) => {
       const open = Math.max(0, (Array.isArray(conv?.turns) ? conv.turns.length : 0) - 1);
       for (const key of blocks.keys()) if (key.startsWith(`${id}:`) && Number(key.slice(id.length + 1)) + BLOCK > open) blocks.delete(key);
     }, () => {});
@@ -378,7 +384,7 @@ export function makeReader(deps: Deps) {
   return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget, renew, drop };
 }
 
-const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
+const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, putTag, tagsSince, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
 export const dropReader: (ids: readonly string[]) => void = reader.drop;
 export const renewReader: (id: string) => Promise<void> = reader.renew;

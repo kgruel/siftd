@@ -719,6 +719,7 @@ component App
   action takeThem
     sel = -1
     takeNews()
+    refresh script
     toTop()
   action keepCount
     counted = sieve.total

@@ -46,7 +46,7 @@ const nowhere = async () => ({ moments: [], words: [], best: -1, all: true, near
 function readerOf(known: readonly Conversation[]) {
   const made = makeReader({
     getJson: async (path) => ({ conversation: detail(ALL.find((c) => path.includes(`/${c.id}?`))!) }) as never, postJson: async () => ({}) as never,
-    findConversation: async (id) => known.find((c) => c.id === id), setTags: () => {}, oreOf, soughtIn: nowhere, passageIn: nowhere,
+    findConversation: async (id) => known.find((c) => c.id === id), putTag: () => {}, tagsSince: () => () => undefined, oreOf, soughtIn: nowhere, passageIn: nowhere,
   });
   return async (id: string) => (await made.transcript([id, '', 0, 8, 'UTC', '', '', '', 0], none, none, none)).title;
 }

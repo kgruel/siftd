@@ -22,7 +22,7 @@ const plain = (n: number) => Array.from({ length: n }, (_, i) => ({
 
 function setup(total = 8, over: Partial<Deps> = {}) {
   const log: string[] = [];
-  const written: [string, string[]][] = [];
+  const written: [string, string, boolean][] = [];
   const posts: unknown[] = [];
   const deps: Deps = {
     async getJson(path: string) {
@@ -62,7 +62,8 @@ function setup(total = 8, over: Partial<Deps> = {}) {
     async findConversation(id: string) {
       return id === 'c1' ? { id, workspace: '/w/siftd', name: 'siftd', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', title: '', stem: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
     },
-    setTags: (id, tags) => { written.push([id, tags]); },
+    putTag: (id, tag, on) => { written.push([id, tag, on]); },
+    tagsSince: () => () => undefined,
     oreOf: (v) => `ore.${v}`,
     soughtIn: async () => NOTHING,
     passageIn: async () => NOTHING,
@@ -328,11 +329,11 @@ test('tag applies, removes and updates the caches', async () => {
   await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0]);
   expect(await reader.tag(['c1', ' keep ', 'apply'])).toEqual({ ok: true, error: '' });
   expect(posts[0]).toEqual(['/api/v1/tag', { action: 'apply', tags: ['keep'], entity_type: 'conversation', entity_id: 'c1' }]);
-  expect(written[0]).toEqual(['c1', ['review', 'keep']]);
+  expect(written[0]).toEqual(['c1', 'keep', true]);
   expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags.map((t) => t.name)).toEqual(['review', 'keep']);
   expect(await reader.tag(['c1', 'review', 'remove'])).toEqual({ ok: true, error: '' });
   expect(posts[1]).toEqual(['/api/v1/tag', { action: 'remove', tags: ['review'], entity_type: 'conversation', entity_id: 'c1' }]);
-  expect(written[1]).toEqual(['c1', ['keep']]);
+  expect(written[1]).toEqual(['c1', 'review', false]);
   expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags.map((t) => t.name)).toEqual(['keep']);
 });
 
@@ -344,7 +345,26 @@ test('a tag of its project comes off this conversation, and is the project\'s ag
   await reader.tag(['c1', 'client', 'remove']);
   expect(await worn()).toEqual([['mine', false, '']]);
   await reader.tag(['c1', 'client', 'apply']);
-  expect([await worn(), written]).toEqual([[['mine', false, ''], ['client', true, 'from siftd']], [['c1', ['mine']], ['c1', ['mine', 'client']]]]);
+  expect([await worn(), written]).toEqual([[['mine', false, ''], ['client', true, 'from siftd']], [['c1', 'client', false], ['c1', 'client', true]]]);
+});
+
+test('a conversation asked for by another of its names is known by its own once it comes, unless it was forgotten on its way', async () => {
+  const gates: PromiseWithResolvers<void>[] = [], asked: string[] = [];
+  const { reader } = setup(1, { getJson: async (path: string) => {
+    const n = asked.push(path.match(/conversations\/(\w+)/)![1]!), gate = Promise.withResolvers<void>(); gates.push(gate); await gate.promise;
+    return { conversation: { id: 'c1', project: `as of ask ${n}`, tags: [], turns: [] } } as any;
+  } });
+  const project = async (id: string) => (await reader.base(id)).project;
+  const first = project('c'); gates[0]!.resolve();
+  expect([await first, await project('c1'), asked]).toEqual(['as of ask 1', 'as of ask 1', ['c']]);
+  // Something was said of its project, while it was on its way: what comes of the first ask is nobody's.
+  const forgotten = setup(1, { getJson: async (path: string) => {
+    const n = asked.push(path.match(/conversations\/(\w+)/)![1]!) - 1, gate = Promise.withResolvers<void>(); gates.push(gate); await gate.promise;
+    return { conversation: { id: 'c1', project: `as of ask ${n}`, tags: [], turns: [] } } as any;
+  } }).reader;
+  const old = forgotten.base('c'), anew = forgotten.renew('c');
+  gates[1]!.resolve(); await old; gates[2]!.resolve(); await anew;
+  expect([(await forgotten.base('c')).project, (await forgotten.base('c1')).project]).toEqual(['as of ask 2', 'as of ask 2']);
 });
 
 test('tag refusals are replies, never throws; empty names are not asked', async () => {

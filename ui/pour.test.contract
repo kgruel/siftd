@@ -83,6 +83,38 @@ test "under a hand nothing moves: the hopper says how many wait, and a press let
   expect tree missing "news"
   request POST "/__fixture" {"n": 0}
 
+test "a tag put on while newer conversations wait is still on once they are let in, and one that somebody else put on is there too"
+  at "/c/01B"
+  clock data
+  clock settle
+  request POST "/__fixture" {"n": 3}
+  request POST "/api/v1/tag" {"action": "apply", "tags": ["seen"], "entity_type": "conversation", "entity_id": "01B"}
+  clock +20100
+  clock data
+  expect text "news-count" == "3"
+  tap "label-open"
+  type "label-field" "keep"
+  type "label-field" key "Enter"
+  clock data
+  expect tree has "label-keep"
+  expect tree missing "label-seen"
+  expect text "news-count" == "3"
+  tap "news"
+  clock data
+  expect tree missing "news"
+  expect tree has "label-keep"
+  expect tree has "label-seen"
+  type "field" "tag:=keep tag:=seen"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "1"
+  tap "unlabel-keep"
+  clock data
+  tap "unlabel-seen"
+  clock data
+  expect text "kept" == "0"
+  request POST "/__fixture" {"n": 0}
+
 test "a later ask that fails leaves the last answer up and says so; a press asks again"
   clock data
   request POST "/__fault" {"list": "fail"}
