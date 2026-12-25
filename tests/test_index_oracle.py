@@ -2265,7 +2265,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 st.sampled_from([*TAGS, "team"]),
                 st.sampled_from(ANN_DEVICES),
                 st.sampled_from(["normal", "normal", "equal", "skewed_future"]),
-                st.booleans(),
             ),
             min_size=1,
             max_size=3,
@@ -2273,12 +2272,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         sync_now=st.sampled_from([True, True, False]),
     )
     def people_speak_of_projects(
-        self, lines: list[tuple[int | str, str | None, str, str, str, bool]], sync_now: bool
+        self, lines: list[tuple[int | str, str | None, str, str, str]], sync_now: bool
     ) -> None:
         """That a conversation, a folder or an address is in a project, or a project is tagged; or not any more. On any
-        device, whose clock may be years ahead or stand still. Or an agent says the first of these. Nothing is read
-        again for it, and nothing made anew."""
-        for about, project, tag, device, clock, by_agent in lines:
+        device, whose clock may be years ahead or stand still. Nothing is read again for it, and nothing made anew."""
+        for about, project, tag, device, clock in lines:
             seq = self._bump_seq()
             at = {"skewed_future": "2099-01-01T00:00:00.000000Z", "equal": "2025-06-15T12:00:00.000000Z"}.get(
                 clock, f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
@@ -2288,8 +2286,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 state: Literal["present", "absent"] = "absent" if project is None else "present"
                 line = AnnotationEvent(target, tag, state, at, f"u-{device}")
             else:
-                by_agent &= target.startswith("session:")
-                line = AnnotationEvent.placing(target, project, at=at, by=f"u-{device}", by_agent=by_agent)
+                line = AnnotationEvent.placing(target, project, at=at, by=f"u-{device}")
             append_annotations(self.here.ann_dir, device, [line])
         self._finish_durable_change(sync_now, only_new=True)
 

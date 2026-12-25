@@ -18,9 +18,9 @@ _DESCRIPTION = (
     "they are known to be in it, its tags, and the folders and repositories that are in it. With conversations, "
     "folders or repositories, say that these are in the project NAME; it need not be there yet. A conversation is in "
     "one project at most. What you say of it counts first, then the nearest folder over where it ran that you say "
-    "something of, then the address of its repository. Where you say nothing, its project is the one an agent said "
-    "over MCP, else its repository, and else a guess: the list says which. `siftd tag --project NAME TAG` tags a "
-    "project, and with it every conversation in it, also those that come later."
+    "something of, then the address of its repository. Where you say nothing, its project is its repository, and else "
+    "a guess: the list says which. `siftd tag --project NAME TAG` tags a project, and with it every conversation in "
+    "it, also those that come later."
 )
 
 

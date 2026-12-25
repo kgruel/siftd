@@ -97,7 +97,6 @@ from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
 from siftd.surface.mcp_server import build_mcp_server  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
-from siftd.surface.projects import say_project_by_agent  # noqa: E402
 from siftd.surface.remote import ASKED_AT_ONCE, HttpSide, Remote, RemoteError  # noqa: E402
 from siftd.surface.sync import pull_from  # noqa: E402
 
@@ -1627,9 +1626,9 @@ def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool, rep
 def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A person says of one of two in a folder that it is another project's. Each is listed, counted and filtered by its
-    own, at once, in an index that follows and in one made anew; and a server for one of the projects gets that one. One
-    whose project is a guess, or what an agent says, is listed with it, and goes to nobody until a person says so."""
+    """A person says of one of two in a folder that it is another project's, and an agent says it over MCP of a third.
+    Each is listed, counted and filtered by its own, at once, in an index that follows and in one made anew; and a
+    server for one of the projects gets its own. One whose project is a guess is listed with it, and goes to nobody."""
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
     siftd, ids = functools.partial(_siftd_of, tmp_path), {}
 
@@ -1644,14 +1643,16 @@ def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
     capture("one", "/code/api")
     capture("two", "/code/api")
     capture("maybe", "/gone/api", git=False)
-    capture("talked-into", "/code/notes")
+    capture("four", "/code/notes")
     ingest = "ingest", "--skip-capture", "--no-atlas"
-    assert siftd("laptop", *ingest)[0] == 0 and in_project().pop("talked-into") == "notes"
+    assert siftd("laptop", *ingest)[0] == 0 and in_project()["four"] == "notes"
     named, at = {sid: one for one, sid in ids.items()}, tmp_path / "laptop"
     assert siftd("laptop", "project", "diary", named["two"])[0] == 0
-    ctx = CallContext(at / "index.db", at / "vault", at / "tags", at / "vectors", device="laptop")
-    assert say_project_by_agent(ctx, named["talked-into"], "api").data["changed"] == 1
-    expected: dict[str, str | None] = {"one": "api", "two": "diary", "maybe": "api", "talked-into": "api"}
+    mcp = build_mcp_server(
+        index_path=at / "index.db", vault_dir=at / "vault", annotations_dir=at / "tags", device="laptop"
+    )
+    anyio.run(mcp.call_tool, "say_project", {"id": named["four"], "project": "api"})
+    expected: dict[str, str | None] = {"one": "api", "two": "diary", "maybe": "api", "four": "api"}
     for step in ((), ingest, ("rebuild", "--no-atlas")):
         if step == ingest:  # it follows for what is new, by the same rule
             capture("three", "/code/api")
@@ -1665,24 +1666,17 @@ def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
 
     with TestClient(app=app) as client:
         monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
-        kept = tmp_path / "hub" / "accounts"
-        for project, sent, guessed in (("diary", {"two"}, 0), ("api", {"one", "three"}, 2)):
+        for project, sent, guessed in (("diary", {"two"}, 0), ("api", {"one", "three", "four"}, 1)):
             token = _mint_jwt(f"for-{project}", scopes="siftd:write")
             remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["{project}"]\n'
             (tmp_path / "config.toml").write_text(f'{remote}[auth]\ntoken = "{token}"\n')
             told = json.loads(siftd("laptop", "db", "push", "hub", "--json")[1])
             assert (told["sessions"], len(told["held_back"]["guessed"])) == (len(sent), guessed)
-            there = Reader(account_dirs(kept, f"for-{project}")[0])
+            there = Reader(account_dirs(tmp_path / "hub" / "accounts", f"for-{project}")[0])
             text = b"".join(
                 line.data or b"" for at in there.sources() if "facts" not in at.source for line in there.lines(at)
             )
             assert {sid for sid in expected if f"WORDS-OF-{sid}".encode() in text} == sent
-        assert not any(b"by-agent" in tags.read_bytes() for tags in kept.rglob("*.jsonl"))
-        told = siftd("laptop", "db", "push", "hub", "--dry-run")[1]
-        assert "  api: 1 conversation, said by an agent, and by no person\n    /code/notes\n" in told
-        assert f"      {named['talked-into']}  WORDS-OF-talked-into\n" in told
-        assert siftd("laptop", "project", "api", named["talked-into"])[0] == 0
-        assert json.loads(siftd("laptop", "db", "push", "hub", "--json")[1])["sessions"] == 1
 
 
 def test_wherever_a_conversation_is_named_so_is_the_server_that_alone_vouches_for_it(tmp_path: Path) -> None:
