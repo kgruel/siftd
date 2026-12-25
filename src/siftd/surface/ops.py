@@ -37,8 +37,8 @@ from rawcask import Address, Vault, VaultError
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.capture.exchange import Store
+from siftd.config import auth_config, embeds_new, harnesses
 from siftd.config import device_name as default_device_name
-from siftd.config import embeds_new, harnesses
 from siftd.ids import parse_session_ref
 from siftd.index import (
     EmbedderConfigError,
@@ -297,6 +297,13 @@ def _of_vectors(res: idx_rebuild.RebuildResult) -> Iterator[Remainder]:
         yield Remainder(kind="embed-refused", note=note, count=refused)
 
 
+def begin_accounts(ctx: CallContext) -> None:
+    """Make the folder of the accounts, on a server with sign-in that has none yet. An index is over accounts where it
+    is: without it, everything that people had pushed to this server up to siftd 0.17 would be taken for its own."""
+    if ctx.accounts_dir is not None and auth_config(ctx.config_path) and not ctx.accounts_dir.is_dir():
+        ctx.accounts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
 def _run_rebuild(
     ctx: CallContext,
     *,
@@ -306,6 +313,7 @@ def _run_rebuild(
     incremental: bool = False,
     survey: bool = False,
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
+    begin_accounts(ctx)
     unreadable: dict[str, str] = {}
     remainders = tuple(_spread_erasures(ctx, unreadable))
     embedder: Embedder | None = None

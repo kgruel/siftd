@@ -97,7 +97,16 @@ from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
 from siftd.keys import KEYS, dotted, key_for, misread, parts_of, unknown_keys
-from siftd.paths import account_dirs, config_file, credential_file, data_dir, log_file, pricing_override_file, vault_dir
+from siftd.paths import (
+    account_dirs,
+    config_file,
+    credential_file,
+    data_dir,
+    list_accounts,
+    log_file,
+    pricing_override_file,
+    vault_dir,
+)
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.pricing import load_pricing_reference
@@ -2274,6 +2283,35 @@ def test_siftd_db_import_on_a_server_says_whose_it_could_not_take(
     assert {place.name for place in accounts.iterdir()} == {"alice", "bob"}
     sources = {name: Reader(account_dirs(accounts, name)[0]).sources(prefix="siftd.db/") for name in ("alice", "bob")}
     assert {name: len([*found]) for name, found in sources.items()} == {"alice": 4, "bob": 2}
+
+
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_an_upgraded_server_knows_whose_its_conversations_are_before_it_ever_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: bool
+) -> None:
+    """Whoever upgrades it takes the old database in with the same two commands as on any machine, and `siftd serve`
+    comes after that. Where nobody signs in, all is of one person, and there are no accounts."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("SIFTD_DEVICE", raising=False)
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths, config = [f"{flag}={tmp_path / name}" for flag, name in named.items()], tmp_path / "config/siftd/config.toml"
+    build_rich_v16_db(tmp_path / "siftd.db")
+    config.parent.mkdir(parents=True)
+    auth = '[serve.auth]\nstatic_token = "x"\nread_scopes = "everyone"\n' if sign_in else ""
+    config.write_text(auth)
+    assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet")[0] == 0
+    if sign_in:
+        code, _, err = _siftd(*paths, "db", "import")
+        assert code != 0 and "needs a name that stays" in err and not (tmp_path / "vault").exists()
+        config.write_text(f'{auth}[device]\nname = "hub"\n')
+    assert _siftd(*paths, "db", "import", "--quiet")[0] == 0
+    listed = json.loads(_siftd(*paths, "query", "-n", "0", "--json")[1])["conversations"]
+    owners = {"alice", "bob"} if sign_in else {None}
+    assert {row.get("owner") for row in listed} == owners
+    accounts = tmp_path / "accounts"
+    assert (set(list_accounts(accounts)[0]) or {None}) == owners and accounts.is_dir() is sign_in
+    assert (tmp_path / "vault").exists() is not sign_in
 
 
 _HOME = '[sync.remotes.home]\npath = "https://home.example"\n'

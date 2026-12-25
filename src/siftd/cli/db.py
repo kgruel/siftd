@@ -14,10 +14,11 @@ from rawcask import VaultError
 
 from siftd.capture.exchange import Diverged, source_of
 from siftd.cli.progress import Line
+from siftd.config import lacks_a_name
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
-from siftd.surface.importing import OldImport, import_old_database
+from siftd.surface.importing import CannotImport, OldImport, import_old_database
 from siftd.surface.ops import CallContext
 from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
@@ -166,6 +167,8 @@ def _not_one_history(remote: str, ctx: CallContext) -> str:
 
 
 def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    if unnamed := lacks_a_name(ns.device, path=ctx.config_path):
+        raise CannotImport(unnamed)
     done = import_old_database(ctx, dry_run=ns.dry_run)
     stay = [
         Remainder(

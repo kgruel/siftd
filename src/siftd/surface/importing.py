@@ -49,7 +49,7 @@ from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old
 from siftd.paths import list_accounts
 from siftd.progress import Step, each
 from siftd.surface.backup import MARKER, in_backup
-from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.ops import CallContext, begin_accounts, update_index_of
 
 _NO_FILE_NAME = "an id that is too long for the name of a file"
 _SAYS_MORE = "it says more there than in what was imported before"
@@ -99,6 +99,7 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
         accounts_dir=ctx.accounts_dir,
         legacy_db=legacy_db,
     )
+    begin_accounts(ctx)
     require_none_newer(ctx.index_path)
     shares = None
     if get_index_state(ctx.index_path).standing == "current":

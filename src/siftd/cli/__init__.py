@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import os
 import re
 import signal
@@ -31,7 +30,7 @@ from siftd.cli import project as cli_project
 from siftd.cli import tag as cli_tag
 from siftd.cli.progress import Line, looks_on
 from siftd.config import auth_config as load_auth_config
-from siftd.config import embeds_new, given_device_name, harnesses
+from siftd.config import embeds_new, harnesses, lacks_a_name
 from siftd.config import serve_config as load_serve_config
 from siftd.index import (
     IndexBusyError,
@@ -59,7 +58,7 @@ from siftd.surface import journal
 from siftd.surface.backup import in_backup
 from siftd.surface.doctor import no_such_keys
 from siftd.surface.mcp_server import run_mcp_stdio
-from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context
+from siftd.surface.ops import CallContext, begin_accounts, build_faces, changes_the_archive, default_call_context
 from siftd.surface.outline import render_show
 from siftd.surface.render import (
     emit,
@@ -409,12 +408,8 @@ def _run_serve(
             validate_auth_config(auth_cfg)
         except ValueError as exc:
             problems.append(str(exc))
-        if given_device_name(ns.device, path=ctx.config_path) is None:
-            problems.append(
-                "a server with sign-in needs a name that stays. What is tagged and erased on it is kept under that "
-                f"name, and says who did it only while the server still has it; now it would be the host name, "
-                f"{ctx.device!r}. Write name = {json.dumps(ctx.device)} under [device], or another, and keep it"
-            )
+        if unnamed := lacks_a_name(ns.device, path=ctx.config_path):
+            problems.append(unnamed)
     hosts: tuple[str, ...] = ()
     try:
         hosts = configured_hosts(cfg.get("hosts"))
@@ -477,9 +472,8 @@ def _run_serve(
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)
         return 2
-    if auth_cfg and ctx.accounts_dir is not None:
-        # Before anybody can tag: a tag set while there are no accounts stays behind when its session is somebody's.
-        ctx.accounts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if auth_cfg:  # Before anybody can tag: a tag set while there are no accounts stays behind when it is somebody's.
+        begin_accounts(ctx)
 
     if ui_dir is None:
         stderr.write(f"{NO_PAGE}\n")
