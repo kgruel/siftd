@@ -642,6 +642,9 @@ conversations.
   sight, it is still the one. While the module holds a match, or the address's turn, in its place
   as the text is set, a scroll is its own and says nothing. A turn not yet fetched, or with too
   little laid under it, is gone to again when there is more (`xrayPending`).
+- **A turn has one number.** It is siftd's own, which begins at 0: in the column of turns, the X-Ray, the
+  files and the sidetracks, in the address (`t=`), in what `REF` copies, and in what `siftd show`, an
+  export and the API say. Somebody who reads "turn 10" here and tells an agent so is understood.
 - **`t=` is where a conversation is opened, not where it is.** Until you go anywhere it stands
   there (`byAddress`), laid round that turn and at none of the matches; what an action writes after
   that (`turnSet`) is what counts, and the address follows it, by `replace`, in the entry the

@@ -65,7 +65,7 @@ test "back from an agent, a session is at the turn its address names, with the l
   type "reader-scroll" key "j"
   type "reader-scroll" key "j"
   clock +500
-  expect state placeWord == "3"
+  expect state placeWord == "2"
   tap "fold-t2-0"
   clock data
   tap "call-in-t2-1"
@@ -87,7 +87,7 @@ test "back from an agent, a session is at the turn its address names, with the l
   expect state turnAt == 2
   expect state show == "t2-0"
   clock +500
-  expect state placeWord == "3"
+  expect state placeWord == "2"
   expect tree has "call-agent"
 
 test "a swarm's paper sums what it sent, and its rows go by time, by cost or by failed calls"

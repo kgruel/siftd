@@ -361,10 +361,11 @@ component App
   derive standing = script.id == openId ? script.matches.at(script.matchAt) : none
   derive matchTurn = match standing { case some(m) => m.turn, case none => -1 }
   derive matchCall = match standing { case some(m) => m.call, case none => "" }
-  // The turn the address names (`t=19`), counted from 0; -1 for none. Until the reader goes anywhere in it, a
+  // The turn the address names (`t=19`); -1 for none. Every turn has the number here that siftd has for it, and those
+  // begin at 0. Until the reader goes anywhere in it, a
   // conversation stands there, laid round that turn as round a match, and at none of the sift's matches.
   derive placeWord = searchParam(top(nav), "t")
-  derive addressed = match parseNumber(placeWord) { case some(n) => reading and n >= 1 ? floor(n) - 1 : -1, case none => -1 }
+  derive addressed = match parseNumber(placeWord) { case some(n) => reading and n >= 0 ? floor(n) : -1, case none => -1 }
   derive byAddress = turnSet < 0 and addressed >= 0
   derive matchAsked = byAddress and matchSet == "" ? "-" : matchSet
   // Opened with nowhere named, it is at the first turn somebody spoke in: those before it are one folded line.
@@ -384,7 +385,7 @@ component App
   derive seekAt = script.id != openId ? "" : goal != "" ? goal : script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : byAddress and turnNow > 0 ? `turn-${turnNow}` : ""
   // What the address should say: nothing while the reader is where the sift opened it, or at a running one's foot, where
   // it opens again by itself.
-  derive place = turnSet < 0 ? placeWord : footFor == openId and runs ? "" : `${turnNow + 1}`
+  derive place = turnSet < 0 ? placeWord : footFor == openId and runs ? "" : `${turnNow}`
 
   // The corpus the page shows is one edition of it, whole. `pour` asks whether there is a newer one (lib/corpus.ts);
   // `edition` is the newest this view takes. The last total this browser saw sizes the bar and the hopper until the
@@ -1081,7 +1082,7 @@ component App
       if byAddress or windowed or (landed and readFrom < matchTurn - 1)
         windowTo(readFrom, readTo)
       turnSet = i
-      nav = replace(nav, path("conv", openId) + withPlace(query, `${i + 1}`))
+      nav = replace(nav, path("conv", openId) + withPlace(query, `${i}`))
   // A link may name a conversation otherwise than siftd does. Once it has answered, the address says its own id, in the
   // same entry and at the same place; all else here goes by that one.
   task named when reading and script.asked == openId and script.id != openId key=script.asked
@@ -1156,7 +1157,7 @@ component App
   action save
     givenFor = openId
     send giving = saved(openId)
-  // The line an agent reads it with. At a turn past the first, that turn: `siftd show` counts them from 0.
+  // The line an agent reads it with. At a turn past the first, that turn.
   derive refLine = turnNow > 0 and not (turnSet < 0 and not byAddress and matchTurn < 0) ? `siftd show ${openId} --at-turn ${turnNow}` : `siftd show ${openId}`
   derive nothingGiven = Given(line="", said="", label="")
   derive given = match giving { case some(g) => givenFor == openId ? g : nothingGiven, case none => nothingGiven }
