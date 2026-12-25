@@ -1322,6 +1322,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         for whose in (None, *self.erased_in):
             self._is_kept_as_it_reads(whose)
         names = {MARKER, "vault", "annotations", "accounts"}
+        if self.read_in_place and (noted := target / "vault-incoming").exists():  # what an ingest there owed
+            names.add(noted.name)
+            assert not [*noted.iterdir()]
         assert {path.name for path in target.iterdir()} <= names
 
         held = {path: path.stat().st_ino for path in target.rglob("*.*")}
