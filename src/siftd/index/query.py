@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from ftsvec import Embedder, Hit, Role, VectorStore, matches, parse_query, search
+from ftsvec import Embedder, EmbedderUnavailable, Hit, Role, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
@@ -75,6 +75,7 @@ from siftd.index.changes import (
     source_fingerprints_from_state,
     split_source_key,
 )
+from siftd.index.embedder import HOW_TO_SET_UP, EmbedderConfigError
 from siftd.index.fingerprints import (
     UnreadableAccount,
     compute_build_stamp,
@@ -86,6 +87,7 @@ from siftd.index.fingerprints import (
 )
 from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
+from siftd.index.rebuild import docs_without_vectors, refused_texts
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
@@ -164,6 +166,7 @@ class IndexState:
     unread: tuple[UnreadLog, ...] = ()
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
     unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
+    without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
 
 
 def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
@@ -210,6 +213,9 @@ def get_index_state(index_path: Path) -> IndexState:
                 unread=unread_logs(conn),
                 from_old_database=int(meta["from_legacy"]),
                 unpriced=_unpriced_models(conn),
+                without_vectors=len(docs_without_vectors(conn, space, refused_texts(meta)))
+                if (space := meta.get("vectors_space"))
+                else 0,
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
@@ -745,18 +751,27 @@ def _to_read(
     return sorted(said, key=lambda hit: ("searched_siftd" in hit[1], not hit[1].get("all_words", True)))
 
 
-class _AsksOnly:
-    """An embedder to which every question is ``q``.
+class _Asked:
+    """An embedder that has had ``q`` embedded, before the index is read, and answers every question with that.
 
-    Where a search has no word to go by, ftsvec goes by the vectors alone, over everything in scope, and has even a
-    question without words embedded once (its ``DESIGN.md``, "narrow", and ``docs/api.md``, "search"). So one that asks
-    for no word, with this embedder, is a search for ``q`` by its meaning alone."""
+    So whoever writes to the index waits for no slow answer. And where a search has no word to go by, ftsvec goes by the
+    vectors alone, over everything in scope, and has even a question without words embedded once (its ``DESIGN.md``,
+    "narrow", and ``docs/api.md``, "search"): one that asks for no word, with this embedder, is a search for ``q`` by
+    its meaning alone."""
 
     def __init__(self, embedder: Embedder, q: str) -> None:
-        self.identity, self._embedder, self._q = embedder.identity, embedder, q
+        self.identity, self._answer = embedder.identity, embedder.embed([q], "query")
 
     def embed(self, texts: Sequence[str], role: Role) -> Any:
-        return self._embedder.embed([self._q] if role == "query" else texts, role)
+        return self._answer
+
+
+# Why a search went by the words alone though it can ask for the meaning.
+_NO_VECTORS = "no conversation is ready for search by meaning yet: `siftd ingest --embed` says why, or makes them so"
+_ANOTHER_LENGTH = (
+    "the model gives vectors of another length now than those in the index: set the model that made them, or delete "
+    "the folder of the vectors and run `siftd rebuild --embed`"
+)
 
 
 def search_index(
@@ -787,7 +802,7 @@ def search_index(
 
     ``mode``: "fts" goes by the words of ``q``, "semantic" by its meaning (:class:`_AsksOnly`), "hybrid" by both, each
     ranked by itself and then joined. "auto" finds by the words and puts what it found in order by the meaning, or by
-    the words where no meaning can be had.
+    the words where no meaning can be had; ``by_words_as`` says then why not, unless nothing was set up for it.
 
     ``to_read`` is for whoever reads the answer as it is, as an agent does, and not on a page that asks further. What
     was found in a turn that itself searched siftd (:func:`is_search_of_siftd`) comes behind everything else, so that it
@@ -804,17 +819,25 @@ def search_index(
         return _search_names(index_path, q, view=view, n=n)
     store: VectorStore | None = None
     words, fusion = q, "rrf" if mode == "hybrid" else "narrow"
+    why: str | None = None
     if mode != "fts":
         if vectors_dir is not None and embedder is not None:
-            if mode == "semantic":
-                words, embedder = "", _AsksOnly(embedder, q)
             store = VectorStore(vectors_dir, embedder)
+            try:
+                if q.strip() and store.dir.exists() and index_path.is_file():  # else there is nothing to find with it
+                    store = VectorStore(vectors_dir, _Asked(embedder, q))
+                    words = "" if mode == "semantic" else q
+            except EmbedderConfigError as exc:
+                if mode != "auto":
+                    raise
+                store, why = None, str(exc)
+            except EmbedderUnavailable as exc:
+                if mode != "auto":
+                    raise IndexUnavailableError(f"search by meaning cannot be had now: {exc}") from None
+                store, why = None, str(exc)
         elif mode in ("hybrid", "semantic"):
             if embedder is None:
-                raise ValueError(
-                    f"mode {mode!r} requires configured embeddings; run 'siftd install embed-local', "
-                    "'siftd config set embed.backend fastembed', then 'siftd rebuild'"
-                )
+                raise ValueError(f"mode {mode!r} requires configured embeddings. Set it up with {HOW_TO_SET_UP}")
             raise ValueError(f"mode {mode!r} requires a vectors directory")
 
     with ro_connection(index_path) as conn:
@@ -846,25 +869,27 @@ def search_index(
             }
         search_idx = SearchIndex(conn)
         wanted = 2 * n if to_read else n
-        hits, rem = search(search_idx, words, n=wanted, scope=scope, store=store, fusion=fusion)
-        if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
-            if rem.reason == "embedder-unavailable":
-                raise IndexUnavailableError(
-                    "embedding model is unavailable; local weights may not be cached, run 'siftd rebuild'"
-                )
-            if rem.reason == "no-vectors":
-                has_chunks = (
-                    search_idx.present and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
-                )
-                if has_chunks:
-                    raise ValueError(
-                        f"mode {mode!r} requires built embeddings for the configured model; run 'siftd rebuild'"
-                    )
+        try:
+            hits, rem = search(search_idx, words, n=wanted, scope=scope, store=store, fusion=fusion)
+        except ValueError:
+            if store is None:
+                raise
+            if mode != "auto":
+                raise ValueError(f"mode {mode!r}: {_ANOTHER_LENGTH}") from None
+            why = _ANOTHER_LENGTH
+            hits, rem = search(search_idx, words, n=wanted, scope=scope, store=None, fusion=fusion)
+        has_text = search_idx.present and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
+        if rem.reason == "no-vectors" and has_text:
+            if mode != "auto":
+                raise ValueError(f"mode {mode!r}: {_NO_VECTORS}")
+            why = _NO_VECTORS
+        because = {"by_words_as": why} if why is not None else {}
         executed = "semantic" if mode == "semantic" else "hybrid" if rem.engine == "hybrid" else "fts"
         if not hits:
             return {
                 "mode": executed,
                 "view": view,
+                **because,
                 "n_skipped": 0,
                 "empty_reason": "no matches",
                 "result_count": 0,
@@ -920,6 +945,7 @@ def search_index(
         return {
             "mode": executed,
             "view": view,
+            **because,
             "n_skipped": 0,
             "empty_reason": None,
             "result_count": len(rows_out),

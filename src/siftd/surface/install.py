@@ -116,7 +116,8 @@ def _pipx(name: str, metadata: Mapping[str, Any]) -> Install:
 def _homebrew() -> Install:
     why = (
         "Homebrew makes the environment of siftd anew at each upgrade, and what was added to it is gone. "
-        "Ollama needs nothing added (embed.backend = 'ollama'); or install siftd with uv and not with Homebrew"
+        "Ollama and the providers need nothing added (`siftd config keys` names them, at embed.backend); or install "
+        "siftd with uv and not with Homebrew"
     )
     return Install(
         "with Homebrew",

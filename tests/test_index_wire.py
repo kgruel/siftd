@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import email.utils
+import gzip
 import hashlib
 import json
 import re
@@ -11,23 +13,31 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import harnesslog
 import numpy as np
 import pytest
-from ftsvec import EmbedderUnavailable
+from ftsvec import Chunk, EmbedderUnavailable, Unit, VectorStore, doc_vectors
+from ftsvec import Index as SearchIndex
+from ftsvec.keys import chunk_key
 from harnesslog.decoders import HARNESSES, claude_code
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
+from hypothesis import HealthCheck, event, given, settings
+from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import ConceptStubEmbedder
+from verify.helpers import ConceptStubEmbedder, EmbeddingServer, free_port
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import capture_source, erase_source
@@ -40,7 +50,10 @@ from siftd.index.embedder import (
     EmbedderExtraMissingError,
     EmbedderSettings,
     FastEmbedder,
+    Making,
+    RemoteEmbedder,
     SearchEmbedder,
+    presets,
     resolve_embedder,
     resolve_search_embedder,
 )
@@ -63,7 +76,7 @@ from siftd.index.query import (
     resolve_session_id,
     search_index,
 )
-from siftd.index.rebuild import rebuild_index
+from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.tags import TagFilter
@@ -413,10 +426,10 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
     ]
 
     sid_map: dict[str, str] = {"vault_cc": cc_sid}
-    for idx, (ext, st, en, ws, mod, topic, files, sh, par, lkind, open_t, pre, empty_t) in enumerate(topics, start=1):
+    for idx, (ext, at, en, ws, mod, topic, files, sh, par, lkind, open_t, pre, empty_t) in enumerate(topics, start=1):
         conv = _make_conv(
             ext,
-            started_at=st,
+            started_at=at,
             ended_at=en,
             workspace=ws,
             model=mod,
@@ -439,7 +452,7 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
                 conversation=conv,
                 git_remote=f"git@github.com:org/{ws.rsplit('/', 1)[-1]}.git",
                 owners=("alice",),
-                user_tags=(LegacyTag(name=f"topic:group{1 if idx <= 4 else 2}", applied_at=st),),
+                user_tags=(LegacyTag(name=f"topic:group{1 if idx <= 4 else 2}", applied_at=at),),
                 event_legacy_ids={
                     ("prompt", 0): f"01EV_P0_{idx:02d}",
                     ("response", 0): f"01EV_R0_{idx:02d}",
@@ -1194,7 +1207,7 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
 
     atlas = get_atlas(idx)
     assert atlas["status"] == "no_index"
-    assert atlas["hint"] == "siftd config set embed.backend fastembed && siftd rebuild"
+    assert "embed.backend to fastembed, ollama or a provider" in atlas["hint"] and "siftd rebuild" in atlas["hint"]
 
     # Direct callers without embedder or vectors_dir get actionable ValueErrors
     with pytest.raises(ValueError, match="siftd config set embed.backend fastembed"):
@@ -1202,12 +1215,13 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
     with pytest.raises(ValueError, match="vectors directory"):
         search_index(idx, "sqlite", mode="hybrid", embedder=_StubEmbedder(), vectors_dir=None)
 
-    # Chunks exist, vectors never built: semantic/hybrid raise ValueError mentioning rebuild; auto degrades to FTS
+    # Chunks exist, vectors never built: semantic/hybrid raise ValueError saying what makes them; auto degrades to FTS
     for mode in ("semantic", "hybrid"):
-        with pytest.raises(ValueError, match="siftd rebuild"):
+        with pytest.raises(ValueError, match="siftd ingest --embed"):
             search_index(idx, "sqlite", mode=mode, vectors_dir=vec_dir, embedder=_StubEmbedder())
     auto_fallback = search_index(idx, "sqlite", mode="auto", vectors_dir=vec_dir, embedder=_StubEmbedder())
     assert auto_fallback["mode"] == "fts" and auto_fallback["result_count"] >= 1
+    assert "siftd ingest --embed" in auto_fallback["by_words_as"]
 
     # Vectors built, embedder fails with EmbedderUnavailable at query time:
     # semantic/hybrid -> IndexUnavailableError (slash-free), auto -> degrades to FTS
@@ -1223,11 +1237,12 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
                 embedder=failing_emb,
             )
         msg = str(exc_unavail.value)
-        assert "siftd rebuild" in msg and "/" not in msg and "\\" not in msg
+        assert "local weights missing" in msg and "/" not in msg and "\\" not in msg
     auto_unavail = search_index(
         env_emb["index_path"], "kubernetes", mode="auto", vectors_dir=env_emb["vec_dir"], embedder=failing_emb
     )
     assert auto_unavail["mode"] == "fts" and auto_unavail["result_count"] >= 1
+    assert auto_unavail["by_words_as"] == "local weights missing"
 
     # Empty index (0 chunks) with semantic mode returns empty result cleanly instead of raising
     empty_idx = tmp_path / "empty.db"
@@ -2005,3 +2020,469 @@ def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(
         "/w/pile/": {"project": "pile", "git_remote": "github.com/org/bpile"},
         "/w/new": {"project": "new", "git_remote": None},
     }
+
+
+# --- Whoever makes the vectors over HTTP ---------------------------------------------------------------------
+
+TEXTS = tuple(f"lantern {nr} goes out at dusk" for nr in range(9))
+
+
+@pytest.fixture(scope="module")
+def server() -> Iterator[EmbeddingServer]:
+    with EmbeddingServer() as running:
+        yield running
+
+
+@pytest.fixture(autouse=True)
+def at_once() -> Iterator[None]:
+    """No waiting between tries, but as many."""
+    with patch("siftd.index.embedder.WAITS", (0.0, 0.0, 0.0)):
+        yield
+
+
+def _fresh(server: EmbeddingServer, answers: Callable[[int, dict[str, Any]], Any] = lambda _nr, _asked: None) -> None:
+    server.asked.clear()
+    server.paid.clear()
+    server.answers, server.dimension = answers, 8
+
+
+def _remote(server: EmbeddingServer, backend: str = "custom", **said: Any) -> RemoteEmbedder:
+    said = {"model": "m", "base_url": server.url, "api_key": "hush", **said}
+    return RemoteEmbedder.from_settings(EmbedderSettings(backend=backend, **said))
+
+
+_SETTINGS = {
+    "backend": st.sampled_from(sorted(presets())),
+    "base_url": st.sampled_from(["http://127.0.0.1:{}/v1", "http://127.0.0.1:{}/v1/", "HTTP://127.0.0.1:{}/v2"]),
+    "model": st.sampled_from(["m", "voyage-4-lite", "text-embedding-3-small", 'm", "dimensions": "5']),
+    "dimensions": st.sampled_from([None, 5, 6, 1024, 1536]),
+    "document_prefix": st.sampled_from(["", "passage: ", "passage:"]),
+    "query_prefix": st.sampled_from(["", "query: "]),
+    "api_key": st.sampled_from(["one", "two"]),
+}
+
+
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(one=st.fixed_dictionaries(_SETTINGS), other=st.fixed_dictionaries({}, optional=_SETTINGS))
+def test_vectors_are_used_again_where_the_same_would_be_made_and_nowhere_else(
+    server: EmbeddingServer, one: dict[str, Any], other: dict[str, Any]
+) -> None:
+    """Two settings have one identity just when both ask one address the same for a text of a conversation. So another
+    key, another query prefix, or the usual length said aloud costs nobody the vectors there are."""
+    _fresh(server)
+    made = []
+    for said in (one, {**one, **other}):
+        said = {**said, "base_url": said["base_url"].format(server.port)}
+        preset = presets()[said["backend"]]
+        server.dimension = said["dimensions"] or (preset.dimensions if said["model"] == preset.model else None) or 8
+        embedder = RemoteEmbedder.from_settings(EmbedderSettings(**said))
+        assert embedder.embed(["what was said"]).shape == (1, server.dimension)
+        path, headers, body = server.asked[-1]
+        assert headers["Authorization"] == f"Bearer {said['api_key']}" and "encoding_format" not in body
+        made.append((embedder.identity, (path, body)))
+    event("the same" if made[0][1] == made[1][1] else "another")
+    assert (made[0][0] == made[1][0]) == (made[0][1] == made[1][1])
+
+
+@pytest.mark.parametrize(
+    ("backend", "asks_document", "asks_query", "length"),
+    [
+        ("voyage", {"input_type": "document"}, {"input_type": "query"}, "output_dimension"),
+        ("jina", {"task": "retrieval.passage"}, {"task": "retrieval.query"}, "dimensions"),
+        ("openai", {}, {}, "dimensions"),
+        ("gemini", {}, {}, "dimensions"),
+        ("mistral", {}, {}, "output_dimension"),
+        ("ollama", {"input": ["d: x"]}, {"input": ["q: x"]}, "dimensions"),
+        ("custom", {"input": ["d: x"]}, {"input": ["q: x"]}, "dimensions"),
+    ],
+)
+def test_each_is_asked_as_it_takes_it(
+    server: EmbeddingServer, backend: str, asks_document: dict[str, Any], asks_query: dict[str, Any], length: str
+) -> None:
+    """The names that siftd 0.17 found to work with the real services."""
+    _fresh(server)
+    embedder = _remote(server, backend, dimensions=8, document_prefix="d: ", query_prefix="q: ")
+    embedder.embed(["x"], "document")
+    embedder.embed(["x"], "query")
+    common = {"model": "m", "input": ["x"], length: 8}
+    assert [body for _, _, body in server.asked] == [{**common, **asks_document}, {**common, **asks_query}]
+    assert {path for path, _, _ in server.asked} == {"/v1/embeddings"}
+
+
+def test_who_is_sent_texts_and_where_each_usually_is() -> None:
+    hosts = {}
+    for name, preset in presets().items():
+        given = {"model": "m", "api_key": "k", "base_url": preset.base_url or "https://box.lan"}
+        hosts[name] = RemoteEmbedder.from_settings(EmbedderSettings(backend=name, **given)).sends_to
+    assert hosts == {
+        "voyage": "api.voyageai.com",
+        "openai": "api.openai.com",
+        "gemini": "generativelanguage.googleapis.com",
+        "jina": "api.jina.ai",
+        "mistral": "api.mistral.ai",
+        "ollama": None,
+        "custom": "box.lan",
+    }
+    for here in ("http://localhost:1/v1", "http://127.9.0.1/v1", "http://[::1]:80/v1", "http://gpu.localhost"):
+        assert _of_custom(here).sends_to is None
+    for there in (
+        "http://0.0.0.0/v1",
+        "http://192.168.1.4/v1",
+        "https://localhost.example.com",
+        "http://127.0.0.1.nip.io",
+    ):
+        assert _of_custom(there).sends_to == urlsplit(there).hostname
+
+
+def _of_custom(base_url: str) -> RemoteEmbedder:
+    return RemoteEmbedder.from_settings(EmbedderSettings(backend="custom", model="m", base_url=base_url))
+
+
+@pytest.mark.parametrize(
+    ("toml", "names"),
+    [
+        ('backend = "voyage"', "embed.api_key"),
+        ('backend = "ollama"', "embed.model"),
+        ('backend = "custom"\nmodel = "m"', "embed.base_url"),
+        ('backend = "custom"\nmodel = "m"\nbase_url = "box.lan:11434"', "embed.base_url"),
+        ('backend = "custom"\nmodel = "m"\nbase_url = "https://ada:HUSH@box.lan/v1"', "embed.base_url"),
+        ('backend = "custom"\nmodel = "m"\nbase_url = "https://box.lan/v1?key=HUSH"', "embed.base_url"),
+        ('backend = "custom"\nmodel = "m"\nbase_url = "https://box.lan:x/v1"', "embed.base_url"),
+        ('backend = "ollama"\nmodel = "m"\ndimensions = "many"', "embed.dimensions"),
+        ('backend = "ollama"\nmodel = "m"\ndimensions = true', "embed.dimensions"),
+        ('backend = "ollama"\nmodel = "m"\ndimensions = 0', "embed.dimensions"),
+    ],
+)
+def test_what_is_wrong_in_the_config_is_said_by_its_key(tmp_path: Path, toml: str, names: str) -> None:
+    (config := tmp_path / "config.toml").write_text(f"[embed]\n{toml}\n")
+    with pytest.raises(EmbedderConfigError, match=re.escape(names)) as said:
+        resolve_embedder(config)
+    assert "HUSH" not in str(said.value)
+
+
+@pytest.mark.parametrize("length", ["512", '"512"', '" 512 "'])
+def test_a_length_that_the_old_release_wrote_as_text_is_read(tmp_path: Path, length: str) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text(f'[embed]\nbackend = "ollama"\nmodel = "m"\ndimensions = {length}\nquery_prefix = "q: "\n')
+    embedder = resolve_embedder(config)
+    assert embedder is not None and embedder.identity.endswith('/v1 {"dimensions": 512, "model": "m"}')
+
+
+def test_a_key_is_looked_up_when_it_is_needed_and_anew_when_it_was_turned_down(
+    server: EmbeddingServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fresh(server)
+    (tmp_path / "key").write_text("from-a-file\n")
+    monkeypatch.setenv("SOME_KEY", "from-the-environment")
+    for said, shown in (
+        ({"api_key": f"file:{tmp_path}/key"}, "from-a-file"),
+        ({"api_key": "env:SOME_KEY"}, "from-the-environment"),
+        ({"api_key_command": f"echo asked >> {tmp_path}/ran; echo from-a-command"}, "from-a-command"),
+    ):
+        embedder = _remote(server, "openai", **{"api_key": "", **said})
+        assert not (tmp_path / "ran").exists()
+        embedder.embed(["x"])
+        embedder.embed(["x"])
+        assert server.asked[-1][1]["Authorization"] == f"Bearer {shown}"
+    assert (tmp_path / "ran").read_text() == "asked\n"
+
+    server.answers = lambda _nr, _asked: (401, {}, b"")
+    with pytest.raises(EmbedderConfigError, match="embed.api_key"):
+        embedder.embed(["x"])
+    server.answers = lambda _nr, _asked: None
+    embedder.embed(["x"])
+    assert (tmp_path / "ran").read_text() == "asked\nasked\n"
+
+    for said, why in (
+        ({"api_key": "env:NO_SUCH"}, "NO_SUCH is not set"),
+        ({"api_key": f"file:{tmp_path}/none"}, "No such file"),
+        ({"api_key_command": "echo HUSH >&2; exit 3"}, "embed.api_key_command failed"),
+        ({"api_key": "HU SH"}, "embed.api_key has a space"),
+    ):
+        with pytest.raises(EmbedderConfigError, match=why) as wrong:
+            _remote(server, **{"api_key": "", **said}).embed(["x"])
+        assert "HU" not in str(wrong.value)
+
+
+# What a server may answer with that is no good answer; most of it quotes what it was sent.
+_SECRET = "s3cret-k3y"
+_PRIVATE = "what ada said of bob"
+
+
+def _rows(asked: dict[str, Any], rows: list[Any], **more: Any) -> bytes:
+    return json.dumps({"data": [{"index": nr, "embedding": row} for nr, row in enumerate(rows)], **more}).encode()
+
+
+_ANSWERS: dict[str, Callable[[EmbeddingServer, dict[str, Any]], tuple[int, dict[str, str], bytes]]] = {
+    **{f"HTTP {code}": lambda s, a, code=code: (code, {}, _ECHO) for code in (301, 400, 401, 403, 404, 413, 422, 500)},
+    **{f"HTTP {code}": lambda s, a, code=code: (code, {}, _ECHO) for code in (402, 429, 502, 503, 504)},
+    "hangs up": lambda s, a: (0, {}, b""),
+    "a page": lambda s, a: (200, {}, _ECHO),
+    "no rows": lambda s, a: (200, {}, b'{"data": []}'),
+    "a list": lambda s, a: (200, {}, b"[1, 2]"),
+    "nested": lambda s, a: (200, {}, b"[" * 60_000),
+    "text for vectors": lambda s, a: (200, {}, _rows(a, [_PRIVATE for _ in a["input"]])),
+    "one too few": lambda s, a: (200, {}, _rows(a, [s.vector(t) for t in a["input"]][1:])),
+    "one too many": lambda s, a: (200, {}, _rows(a, [s.vector(t) for t in [*a["input"], "more"]])),
+    "one twice": lambda s, a: (200, {}, s.good(a).replace(b'"index": 0', b'"index": 1')),
+    "another length": lambda s, a: (200, {}, _rows(a, [s.vector(t)[:5] for t in a["input"]])),
+    "uneven": lambda s, a: (200, {}, _rows(a, [s.vector(t)[: 8 - (nr == 0)] for nr, t in enumerate(a["input"])])),
+    "empty vectors": lambda s, a: (200, {}, _rows(a, [[] for _ in a["input"]])),
+    "zeros": lambda s, a: (200, {}, _rows(a, [[0.0] * 8 for _ in a["input"]])),
+    "no numbers": lambda s, a: (200, {}, _rows(a, [[float("nan")] * 8 for _ in a["input"]])),
+    "too large": lambda s, a: (200, {}, _rows(a, [[1e39] * 8 for _ in a["input"]])),
+    "endless": lambda s, a: (200, {}, _rows(a, [s.vector(t) for t in a["input"]], pad="x" * 3_000_000)),
+    "packed": lambda s, a: (200, {"Content-Encoding": "gzip"}, gzip.compress(s.good(a))),
+}
+_ECHO = f"Incorrect API key {_SECRET}: cannot embed '{_PRIVATE}'".encode()
+
+
+@settings(max_examples=120, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    after=st.integers(0, 3),
+    then=st.lists(st.sampled_from(sorted(_ANSWERS)), min_size=1, max_size=4),
+    batch=st.integers(1, 4),
+)
+def test_whatever_is_answered_only_what_is_right_is_kept_and_no_message_quotes_anything(
+    server: EmbeddingServer, after: int, then: list[str], batch: int
+) -> None:
+    """The store has for a text what the server gave for that text, or nothing; and no message, nor the exception that
+    is behind it, has a text, the key, or a word of the answer. Where it goes well again, so do the vectors."""
+    private = [f"{_PRIVATE} on day {nr}" for nr in range(5)]
+    bad = iter(then)
+
+    def answers(nr: int, asked: dict[str, Any]) -> tuple[int, dict[str, str], bytes] | None:
+        if nr <= after or (how := next(bad, None)) is None:
+            return None
+        return _ANSWERS[how](server, asked)
+
+    _fresh(server, answers)
+    with tempfile.TemporaryDirectory(prefix="siftd_answers_") as tmp:
+        embedder = _remote(server, api_key=_SECRET, dimensions=8)
+        store = VectorStore(Path(tmp) / "vectors", embedder)
+        embedder.batch = batch
+        (making := Making(store)).make(private)
+        for word in (_SECRET, "s3cret", _PRIVATE, "ada", "Incorrect"):
+            assert word not in f"{making.why} {making.old_vectors_note}"
+        lacks = store.missing(private)
+        assert making.made == len(private) - len(lacks) and (making.why or making.refused or not lacks)
+        _assert_as_given(store, [text for text in private if text not in lacks], server)
+        event(str(making.why).split(" 127.0.0.1 ")[-1])
+
+        _fresh(server)
+        again = Making(VectorStore(Path(tmp) / "vectors", _remote(server, api_key=_SECRET, dimensions=8)))
+        again.make(private)
+        assert again.why is None and server.paid == Counter(lacks)
+        _assert_as_given(store, private, server)
+
+
+def _assert_as_given(store: VectorStore, texts: Sequence[str], server: EmbeddingServer) -> None:
+    index = SearchIndex.ensure_schema(sqlite3.connect(":memory:"))
+    for text in texts:
+        index.put(text, [Unit("u", text)], [Chunk(text, ("u",))])
+    index.embed_missing(store, max_texts=0)
+    held = doc_vectors(index, store)
+    assert held.ids == sorted(texts)
+    for text, vector in zip(held.ids, held.vectors, strict=True):
+        np.testing.assert_allclose(vector, server.vector(text), atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("how", "kind", "says", "requests"),
+    [
+        ("HTTP 401", EmbedderConfigError, "m at 127.0.0.1 does not take the key: see embed.api_key (HTTP 401)", 1),
+        ("HTTP 404", EmbedderConfigError, "m at 127.0.0.1 refuses what siftd asks (HTTP 404): see embed.model", 2),
+        ("HTTP 429", EmbedderUnavailable, "m at 127.0.0.1 wants to be paid, or asked less (HTTP 429)", 4),
+        ("HTTP 503", EmbedderUnavailable, "m at 127.0.0.1 fails (HTTP 503)", 4),
+        ("HTTP 500", EmbedderUnavailable, "m at 127.0.0.1 has an error of its own (HTTP 500)", 4),
+        ("hangs up", EmbedderUnavailable, "m at 127.0.0.1 does not answer (RemoteProtocolError)", 4),
+        ("one too few", EmbedderUnavailable, "m at 127.0.0.1 answers with 1 vectors for 2 texts", 1),
+        ("another length", EmbedderConfigError, "gives vectors of 5 numbers and not of 8: see embed.dimensions", 1),
+        ("zeros", EmbedderUnavailable, "m at 127.0.0.1 gives empty vectors", 2),
+        ("endless", EmbedderUnavailable, "m at 127.0.0.1 answers with far more than the vectors it was asked for", 1),
+    ],
+)
+def test_what_goes_wrong_is_tried_a_little_and_said_in_words_of_siftd_s_own(
+    server: EmbeddingServer, how: str, kind: type[Exception], says: str, requests: int
+) -> None:
+    _fresh(server, lambda _nr, asked: _ANSWERS[how](server, asked))
+    embedder = _remote(server, dimensions=8)
+    with pytest.raises(kind, match=re.escape(says)):
+        embedder.embed(["one", "two"])
+    assert len(server.asked) == requests
+    if kind is EmbedderUnavailable:  # and no search in the next seconds waits for the same
+        with pytest.raises(EmbedderUnavailable, match=re.escape(says)):
+            embedder.embed(["three"], "query")
+        assert len(server.asked) == requests
+
+
+def test_nobody_answers_where_nothing_runs() -> None:
+    with pytest.raises(EmbedderUnavailable, match=re.escape("m at 127.0.0.1 does not answer (ConnectError)")):
+        _of_custom(f"http://127.0.0.1:{free_port()}/v1").embed(["x"])
+
+
+def test_siftd_waits_as_long_as_it_is_told_to_but_not_all_day(server: EmbeddingServer) -> None:
+    slept: list[float] = []
+    soon = email.utils.format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    for after, role, waits in (("7", "document", True), (soon, "document", True), ("3600", "document", False)):
+        _fresh(server, lambda nr, _asked, after=after: (429, {"Retry-After": after}, b"") if nr == 1 else None)
+        slept.clear()
+        with patch("siftd.index.embedder.time.sleep", slept.append):
+            if waits:
+                assert _remote(server).embed(["x"], role).shape == (1, 8)
+                assert len(slept) == 1 and 0 < slept[0] <= 30
+            else:
+                with pytest.raises(EmbedderUnavailable, match="HTTP 429"):
+                    _remote(server).embed(["x"], role)
+                assert slept == []
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    lengths=st.lists(st.integers(1, 4000), min_size=1, max_size=12),
+    poison=st.sets(st.integers(0, 11), max_size=2),
+    takes=st.integers(200, 3000),
+    status=st.sampled_from([400, 413, 500]),
+)
+def test_a_text_that_is_too_long_or_refused_costs_no_other_its_vector(
+    server: EmbeddingServer, lengths: list[int], poison: set[int], takes: int, status: int
+) -> None:
+    """A model takes so many characters in a request, and says no more than that this was too many. Every text has a
+    vector in the end, a long one that of its beginning, but one that is refused at any length: that is said once."""
+    texts = [f"{'poison' if nr in poison else 'text'} {nr} ".ljust(length, ".") for nr, length in enumerate(lengths)]
+
+    def answers(_nr: int, asked: dict[str, Any]) -> tuple[int, dict[str, str], bytes] | None:
+        no = sum(map(len, asked["input"])) > takes or any(text.startswith("poison") for text in asked["input"])
+        return (status, {}, _ECHO) if no else None
+
+    _fresh(server, answers)
+    with tempfile.TemporaryDirectory(prefix="siftd_long_") as tmp:
+        store = VectorStore(Path(tmp), _remote(server))
+        (making := Making(store)).make(texts)
+        refused = {text for text in texts if text.startswith("poison")}
+        assert making.why is None and set(store.missing(texts)) == refused
+        assert making.refused == {chunk_key(text) for text in refused} and making.newly_refused == len(refused)
+        whole = [text for text in texts if len(text) <= takes and text not in refused]
+        assert all(server.paid[text] == 1 for text in whole)
+        _assert_as_given(store, whole, server)
+
+        _fresh(server, answers)
+        Making(store, refused=making.refused).make(texts)
+        assert server.asked == []
+
+
+def _conversations(root: Path, server: EmbeddingServer, count: int = 7) -> Callable[..., RebuildResult]:
+    """An archive of ``count`` conversations with a text each, and what makes or updates its index."""
+    vault = Vault(root / "vault", "bench")
+    for nr in range(count):
+        at, ts = root / "logs" / f"{nr}.jsonl", f"2026-02-0{nr + 1}T10:00:00Z"
+        log = _write_vault_cc_log(at, f"s-{nr}", workspace="/work/a", topic=f"lantern {nr}", ts=ts)
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    def run(make: Callable[..., RebuildResult] = update_index, **more: Any) -> RebuildResult:
+        embedder = _remote(server)
+        embedder.batch = 2
+        return make(
+            **{
+                "index_path": root / "index.db",
+                "vault_dir": root / "vault",
+                "vectors_dir": root / "vectors",
+                "embedder": embedder,
+                "device": "bench",
+                **more,
+            }
+        )
+
+    return run
+
+
+def _made(server: EmbeddingServer) -> dict[str, int]:
+    """How often each text of a conversation was paid for."""
+    return {text: times for text, times in server.paid.items() if "Investigate" in text}
+
+
+@pytest.mark.parametrize("stop", ["HTTP 503", "HTTP 401", "hangs up", "one too few"])
+@pytest.mark.parametrize("good", range(5))  # seven texts, two at a time: four answers
+def test_a_run_that_a_server_leaves_halfway_is_finished_by_the_next_and_no_text_is_paid_for_twice(
+    server: EmbeddingServer, tmp_path: Path, good: int, stop: str
+) -> None:
+    """The index is made with the vectors there are, search goes by words and says why, and each run after that asks for
+    the rest and nothing else."""
+    run = _conversations(tmp_path, server)
+    _fresh(server, lambda nr, asked: _ANSWERS[stop](server, asked) if nr > good else None)
+
+    def search() -> dict[str, Any]:
+        where = {"vectors_dir": tmp_path / "vectors", "embedder": _remote(server)}
+        return search_index(tmp_path / "index.db", "lantern", **where)
+
+    made = min(2 * good, 7)
+    first = run()
+    assert (first.sessions_indexed, first.vectors_embedded, first.without_vectors) == (7, made, 7 - made)
+    assert (first.vectors_stopped is None) == (made == 7)
+    if good:
+        found = search()
+        assert (found["mode"], found["result_count"]) == ("fts", 7) and "m at 127.0.0.1 " in found["by_words_as"]
+    asked, stood = len(server.asked), (tmp_path / "index.db").read_bytes()
+    again = run()  # as a server's own ingest does every five minutes
+    assert (again.vectors_embedded, again.vectors_stopped) == (0, first.vectors_stopped)
+    assert (len(server.asked) > asked) == (made < 7) and (tmp_path / "index.db").read_bytes() == stood
+
+    server.answers = lambda _nr, _asked: None
+    last = run()
+    assert (last.vectors_embedded, last.vectors_stopped, last.without_vectors) == (7 - made, None, 0)
+    assert (last.atlas_status, last.chunks_with_vectors) == ("ready", 7)
+    assert len(_made(server)) == 7 and {*_made(server).values()} == {1}
+    assert (found := search())["mode"] == "hybrid" and "by_words_as" not in found
+
+
+@pytest.mark.parametrize("good", range(1, 5))
+def test_a_run_that_is_ended_itself_loses_nothing_that_was_answered(
+    server: EmbeddingServer, tmp_path: Path, good: int
+) -> None:
+    run, add, added = _conversations(tmp_path, server), VectorStore.add, []
+    _fresh(server)
+
+    def ending(self: VectorStore, texts: Sequence[str], vectors: Any) -> int:
+        added.append(add(self, texts, vectors))
+        if len(added) == good:
+            raise KeyboardInterrupt
+        return added[-1]
+
+    with patch.object(VectorStore, "add", ending), pytest.raises(KeyboardInterrupt):
+        run()
+    assert not (tmp_path / "index.db").exists()
+    last = run()
+    assert (last.vectors_embedded, last.vectors_stopped, last.without_vectors) == (7 - sum(added), None, 0)
+    assert len(_made(server)) == 7 and {*_made(server).values()} == {1}
+
+
+def test_two_runs_at_once_share_the_work(server: EmbeddingServer, tmp_path: Path) -> None:
+    _fresh(server, lambda _nr, _asked: time.sleep(0.01))
+    makings = []
+    for _ in range(3):
+        embedder = _remote(server)
+        embedder.batch = 2
+        makings.append(Making(VectorStore(tmp_path / "vectors", embedder)))
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda making: making.make(TEXTS), makings))
+    assert server.paid == Counter(TEXTS) and sum(making.made for making in makings) == len(TEXTS)
+
+
+def test_new_text_is_paid_for_and_what_was_said_before_is_not(server: EmbeddingServer, tmp_path: Path) -> None:
+    """An update asks for the new conversation alone, and so does a rebuild, for which nothing is new. A text that got
+    no vector is asked for once, until the index is made anew."""
+    _fresh(server, lambda _nr, asked: (400, {}, _ECHO) if any("poison" in text for text in asked["input"]) else None)
+    run = _conversations(tmp_path, server, count=3)
+    assert run().vectors_embedded == 3
+    for topic, made, refused in (("novelty", 1, 0), ("poison", 0, 1)):
+        log, ts = tmp_path / "logs" / f"{topic}.jsonl", f"2026-03-0{made + 1}T10:00:00Z"
+        _write_vault_cc_log(log, topic, workspace="/work/b", topic=topic, ts=ts)
+        capture_source(Vault(tmp_path / "vault", "bench"), claude_code.HARNESS, log, force=True)
+        done = run()
+        assert (done.vectors_embedded, done.texts_refused, done.without_vectors) == (made, refused, 0)
+        assert done.vectors_stopped is None
+        asked = len(server.asked)
+        assert run().texts_refused == 0 and len(server.asked) == asked
+    done = run(rebuild_index)
+    assert (done.vectors_embedded, done.texts_refused) == (0, 1)
+    assert len(_made(server)) == 4 and {*_made(server).values()} == {1}
