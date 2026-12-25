@@ -306,6 +306,8 @@ def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes
 @example(
     [b"a\n", b"bb\n", b"dddd\n", b"a\n", b"cc\n", b"dddd\n"], {0, 3}, 0, "the next chunk", "nothing", "honest", False
 )
+@example([b"bb\n", b"dddd\n", b"bb\n", b"a\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
+@example([b"bb\n", b"dddd\n", b"bb\n", b"cccc\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
 @settings(max_examples=250, deadline=None)
 def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
     lines: list[bytes], gone: set[int], pick: int, how: str, here: str, sender: str, apart: bool
@@ -343,6 +345,10 @@ def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
             return sizes
 
         fits = len(text) == len(was) and between(text) == between(was) and len(b"".join(text)) <= chunk.bytes
+        # Where a line is erased it is blank, or as long as that line was, which the record says.
+        fits = fits and all(
+            n not in gone or len(line) in (1, len(lines[n])) for n, line in zip(which, text, strict=True)
+        )
         sha, place = hashlib.sha256(b"".join(text)).hexdigest(), replace(at, line=chunk.first_line)
         claim = {"v": 1, "when": "2026-12-22T10:00:00Z", "replace": str(place), "original": chunk.sha256}
         tails = {tail.log: tail for parcel in laptop.parcels("laptop", {}) for tail in parcel.tails}
