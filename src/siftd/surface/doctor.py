@@ -21,7 +21,7 @@ from rawcask import Address, Reader
 from rawcask.address import disk_name
 
 from siftd.capture.vault import NotCaptured, find_erased_copies
-from siftd.config import WEB_CHATS, harness_settings, load_config, not_read
+from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
@@ -196,6 +196,13 @@ def _harness_settings(config_path: Path | None) -> tuple[list[str], list[Remaind
     return sorted(name for name, setting in settings.items() if not setting.enabled), said
 
 
+def _makes_vectors(config_path: Path | None) -> bool:
+    try:
+        return embeds_new(config_path)
+    except ValueError:  # which is a finding of its own
+        return True
+
+
 def examine(
     *,
     index_path: Path,
@@ -236,6 +243,10 @@ def examine(
         if index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
+    if (waiting := index.without_vectors) and _makes_vectors(config_path):
+        note = f"{counted(waiting, 'conversation')} cannot be found by meaning yet, only by words"
+        note += ": `siftd ingest --embed` has the vectors made, or says what is in the way"
+        findings.append(Remainder(kind="no-vectors", note=note))
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said

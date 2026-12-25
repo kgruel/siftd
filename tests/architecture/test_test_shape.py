@@ -96,9 +96,13 @@ PURE = frozenset(
         "siftd.index.stamp",
         "siftd.index.tags",
         "siftd.index.workspaces",
+        "siftd.keys",
         "siftd.pricing",
         "siftd.serve.origin",
         "siftd.surface.current",
+        "siftd.surface.outline",
+        "siftd.surface.room",
+        "siftd.surface.when",
     }
 )
 # I/O, wiring, rendering: covered by the stateful models, wire tests, and verify gates instead.
@@ -111,7 +115,10 @@ SHELL = frozenset(
         "siftd.capture.vault",
         "siftd.cli",
         "siftd.cli.auth",
+        "siftd.cli.config",
         "siftd.cli.db",
+        "siftd.cli.install",
+        "siftd.cli.tag",
         "siftd.config",
         "siftd.index",
         "siftd.index._atlas",
@@ -150,11 +157,14 @@ SHELL = frozenset(
         "siftd.surface.doctor",
         "siftd.surface.erase",
         "siftd.surface.importing",
+        "siftd.surface.install",
+        "siftd.surface.journal",
         "siftd.surface.live",
         "siftd.surface.mcp_server",
         "siftd.surface.ops",
         "siftd.surface.remote",
         "siftd.surface.render",
+        "siftd.surface.skill",
         "siftd.surface.sync",
         "siftd.surface.sync_desk",
     }
@@ -206,11 +216,15 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
         "tests/test_index_folds.py::test_refresh_workspace_remote_matches_full_aggregation_unless_provider_lost",
         "tests/test_index_folds.py::test_select_remote_provider_picks_minimum_session_id_first_on_ties",
     ),
+    "siftd.keys": ("tests/test_surface.py::test_config_writes_what_siftd_reads_and_nothing_else",),
     "siftd.pricing": ("tests/test_contracts.py::test_compute_cost_components_sum_to_total_and_unpriced_stays_none",),
     "siftd.serve.origin": ("tests/test_serve.py::test_a_page_of_another_site_neither_reads_nor_changes_anything",),
     "siftd.surface.current": (
         "tests/test_surface.py::test_the_current_conversation_is_the_inner_harness_s_or_nobody_s",
     ),
+    "siftd.surface.outline": ("tests/test_surface.py::test_what_is_left_out_of_a_conversation_is_counted",),
+    "siftd.surface.room": ("tests/test_surface.py::test_no_answer_over_mcp_is_longer_than_a_client_takes",),
+    "siftd.surface.when": ("tests/test_surface.py::test_a_day_is_that_day_where_this_machine_is",),
 }
 
 # PURE modules that owe a property: each why names the property wanted. Empty today; a new PURE module may start here.
@@ -397,6 +411,12 @@ RELATIONS = {
     "line_erasure_covers_copies": f"{RELATIONS_FILE}::test_line_erasure_covers_copies",
     "row_order_independence": f"{RELATIONS_FILE}::test_row_order_independence",
     "tagged_before_it_is_indexed": f"{RELATIONS_FILE}::test_tagged_before_it_is_indexed",
+    "a_search_by_meaning_alone_does_not_go_by_the_words": (
+        f"{RELATIONS_FILE}::test_a_search_by_meaning_alone_does_not_go_by_the_words"
+    ),
+    "what_a_model_cost_is_what_each_provider_asked_for_it": (
+        f"{RELATIONS_FILE}::test_what_a_model_cost_is_what_each_provider_asked_for_it"
+    ),
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.

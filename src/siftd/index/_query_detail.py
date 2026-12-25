@@ -622,20 +622,15 @@ def told_of(conn: sqlite3.Connection, event_ids: Collection[str]) -> dict[str, d
     on one line."""
     told = {}
     for event in conn.execute(
-        "SELECT id, session_id, turn, kind, timestamp FROM events WHERE id IN (SELECT value FROM json_each(?))",
+        "SELECT e.id, e.timestamp, CASE WHEN e.kind = 'prompt' THEN (SELECT c.content FROM events r JOIN event_content "
+        "c ON c.event_id = r.id AND c.block_type = 'text' WHERE r.session_id = e.session_id AND r.turn = e.turn AND "
+        "r.kind = 'response' ORDER BY r.seq DESC, c.block_index DESC LIMIT 1) END AS reply FROM events e "
+        "WHERE e.id IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(event_ids)),),
-    ).fetchall():
-        said = {"said_at": str(event["timestamp"])}
-        if event["kind"] == "prompt":
-            reply = conn.execute(
-                "SELECT c.content FROM events e JOIN event_content c ON c.event_id = e.id AND c.block_type = 'text' "
-                "WHERE e.session_id = ? AND e.turn = ? AND e.kind = 'response' "
-                "ORDER BY e.seq DESC, c.block_index DESC LIMIT 1",
-                (event["session_id"], event["turn"]),
-            ).fetchone()
-            if reply is not None and (line := " ".join(extract_text(reply["content"]).split())):
-                said["reply"] = cut_line(line)
-        told[str(event["id"])] = said
+    ):
+        told[str(event["id"])] = said = {"said_at": str(event["timestamp"])}
+        if event["reply"] is not None and (line := " ".join(extract_text(event["reply"]).split())):
+            said["reply"] = cut_line(line)
     return told
 
 

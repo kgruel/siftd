@@ -39,12 +39,12 @@ from harnesslog.tree import (
 )
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
-from verify.helpers import build_rich_v16_db
+from verify.helpers import EmbeddingServer, build_rich_v16_db
 
 from siftd.annotations import parse_utc_instant
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import RebuildResult, open_index_ro, rebuild_index, update_index
-from siftd.index.embedder import FastEmbedder
+from siftd.index.embedder import EmbedderSettings, FastEmbedder, RemoteEmbedder
 from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 from siftd.legacy import reader as legacy_reader
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
@@ -2014,7 +2014,9 @@ def test_a_file_that_breaks_off_gives_what_was_read_before_it(archive: _Archive,
     """A page damaged where the sample does not look: what was taken before it stays, the rest is embedded."""
     filler = "a conversation since erased. " * 100  # a row to a page
     whole = _all_kept(archive)
-    rows = [whole[i // 10 % 10] if i % 10 == 0 else (f"{i} {filler}", bytes(64)) for i in range(640)]
+    # The first of each ten is the same text, which is all that the sample looks at.
+    rows = [whole[0] if i % 10 == 0 else (f"{i} {filler}", bytes(64)) for i in range(640)]
+    rows[1:4], rows[634:] = whole[1:4], whole[4:]
     old = _write_old_vectors(tmp_path / "embeddings.db", rows)
     raw = bytearray(old.read_bytes())
     page = raw.index(f"46 {filler}".encode()) // 4096 * 4096
@@ -2030,9 +2032,11 @@ def test_a_file_that_breaks_off_gives_what_was_read_before_it(archive: _Archive,
 def test_an_interrupted_take_over_is_finished_by_the_next_rebuild(archive: _Archive, tmp_path: Path) -> None:
     """Stopped after every durable step in turn: what was taken is not taken or embedded again, and the end is that of
     an uninterrupted run."""
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    # Side by side at the head of a long file, so that one of them is in the sample, which is taken first.
+    erased = [(f"{i} of a conversation since erased", bytes(64)) for i in range(633)]
+    old = _write_old_vectors(tmp_path / "embeddings.db", [*_all_kept(archive)[:7], *erased])
     add = VectorStore.add
-    for stop_after in range(1, 5):  # four batches of two: 2, 2, 2, 1
+    for stop_after, taken in enumerate([1, 2, 4, 6, 7], start=1):  # the sample, then four batches of two
         root = tmp_path / f"stopped after {stop_after}"
         root.mkdir()
         added = []
@@ -2048,16 +2052,17 @@ def test_an_interrupted_take_over_is_finished_by_the_next_rebuild(archive: _Arch
                 archive.rebuild(root, _TextEmbedder(), old)
             assert not (root / "index.db").exists()
             result = archive.rebuild(root, _TextEmbedder(), old)
-        first = sum(map(len, added))
-        assert first == min(2 * stop_after, 7)
-        assert (result.vectors_taken_over, result.vectors_embedded) == (7 - first, 3)
+        assert len({text for texts in added for text in texts}) == taken
+        assert (result.vectors_taken_over, result.vectors_embedded) == (7 - taken, 3)
         _assert_stored(root, archive, kept=archive.texts[:7])
 
 
 def test_an_embedder_that_fails_after_the_take_over_loses_none_of_it(archive: _Archive, tmp_path: Path) -> None:
     old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
-    with pytest.raises(EmbedderUnavailable):  # call 1 embeds the sample, call 2 the texts the old file lacks
-        archive.rebuild(tmp_path, _TextEmbedder(fails_at=2), old)
+    # Call 1 embeds the sample, call 2 the texts the old file lacks.
+    result = archive.rebuild(tmp_path, _TextEmbedder(fails_at=2), old)
+    assert (result.vectors_taken_over, result.vectors_embedded, result.without_vectors) == (7, 0, 3)
+    assert result.vectors_stopped == "the machine went to sleep"
     old.unlink()
     embedder = _TextEmbedder()
     result = archive.rebuild(tmp_path, embedder, old)
@@ -2118,6 +2123,56 @@ def test_what_runs_that_embed_nothing_leave_one_that_embeds_makes_up_for(
     assert ran(update_index, True) == (10, held, 10 - held, checked + 10 - held)
     _assert_stored(tmp_path, archive, kept=archive.texts[:held])
     assert [ran(update_index, True), ran(rebuild_index, False)] == [(10, 0, 0, 0)] * 2
+
+
+@pytest.mark.parametrize(
+    ("backend", "now", "why_not"),
+    [
+        ("voyage", {}, None),
+        ("ollama", {}, None),
+        ("ollama", {"query_prefix": "query: ", "api_key": "another"}, None),
+        ("ollama", {"document_prefix": "passage: "}, "10 of the 10 vectors checked are not what remote:ollama:m gives"),
+        ("ollama", {"model": "n"}, "its vectors are from remote:ollama:m, and siftd embeds with remote:ollama:n"),
+        ("custom", {"dimensions": 8}, "its vectors have 16 dimensions, and remote:custom:m gives 8"),
+    ],
+)
+def test_vectors_that_a_provider_made_for_the_old_release_are_not_paid_for_again(
+    archive: _Archive, tmp_path: Path, backend: str, now: dict[str, Any], why_not: str | None
+) -> None:
+    """The old file says who made its vectors and with which model. What it does not say, where that was and with which
+    prefix, shows in a sample. While nobody answers who could tell, the index is made without vectors, and none is
+    made instead of those that the next run may take."""
+    meta = {"backend": f"remote:{backend}", "model": "m", "dimension": "16"}
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive), meta)
+    with EmbeddingServer(dimension=now.get("dimensions", 16)) as server, patch("siftd.index.embedder.WAITS", (0, 0)):
+        said = {"model": "m", "base_url": server.url, "api_key": "k", **now}
+
+        def run(make: Callable[..., RebuildResult]) -> RebuildResult:
+            return make(
+                index_path=tmp_path / "index.db",
+                legacy_db=archive.db,
+                legacy_vectors=old,
+                vectors_dir=tmp_path / "vectors",
+                embedder=RemoteEmbedder.from_settings(EmbedderSettings(backend=backend, **said)),
+                build_atlas=False,
+            )
+
+        for make, status in ((rebuild_index, 503), (update_index, 401)):
+            server.asked.clear()  # it turns down only the first who comes, and that ends the run
+            server.answers = lambda nr, _asked, status=status: (status, {}, b"") if status == 503 or nr == 1 else None
+            down = run(make)
+            assert server.paid == {}
+            assert (down.sessions_indexed, down.vectors_embedded, down.vectors_taken_over) == (10, 0, 0)
+            assert down.without_vectors == 10 and f"(HTTP {status})" in str(down.vectors_stopped)
+        server.answers = lambda _nr, _asked: None
+        up = run(update_index)
+        assert (up.vectors_stopped, up.without_vectors, up.chunks_with_vectors) == (None, 0, 10)
+        if why_not is None:
+            assert (up.vectors_taken_over, up.vectors_embedded, up.old_vectors_note) == (10, 0, None)
+        else:
+            assert (up.vectors_taken_over, up.vectors_embedded) == (0, 10)
+            assert str(up.old_vectors_note).startswith(f"no vectors were taken from {old}: {why_not}")
+        assert len(server.paid) == 10 and {*server.paid.values()} == {1}  # the sample, or all: here that is the same
 
 
 def test_the_take_over_holds_a_batch_of_the_old_file_not_the_file(archive: _Archive, tmp_path: Path) -> None:

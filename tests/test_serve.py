@@ -337,6 +337,9 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
             assert "up" in after.get("/app.js", headers=held).text
         assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
         assert client.get("/?in=siftd&t=19").status_code == 200, "a page's address says what the page likes"
+        for old, now in (("?view=search&id=01A&mode=trace", "/c/01A"), ("?id=//other.site", "/c/%2F%2Fother.site")):
+            r = client.get(f"/{old}", follow_redirects=False)
+            assert (r.status_code, r.headers["location"]) == (302, now), "a link into the page of 0.17"
 
         # The archive's 13 Sieve data routes
         assert (
@@ -1074,8 +1077,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     monkeypatch.setitem(sys.modules, "fastembed", None)
     for name, raw_toml, expected_status, expected_snippet in (
         ("fastembed", '[embed]\nbackend = "fastembed"\n', 400, "embed-local"),
-        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd rebuild"),
-        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "siftd rebuild"),
+        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd ingest --embed"),
+        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "weights missing"),
     ):
         cfg = tmp_path / f"{name}.toml"
         cfg.write_text(raw_toml, encoding="utf-8")

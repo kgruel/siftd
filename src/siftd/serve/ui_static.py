@@ -23,6 +23,7 @@ import mimetypes
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from litestar import Request, get
 from litestar.response import Response
@@ -157,6 +158,8 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
 
     @get("/", opt={"no_auth": True}, sync_to_thread=True, include_in_schema=False)
     def ui_static_root(request: Request) -> Response:
+        if old := request.query_params.get("id"):  # the address of a conversation in the page of 0.17
+            return Response(content=None, status_code=302, headers={"Location": f"/c/{quote(old, safe='')}"})
         return _serve(request)
 
     @get("/{path:path}", opt={"no_auth": True}, sync_to_thread=True, include_in_schema=False)
