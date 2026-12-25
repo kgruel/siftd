@@ -294,7 +294,7 @@ def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes
 
 
 @given(
-    lines=st.lists(st.sampled_from([b"a\n", b"bb\n", b"cc\n", b"dddd\n"]), min_size=3, max_size=9),
+    lines=st.lists(st.sampled_from([b"a\n", b"bb\n", b"cc\n", b"dddd\n", b"\n"]), min_size=3, max_size=9),
     gone=st.sets(st.integers(0, 8), min_size=1, max_size=3),
     pick=st.integers(0, 2),
     how=st.sampled_from(_HOWS),
@@ -2017,7 +2017,8 @@ def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]]
         root = Path(tmp)
         roam = RoamSession(root / "workers", "roam")
         agents = [1, roam.send_agent(1)]
-        vault, eve = Vault(root / "vault", "laptop"), Vault(root / "vault", "eve")
+        store = Store(root / "vault", root / "tags", "laptop")
+        vault, eve = Vault(store.vault, "laptop"), Vault(store.vault, "eve")
         at = Address("laptop", "pi_roam/roam")
         says: dict[str, tuple[int, str]] = {}  # each row, whose it is, and what it says now
         lines: list[bytes] = []  # of the generation there is, with what is erased
@@ -2092,6 +2093,9 @@ def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]]
             assert now - gone - untold <= {text for text in now if text in shown} <= now - gone
         assert vault.generation(at).address == begun, "begun anew once and for all"
         assert unsure or not any(text.encode() in _chunks(vault.root) for text in gone)
+        hub = Store(root / "hub", root / "hub-tags", "hub")
+        assert not push(store, hub).left_out
+        assert [line.data for line in Reader(hub.vault).lines(at)] == [line.data for line in vault.lines(at)]
 
 
 TestExchange = ExchangeMachine.TestCase

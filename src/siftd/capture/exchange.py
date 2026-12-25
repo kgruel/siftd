@@ -570,7 +570,8 @@ class Store:
     def _with_chunks(self, device: str, tail: Tail) -> Tail:
         """``tail`` with the chunks to read it with. Of one that text was erased from, what stands in for it, also where
         the whole one is still here for another log's sake; and none for one that is erased altogether, or where the
-        text is still owed (:func:`siftd.capture.vault.settle_owed`)."""
+        text is still owed (:func:`siftd.capture.vault.settle_owed`). Where the lines that are erased were blank, the
+        chunk itself is what is left of it, and nothing else stands in for it."""
         named = dict.fromkeys(_named_chunks(tail.log, tail.data))
         if not named or (device, source_of(tail.log)) not in self._erasures().of:
             return replace(tail, chunks=tuple(filter(self._has, named)))
@@ -588,11 +589,20 @@ class Store:
                 if sha is None or not self._has(sha):
                     continue
                 if sha == chunk["sha256"]:
-                    if not any(at < first + size and first < at + gone for at, gone in erased):
+                    gone = [(at - first, at + n - first) for at, n in erased if at < first + size and first < at + n]
+                    if not gone or self._is_blank(sha, gone):
                         whole[sha] = None
                 else:
                     stand_ins.append(StandIn(record["generation"], chunk["first_line"], sha))
         return replace(tail, chunks=tuple(whole), stand_ins=tuple(stand_ins))
+
+    def _is_blank(self, sha256: str, parts: Iterable[tuple[int, int]]) -> bool:
+        """Whether these parts of a chunk, each from one byte to another, are blank lines and nothing else."""
+        try:
+            data = zstd.decompress(self._chunk_path(sha256).read_bytes())
+        except (FileNotFoundError, zstd.ZstdError):
+            return False
+        return not any(data[max(0, first) : end].strip(b"\n") for first, end in parts)
 
     def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
         """Chunks as they are kept, packed. Raises :class:`ExchangeError` for one that is no longer here."""
