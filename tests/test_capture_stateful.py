@@ -2393,27 +2393,39 @@ _FOREIGN_STEPS = st.one_of(
 
 
 @settings(max_examples=100, deadline=None)
-@given(steps=st.lists(_FOREIGN_STEPS, max_size=16))
-@example(steps=[("say", 0), ("capture", False), ("erase", set(), True), ("say", 0)])
-@example(steps=[("say", 0), ("capture", False), ("erase", {4}, True), ("say", 1), ("capture", True), ("say", 1)])
-@example(steps=[("capture", False), ("say", 0), ("capture", False), ("erase all from", 2), ("capture", False)])
-@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {4}, True), ("say", 0)])
-@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {4, 5}, False)])
-@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {5}, False), ("say", 0)])
-@example(steps=[("say", 0), ("say", 1), ("capture", False), ("erase", {0, 1, 4}, False)])
-@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {5}, True), ("say", 0)])
-def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]]) -> None:
+@given(steps=st.lists(_FOREIGN_STEPS, max_size=16), pace=st.sampled_from([0, 0.4, 1, 60]))
+@example([("say", 0), ("capture", False), ("erase", set(), True), ("say", 0)], 1)
+@example(
+    steps=[("say", 0), ("capture", False), ("erase", {4}, True), ("say", 1), ("capture", True), ("say", 1)], pace=1
+)
+@example([("capture", False), ("say", 0), ("capture", False), ("erase all from", 2), ("capture", False)], 1)
+@example(
+    steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {4}, True), ("say", 0)], pace=1
+)
+@example([("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {4, 5}, False)], 1)
+@example(
+    steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {5}, False), ("say", 0)], pace=1
+)
+@example([("say", 0), ("say", 1), ("capture", False), ("erase", {0, 1, 4}, False)], 1)
+@example(
+    steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {5}, True), ("say", 0)], pace=1
+)
+def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]], pace: float) -> None:
     """Also the lines that name what was captured, or a conversation, which siftd itself leaves. What was erased comes
     back into no part of the vault, and nothing else that was captured is lost, nor what is said from the next capture
-    on. What was said before that one is lost only where nobody can tell it from what was erased. Where that is so, it
-    is said of the generations before that they may still have some."""
+    on. What was said before that one is lost only where nobody can tell it from what was erased: not where its row is
+    from a later second than the capture before. Where something was lost, it is said of the generations before that
+    they may still have some."""
     with tempfile.TemporaryDirectory(prefix="siftd_anew_") as tmp:
         root = Path(tmp)
-        roam = RoamSession(root / "workers", "roam")
+        clock = 1_796_637_600.0
+        roam = RoamSession(root / "workers", "roam", now=lambda: clock)
         agents = [1, roam.send_agent(1)]
         store = Store(root / "vault", root / "tags", "laptop")
-        vault, eve = Vault(store.vault, "laptop"), Vault(store.vault, "eve")
+        vault, eve = Vault(store.vault, "laptop", now=lambda: clock), Vault(store.vault, "eve")
         at = Address("laptop", "pi_roam/roam")
+        made: dict[str, float] = {}  # each row, and when
+        kept_at = 0.0  # when the journal grew last
         says: dict[str, tuple[int, str]] = {}  # each row, whose it is, and what it says now
         lines: list[bytes] = []  # of the generation there is, with what is erased
         gone = set[str]()
@@ -2425,7 +2437,7 @@ def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]]
             gone.update(one for one in captured if one.encode() in text)
 
         def capture(stopped: bool) -> None:
-            nonlocal lines
+            nonlocal lines, kept_at
             left = [line.data if line.data != b"\n" else None for line in vault.lines(at)] if lines else [b""]
             ends = [n for n, line in enumerate(lines) if line.startswith(b'{"captured"')]
             nameless, first = False, 0
@@ -2435,21 +2447,25 @@ def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]]
                     nameless |= None in left[first : end if known else end + 1]
                 first = end + 1
             if nameless:
-                untold.update(text for _, text in says.values() if text not in captured)
+                old = {name for name in says if int(made[name]) <= int(kept_at)}
+                untold.update(text for name, (_, text) in says.items() if text not in captured and name in old)
             erases = KeyboardInterrupt if stopped else Vault.erase_many
             with patch.object(Vault, "erase_many", autospec=True, side_effect=erases):
                 with contextlib.suppress(KeyboardInterrupt):
                     capture_source(vault, pi_roam.HARNESS, roam.path, target=200, force=True)
             before, lines = lines, [line.data or b"" for line in vault.lines(at)]
+            kept_at = clock if lines != before else kept_at
             if [line.strip() for line in lines[: len(before)]] == [(line or b"").strip() for line in left]:
                 lines[: len(before)] = before
             captured.update(text for _, text in says.values() if text.encode() in b"".join(lines))
 
         for number, (step, *args) in enumerate([*steps, ("capture", False), ("say", 0), ("capture", False)]):
             text = f"ROAM_{number:03d}."
+            clock += pace
             if step == "say":
                 agent = agents[args[0]]
-                says[roam.ask(agent, text)] = agent, text
+                says[name := roam.ask(agent, text)] = agent, text
+                made[name] = clock
             elif step == "change" and says:
                 name = [*says][args[0] % len(says)]
                 agent = says[name][0]
