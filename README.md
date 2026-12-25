@@ -234,7 +234,7 @@ siftd db push homelab               # captures, tags and erasures that the serve
 siftd db pull homelab               # what the server holds of yours, from all your machines
 ```
 
-Where a server has something else of a log than this machine, as after one of the two was put back from a backup, neither copy changes: each push says which log that is and what helps, and sends the others.
+Where a server has something else of a log than this machine, as after one of the two was put back from a backup, neither copy changes: each push says which log that is and what helps, and sends the others. What a server has lost of a log, or finds damaged when it makes its index, the next push brings again from the machine that the log is from; and what a machine has lost, the next pull from a server that has it.
 
 A server that gets named projects hears of nothing else, not by name either. Only the project decides what it is sent, and tags never do. A session goes only once the index has read it as it is now and its project is known, and then it goes whole: with what its agent read of other projects, through siftd or from their files. Where that is a guess it is held back, and `--dry-run` says which these are and why: say it with `siftd project`, and they go. Say that a session is in another project, and the server hears that it is not in that one any more, and no name; what the server has of it by then stays there. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
 

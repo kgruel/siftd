@@ -197,6 +197,17 @@ def require_none_newer(index_path: Path) -> None:
     leave_a_newer(index_path, own_stamp())
 
 
+def damaged_logs(index_path: Path, owner: str | None) -> frozenset[tuple[str, str]]:
+    """The logs of ``owner``'s, by device and source, that were not read as a part of them is damaged or gone; none
+    where no index can say."""
+    try:
+        with ro_connection(index_path) as conn:
+            logs = [log for log in unread_logs(conn) if log.owner == owner]
+    except (IndexBusyError, IndexUnavailableError):
+        return frozenset()
+    return frozenset((log.at.device, log.at.source) for log in logs if log.kind.startswith("chunk-"))
+
+
 def logs_not_in(index_path: Path, vault_dir: Path, device: str) -> tuple[int, int]:
     """How many logs of ``vault_dir`` the index does not have as they are there, and how many it leaves out because
     they cannot be read. ``device`` is this machine's name.

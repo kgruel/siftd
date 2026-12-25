@@ -38,7 +38,7 @@ from ftsvec import EmbedderUnavailable  # noqa: E402
 from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
-from rawcask import Address, Reader, Vault  # noqa: E402
+from rawcask import Address, Reader, Vault, VaultError  # noqa: E402
 from rawcask._zstd import compress as zstd_packed  # noqa: E402
 from rawcask._zstd import decompress as zstd_unpacked  # noqa: E402
 from verify.helpers import (  # noqa: E402
@@ -1508,6 +1508,63 @@ def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkey
         for store in (bench, _machine(tmp_path / "new", "new")):
             assert pull(store, side).logs and pull(store, side) == Moved()
             assert store.held("laptop") == laptop.held("laptop") and _read(store) == _read(laptop)
+
+
+@pytest.mark.parametrize("how", ["gone", "cut", "another text"])
+def test_what_a_store_has_lost_of_a_log_comes_back_from_where_it_is_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """To a server with the next push of the machine it is from, and to a machine with the next pull: also of a log that
+    takes several parcels, and of one that something was erased from. That a part is there and damaged, the index
+    knows, once it was made of that."""
+    monkeypatch.setattr("siftd.capture.exchange.PARCEL_LOG_BYTES", 400)
+    app, _pushes = _sync_server(tmp_path / "hub")
+    hub, index = Store(tmp_path / "hub/vault", tmp_path / "hub/tags", "hub"), tmp_path / "laptop.db"
+    laptop = Store(
+        tmp_path / "vault", tmp_path / "tags", "laptop", functools.partial(idx_query.damaged_logs, index, None)
+    )
+    vault, log = Vault(laptop.vault, "laptop"), tmp_path / "s.jsonl"
+    for name in ("a", "b"):
+        for n in range(6):
+            said = {"type": "user", "uuid": f"{name}{n}", "message": {"content": f"{name} says {n}"}}
+            with log.open("ab" if n else "wb") as file:
+                file.write(json.dumps(said | {"timestamp": f"2026-12-20T10:00:0{n}Z"}).encode() + b"\n")
+            vault.capture(f"claude_code/{name}", log, target=50, force=True)
+    vault.erase(Address("laptop", "claude_code/b", 1, 2), reason="test")
+    whole = _read(laptop)
+    with TestClient(app=app) as client:
+        side = _as(client, "")
+        push(laptop, side)
+        for store, at, again in (
+            (hub, tmp_path / "hub/index.db", lambda: push(laptop, side)),
+            (laptop, index, lambda: pull(laptop, side)),
+        ):
+            idx_rebuild.rebuild_index(
+                index_path=at, vault_dir=store.vault, annotations_dir=store.annotations, build_atlas=False
+            )
+            chunks = {path: zstd_unpacked(path.read_bytes()) for path in store.vault.glob("chunks/*/*.zst")}
+            for text in (b"a says 1", b"a says 4", *([b"b says 4"] if how != "gone" else [])):
+                (chunk,) = [path for path, unpacked in chunks.items() if text in unpacked]
+                if how == "gone":
+                    chunk.unlink()
+                else:
+                    chunk.write_bytes(chunk.read_bytes()[:-9] if how == "cut" else zstd_packed(b"something else\n"))
+            if how != "gone":
+                idx_rebuild.rebuild_index(
+                    index_path=at, vault_dir=store.vault, annotations_dir=store.annotations, build_atlas=False
+                )
+                assert {source for _, source in idx_query.damaged_logs(at, None)} == {"claude_code/a", "claude_code/b"}
+            with pytest.raises(VaultError):
+                _read(store)
+            if store is hub:  # who does not have them hears that they are not to be had
+                out = pull(_machine(tmp_path / "bench", "bench"), side).left_out
+                assert {left.log for left in out} >= {"sources/claude_code/a.jsonl"}
+                shutil.rmtree(tmp_path / "bench")
+            assert again().left_out == () and _read(store) == whole
+            idx_update.update_index(
+                index_path=at, vault_dir=store.vault, annotations_dir=store.annotations, build_atlas=False
+            )
+            assert not idx_query.damaged_logs(at, None) and again() == Moved()
 
 
 def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

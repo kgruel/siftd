@@ -105,7 +105,11 @@ def test_encode_segment_roundtrip_and_rawcask_validity(seg: str) -> None:
     assert unquote(encoded) == seg
 
 
-_HELD = st.builds(lambda data: Held.of(data), st.binary(max_size=8))
+_HELD = st.builds(
+    lambda data, whole: replace(Held.of(data), whole=None if whole is None else Held.of(whole)),
+    st.binary(max_size=8),
+    st.none() | st.binary(max_size=8),
+)
 _SHA = st.sampled_from(["0" * 64, "f" * 64, "0" * 63, "F" * 64, "../etc"])
 _N = st.sampled_from([-1, 0, 3, "03", 10**30])
 _JSON = st.recursive(
@@ -137,7 +141,8 @@ _JSON = st.recursive(
 def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[str, Held]) -> None:
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
-    assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
+    back = held_from_json(json.loads(json.dumps(held_to_json(held))))
+    assert back == held and [there.whole for there in back.values()] == [there.whole for there in held.values()]
     for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d"), Misplaced("e")):
         back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
         assert (type(back), str(back)) == (type(refusal), str(refusal))
@@ -319,6 +324,7 @@ def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes
     [b"a\n", b"bb\n", b"dddd\n", b"a\n", b"cc\n", b"dddd\n"], {0, 3}, 0, "the next chunk", "nothing", "honest", False
 )
 @example([b"bb\n", b"dddd\n", b"bb\n", b"a\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
+@example([b"a\n", b"bb\n", b"cc\n", b"a\n", b"\n", b"cc\n"], {1, 3}, 1, "honest", "nothing", "silent", False)
 @example([b"bb\n", b"dddd\n", b"bb\n", b"cccc\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
 @settings(max_examples=250, deadline=None)
 def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
@@ -376,8 +382,8 @@ def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
         parcels = [Parcel((erasures,)), Parcel((log,))] if apart else [Parcel((erasures, log))]
         if here == "whole" and apart:
             here = "what is left"
-        if chunk.sha256 in log.chunks:
-            here = "whole"  # comes in with the log, as another part of it says the same
+        if chunk.sha256 in Parcel((log,)).chunks:
+            here = "whole"  # comes in with the log, as another part of it says the same, or is left with that
         refused = here != "whole" and not (sender == "honest" or sender == "lying" and fits)
         with pytest.raises(Unexplained) if refused else contextlib.nullcontext():
             for parcel in parcels:
@@ -1965,6 +1971,25 @@ class ExchangeMachine(RuleBasedStateMachine):
             self.on_a_new_disk.add(name)
             if work_first:
                 self._exchange(name, "work")
+
+    @rule(spoke=st.sampled_from(_SPOKES), of_hub=st.booleans(), pick=st.integers(0, 50))
+    def lose_a_part(self, spoke: str, of_hub: bool, pick: int) -> None:
+        """Of a log that the other side has whole: the next exchange brings it back, to the hub from the machine that
+        the log is from. What was erased meanwhile stays erased."""
+        name, other = ("hub", spoke) if of_hub else (spoke, "hub")
+        here, chunks = Reader(self.stores[name].vault), [self.stores[one].vault / "chunks" for one in (name, other)]
+        gens = [here.generation(at) for at in self._sources(name) if at.device == spoke or not of_hub]
+        named = {
+            f"{chunk.sha256[:2]}/{chunk.sha256}.zst"
+            for gen in gens
+            for chunk in gen.chunks
+            if chunk.sha256 not in self.forged
+            and not any(a < chunk.first_byte + chunk.bytes and chunk.first_byte < a + n for a, n in gen.erased)
+        }
+        both = [part for part in sorted(named) if all((folder / part).is_file() for folder in chunks)]
+        if both and spoke not in self.on_a_new_disk:
+            (chunks[0] / both[pick % len(both)]).unlink()
+            self._exchange(spoke, "hub")
 
     def _received(self, name: str) -> set[tuple[str, str]]:
         """The logs that this store has noted: nobody goes by what they say."""

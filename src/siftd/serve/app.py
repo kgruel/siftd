@@ -354,6 +354,7 @@ def create_app(
                         annotations_dir=resolved_annotations,
                         accounts_dir=resolved_accounts,
                         device=resolved_device,
+                        index_path=index_path,
                     )
                 )
             ),

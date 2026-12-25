@@ -296,8 +296,10 @@ _UNREAD = {
     "LogTooLarge": "it holds more than siftd reads of one log",
     "unknown-harness": "this siftd does not know its harness, and a newer one may",
     "shape-mismatch": "it is not kept as the logs of its harness are, and a newer siftd may know why",
-    "chunk-missing": "a part of it is not in the vault; a backup may have it, or the machine it is from",
-    "chunk-altered": "a part of it is damaged in the vault; a backup may have it whole, or the machine it is from",
+    "chunk-missing": "a part of it is not in the vault; a backup may have it, or the next push or pull brings it from "
+    "where it is",
+    "chunk-altered": "a part of it is damaged in the vault; a backup may have it whole, or the next push or pull "
+    "brings it from where it is",
     "format-unknown": "what the vault has noted of it is damaged, or was written by a newer siftd: "
     "{}, or a file in the folder of the same name. Until that is mended or taken away, the text of what is erased "
     "stays on the disk, though siftd shows it nowhere",
@@ -360,8 +362,9 @@ def _missing_parts(account: str | None, vault_dir: Path | None, index: IndexStat
         whose, what = f"{account}: " if account else "", f"a part of {counted(len(logs), 'log')}"
         still = " Until the index is made anew, it has what is lost." if index.standing == "current" else ""
         note = (
-            f"{whose}{what} is not in the vault any more: {_named(logs)}.{still} Copy what is missing in "
-            f"{vault_dir / 'chunks'} from a backup, where the files have the same names"
+            f"{whose}{what} is not in the vault any more: {_named(logs)}.{still} The next push or pull brings it from "
+            f"where it is, or copy what is missing in {vault_dir / 'chunks'} from a backup, where the files have the "
+            "same names"
         )
         yield Remainder(kind="chunk-missing", note=note, count=len(logs))
 
