@@ -11,7 +11,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +19,7 @@ from typing import Any, TextIO
 
 import mistune
 from faceplate import Answer, to_json
-from painted import Block, Line, Span, Style, join_vertical, print_block
+from painted import Block, Line, Span, Style, print_block
 
 from siftd.index._rules import OPENING_CHARS, cut_line, safe_instant, safe_utc_z
 from siftd.paths import local_tz, log_file
@@ -55,11 +55,17 @@ def resolve_ansi(*, stream: TextIO | None = None, force_color: bool | None = Non
     return bool(getattr(out, "isatty", lambda: False)())
 
 
-def print_rendered(block: Block, *, stream: TextIO | None = None, use_ansi: bool | None = None) -> None:
-    """Single door for ``painted.print_block``: always passes explicit ``no_color=not use_ansi``."""
+def print_rendered(lines: Iterable[Line], *, stream: TextIO | None = None, use_ansi: bool | None = None) -> None:
+    """Single door for ``painted.print_block``: always passes explicit ``no_color=not use_ansi``.
+
+    Each line is a block of its own. In one with the others it would be as wide as the longest of them, and a
+    conversation in which a tool gave back one long line would take all the memory there is.
+    """
     out = stream if stream is not None else sys.stdout
     ansi = resolve_ansi(stream=out) if use_ansi is None else use_ansi
-    print_block(block, stream=out, use_ansi=ansi, no_color=not ansi)
+    for line in lines:
+        block = line.to_block(line.width) if line.width else Block.empty(0, 1)
+        print_block(block, stream=out, use_ansi=ansi, no_color=not ansi)
 
 
 def _normalize(data: Any) -> Any:
@@ -87,7 +93,7 @@ def render_json(data: Any, *, indent: int | None = 2) -> str:
     return json.dumps(_normalize(data), indent=indent, ensure_ascii=False, allow_nan=False)
 
 
-# --- Mistune Markdown AST -> painted Block -----------------------------------
+# --- Mistune Markdown AST -> painted lines -----------------------------------
 
 
 @lru_cache(maxsize=1)
@@ -97,12 +103,6 @@ def _md_parser() -> Any:
 
 def _line(*parts: tuple[str, Style]) -> Line:
     return Line(tuple(Span(t, s) for t, s in parts if t))
-
-
-def _lines_to_block(lines: Sequence[Line]) -> Block:
-    if not lines:
-        return Block.empty(0, 0)
-    return join_vertical(*(ln.to_block(ln.width) if ln.width > 0 else Block.empty(0, 1) for ln in lines))
 
 
 def _merge(base: Style, **kw: Any) -> Style:
@@ -213,22 +213,19 @@ def _render_md_tokens(tokens: Sequence[dict[str, Any]], out: list[Line], *, inde
             _render_md_block(kind, tok, out, indent)
 
 
-def markdown_to_block(text: str, *, width: int | None = None, indent: str = "") -> Block:
-    """Parse Markdown via ``mistune`` and project it onto a ``painted.Block``."""
-    del width
-    if not text or not text.strip():
-        return Block.empty(0, 0)
+def markdown_lines(text: str, *, indent: str = "") -> list[Line]:
+    """Markdown as it stands on a terminal, by ``mistune``."""
     lines: list[Line] = []
     try:
         _render_md_tokens(_md_parser()(text) or (), lines, indent=indent)
     except Exception:
         lines = [_line((f"{indent}{ln}", _PLAIN)) for ln in text.strip().splitlines()]
-    return _lines_to_block(lines)
+    return lines
 
 
-def text_to_block(lines: Sequence[str]) -> Block:
+def text_lines(lines: Iterable[str]) -> list[Line]:
     """``lines`` as they are."""
-    return _lines_to_block([_line((ln, _PLAIN)) for ln in lines])
+    return [_line((ln, _PLAIN)) for ln in lines]
 
 
 # --- Markdown document output rendering --------------------------------------
@@ -1036,30 +1033,30 @@ def render_markdown(data: Any, *, op_name: str | None = None) -> str:
     return body
 
 
-# --- Terminal Block rendering via painted ------------------------------------
+# --- Terminal rendering via painted ------------------------------------------
 
 
-def render_follow_turn(turn: FollowTurn, *, width: int | None = None) -> Block:
-    """Render a single live :class:`siftd.peek.FollowTurn` as a ``painted.Block``."""
+def render_follow_turn(turn: FollowTurn) -> list[Line]:
+    """Render a single live :class:`siftd.peek.FollowTurn`."""
     parts: list[tuple[str, Style]] = [(f"[{turn.role}]", _USER if turn.role == "user" else _ASSISTANT)]
     if turn.timestamp:
         parts.append((f" {told(safe_utc_z(turn.timestamp), local_tz())}", _DIM))
     if turn.input_tokens or turn.output_tokens:
         parts.append((f" ({turn.input_tokens}in/{turn.output_tokens}out)", _DIM))
-    blocks: list[Block] = [_lines_to_block([_line(*parts)])]
+    lines = [_line(*parts)]
     if turn.text:
-        blocks.append(markdown_to_block(turn.text, width=width, indent="  "))
+        lines += markdown_lines(turn.text, indent="  ")
     if turn.tool_calls:
         summary = ", ".join(f"{n}x{c}" if c > 1 else n for n, c in turn.tool_calls)
-        blocks.append(_lines_to_block([_line((f"  tools: {summary}", _CODE))]))
-    return join_vertical(*blocks)
+        lines.append(_line((f"  tools: {summary}", _CODE)))
+    return lines
 
 
-def render_live_sessions_block(sessions: Sequence[LiveSession]) -> Block:
-    """Render live discovered sessions as a ``painted.Block``."""
+def render_live_sessions(sessions: Sequence[LiveSession]) -> list[Line]:
+    """Render live discovered sessions."""
     if not sessions:
         none = "No session has gone on in the last two hours. `siftd peek --all` lists the ones before that."
-        return _lines_to_block([_line((none, _DIM))])
+        return [_line((none, _DIM))]
     lines = [_line(("SESSION      HARNESS          TURNS  LAST WENT ON  MODEL                WORKSPACE", _HEADING))]
     for s in sessions:
         harness_col = s.harness[:16].ljust(16)
@@ -1068,15 +1065,15 @@ def render_live_sessions_block(sessions: Sequence[LiveSession]) -> Block:
         last_col = _last_went_on(asdict(s)).ljust(12)
         row = f"{harness_col} {turns_col}  {last_col}  {model_col} {s.workspace_path or '-'}"
         lines.append(_line((f"{s.session_id[:12].ljust(12)} ", _LABEL), (row, _PLAIN)))
-    return _lines_to_block(lines)
+    return lines
 
 
-def _terminal_conversations(payload: Mapping[str, Any], *, width: int | None = None) -> Block:
+def _terminal_conversations(payload: Mapping[str, Any]) -> list[Line]:
     convs: Sequence[Mapping[str, Any]] = payload["conversations"]
     if not convs:
-        return text_to_block([_nothing_found(payload)])
+        return text_lines([_nothing_found(payload)])
     if any("turns" in c for c in convs):
-        return markdown_to_block("\n\n---\n\n".join(_md_conversation(c) for c in convs), width=width)
+        return markdown_lines("\n\n---\n\n".join(_md_conversation(c) for c in convs))
     rows = [("ID", *_LISTED), *(_listed(c) for c in convs)]
     wide = [max(len(row[col]) for row in rows) for col in range(len(rows[0]) - 1)]
     lines = []
@@ -1089,12 +1086,12 @@ def _terminal_conversations(payload: Mapping[str, Any], *, width: int | None = N
         lines.append(
             _line((f"{sid.ljust(wide[0])}  ", _HEADING if nth == 0 else _LABEL), ("  ".join([*cells, title]), style))
         )
-    return _lines_to_block(lines)
+    return lines
 
 
-def _terminal_projects(payload: Mapping[str, Any]) -> Block:
+def _terminal_projects(payload: Mapping[str, Any]) -> list[Line]:
     if not payload["projects"]:
-        return _lines_to_block([_line(("No projects.", _DIM)), _line((_in_no_project(payload), _PLAIN))])
+        return [_line(("No projects.", _DIM)), _line((_in_no_project(payload), _PLAIN))]
     width = max(len("PROJECT"), *(len(str(project["name"])) for project in payload["projects"]))
     lines = [_line((f"{'PROJECT'.ljust(width)}  CONVERSATIONS  LAST", _HEADING))]
     for project in payload["projects"]:
@@ -1104,61 +1101,59 @@ def _terminal_projects(payload: Mapping[str, Any]) -> Block:
         lines += [_line((f"  {known}", _DIM)) for known in _known_by(project)]
     if payload["without"]:
         lines.append(_line((_in_no_project(payload), _PLAIN)))
-    return _lines_to_block(lines)
+    return lines
 
 
-def _terminal_search(payload: Mapping[str, Any]) -> Block:
+def _terminal_search(payload: Mapping[str, Any]) -> list[Line]:
     if not payload["results"]:
-        return text_to_block([_nothing_found(payload, words=True)])
+        return text_lines([_nothing_found(payload, words=True)])
     lines = []
     for sid, about, passage, reply in _hits(payload):
         lines.append(_line((sid, _LABEL), (f"  {about}", _DIM)))
         lines.append(_line(("  ", _PLAIN), *((piece, _BOLD if found else _PLAIN) for piece, found in passage)))
         if reply:
             lines.append(_line((f"  > {reply}", _PLAIN)))
-    return _lines_to_block([*lines, _line(("", _PLAIN)), _line((f"Read on: {_read_on(payload)}", _DIM))])
+    return [*lines, _line(("", _PLAIN)), _line((f"Read on: {_read_on(payload)}", _DIM))]
 
 
-def render_terminal(data: Any, *, op_name: str | None = None, width: int | None = None) -> Block:
-    """Render an op answer or domain object into a ``painted.Block``."""
+def render_terminal(data: Any, *, op_name: str | None = None) -> list[Line]:
+    """Render an op answer or domain object, line by line."""
     if isinstance(data, FollowTurn):
-        return render_follow_turn(data, width=width)
+        return render_follow_turn(data)
     if isinstance(data, list) and all(isinstance(x, LiveSession) for x in data):
-        return render_live_sessions_block(data)
+        return render_live_sessions(data)
     payload = _normalize(data)
     if not isinstance(payload, Mapping):
-        return markdown_to_block(str(payload), width=width)
+        return markdown_lines(str(payload))
 
     if _is_projects(payload):
         body = _terminal_projects(payload)
     elif _is_said_of_projects(payload):
-        body = text_to_block(_said_lines(payload))
+        body = text_lines(_said_lines(payload))
     elif op_name in _SAID:
-        body = text_to_block(_SAID[op_name](payload))
+        body = text_lines(_SAID[op_name](payload))
         if table := _by_model(payload):
-            body = join_vertical(body, markdown_to_block(table, width=width))
+            body += markdown_lines(table)
     elif isinstance(payload.get("conversations"), list):
-        body = _terminal_conversations(payload, width=width)
+        body = _terminal_conversations(payload)
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _terminal_search(payload)
     elif _is_live_session(payload):
         live, turns = payload["session"], payload["turns"]
-        head = render_live_sessions_block([LiveSession(**live)])
-        body = join_vertical(head, *(render_follow_turn(FollowTurn(**turn), width=width) for turn in turns))
+        body = render_live_sessions([LiveSession(**live)])
+        body += [line for turn in turns for line in render_follow_turn(FollowTurn(**turn))]
     elif _is_doctor(payload):
-        body = text_to_block(_doctor_lines(payload))
+        body = text_lines(_doctor_lines(payload))
     else:
-        body = markdown_to_block(render_markdown({k: v for k, v in payload.items() if k != "remainder"}), width=width)
+        body = markdown_lines(render_markdown({k: v for k, v in payload.items() if k != "remainder"}))
 
     remainders = payload.get("remainder")
     if isinstance(remainders, list) and remainders:
-        rem = [
+        body += [
             _line((f"! [{r.get('kind', 'info')}] {r.get('note', '')}", _WARN))
             for r in remainders
             if isinstance(r, Mapping)
         ]
-        if rem:
-            return join_vertical(body, _lines_to_block(rem))
     return body
 
 
@@ -1169,7 +1164,6 @@ def emit(
     op_name: str | None = None,
     stream: TextIO | None = None,
     use_ansi: bool | None = None,
-    width: int | None = None,
 ) -> None:
     """Emit ``data`` in ``terminal``, ``md``/``markdown``, or ``json`` format."""
     out = stream if stream is not None else sys.stdout
@@ -1181,7 +1175,7 @@ def emit(
         out.write(render_markdown(data, op_name=op_name) + "\n")
         out.flush()
     elif mode == "terminal":
-        print_rendered(render_terminal(data, op_name=op_name, width=width), stream=out, use_ansi=use_ansi)
+        print_rendered(render_terminal(data, op_name=op_name), stream=out, use_ansi=use_ansi)
     else:
         raise ValueError(f"unsupported output format: {fmt!r}")
 
@@ -1189,15 +1183,15 @@ def emit(
 __all__ = [
     "counted",
     "emit",
-    "markdown_to_block",
+    "markdown_lines",
     "print_rendered",
     "render_follow_turn",
     "render_json",
-    "render_live_sessions_block",
+    "render_live_sessions",
     "render_markdown",
     "render_terminal",
     "resolve_ansi",
     "sized",
-    "text_to_block",
+    "text_lines",
     "tool_text",
 ]

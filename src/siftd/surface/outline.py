@@ -12,11 +12,11 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from painted import Block, join_vertical
+from painted import Line
 
 from siftd.index._rules import cut_line
 from siftd.paths import local_tz
-from siftd.surface.render import counted, markdown_to_block, render_markdown, text_to_block, tool_text
+from siftd.surface.render import counted, markdown_lines, render_markdown, text_lines, tool_text
 from siftd.surface.when import told
 
 SHORT = 8_000  # characters of a conversation that is printed whole: some 2,000 tokens
@@ -142,21 +142,22 @@ def calls_counted(turn: Mapping[str, Any]) -> dict[str, Any]:
     return {**turn, "narrative": said, "calls": _calls(turn["narrative"])}
 
 
-def render_show(conversation: Mapping[str, Any], *, part: bool, full: bool, tools: bool, around: str = "") -> Block:
+def render_show(
+    conversation: Mapping[str, Any], *, part: bool, full: bool, tools: bool, around: str = ""
+) -> list[Line]:
     """What ``siftd show`` prints of the answer to it. ``part``: some of the turns were asked for, not all. ``tools``:
     with what each tool was given and gave back. ``around``: the words it was asked for with."""
     sid, turns = str(conversation["id"])[:12], conversation["turns"]
     shown = {**conversation, "started_at": told(conversation.get("started_at"), local_tz(), zone_too=True)}
 
-    def whole(note: str = "") -> Block:
-        body = markdown_to_block(render_markdown({"conversation": shown}))
-        return join_vertical(body, text_to_block(["", note])) if note else body
+    def whole(note: str = "") -> list[Line]:
+        return markdown_lines(render_markdown({"conversation": shown})) + text_lines(["", note] if note else [])
 
     everything = f"--full prints everything, some {max(1, round(sum(map(_length, turns)) / 4_000)):,},000 tokens."
     if not (full or part) and is_long(turns):
         shown["turns"] = []
         note = f"An outline, as it is long. A turn, with those beside it: siftd show {sid} --at-turn N. {everything}"
-        return join_vertical(whole(), text_to_block(["", *outline(conversation), "", note]))
+        return whole() + text_lines(["", *outline(conversation), "", note])
     if not tools:
         shown["turns"] = list(map(calls_counted, turns))
     if full:
