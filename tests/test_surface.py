@@ -75,6 +75,7 @@ from siftd.capture.exchange import ANNOTATIONS, ERASURES, ExchangeError, Held, P
 from siftd.capture.vault import in_bytes, note_received
 from siftd.capture.wire import MAX_HELD, MAX_PACKED, MAX_PARCEL, MAX_WORDS, PROTOCOL, held_to_json, parcel_to_json
 from siftd.cli import main as cli_main
+from siftd.cli.progress import Line
 from siftd.config import device_name
 from siftd.ids import session_id, session_ref
 from siftd.index import (
@@ -1527,6 +1528,90 @@ def _siftd(*argv: str) -> tuple[int, str, str]:
     return cli_main(list(argv), stdout=out, stderr=err), out.getvalue(), err.getvalue()
 
 
+_FOLLOWS = "Putting what only siftd.db has in the vault, then bringing the index up to date with it."
+
+
+class _Terminal(io.StringIO):
+    """Where a person sits. ``shows`` is what stands there by now, line by line."""
+
+    def isatty(self) -> bool:
+        return True
+
+    def shows(self) -> list[str]:
+        lines = []
+        for line in self.getvalue().split("\n"):
+            cells: list[str] = []
+            for written in line.split("\r"):  # each time from the start of the line, over what is there
+                cells[: len(written)] = written
+            lines.append("".join(cells).rstrip())
+        return lines
+
+
+@given(
+    done=st.lists(
+        st.tuples(st.sampled_from(["reading logs", "making vectors"]), st.integers(0, 10**6), st.integers(0, 10**6))
+        | st.text(st.characters(codec="ascii", categories=["L", "N"]), min_size=1, max_size=70),
+        max_size=12,
+    ),
+    waits=st.booleans(),
+)
+def test_the_line_that_says_how_far_it_is_stands_alone_and_is_gone_at_the_end(
+    done: list[tuple[str, int, int] | str], waits: bool
+) -> None:
+    """Nothing of an earlier one is left beside it, nor beside a line that stays. One that comes too soon after another
+    about the same is passed over, and a new one of something else never is."""
+    seconds = itertools.count(step=1 if waits else 0)
+    stay, now = list[str](), ("", "")
+    with patch("siftd.cli.progress.time.monotonic", lambda: next(seconds)), Line(screen := _Terminal()) as line:
+        for one in done:
+            if isinstance(one, str):
+                line.tell(one)
+                stay, now = [*stay, one], (now[0], "")
+            else:
+                line.step(*one)
+                what, count, of = one
+                if waits or what != now[0]:
+                    now = what, f"{what}: {count:,} of {of:,}" if of else f"{what}: {count:,}" if count else what
+            assert screen.shows() == [*stay, now[1]]
+    assert screen.shows() == [*stay, ""]
+
+
+def test_a_person_at_a_terminal_sees_how_far_an_import_is_and_nobody_else_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ingest too. What is in the way of a program, a pipe or a timer is not printed there."""
+    monkeypatch.setattr("siftd.cli.progress.EVERY", 0.0)
+    build_rich_v16_db(old := tmp_path / "siftd.db")
+    log = Path("~/.claude/projects/w/bob-shared.jsonl").expanduser()
+    log.parent.mkdir(parents=True)
+    _worked(log, "bob-shared", datetime(2026, 1, 1, tzinfo=UTC), [("Look for a zebra.", [("There is none.", None)])])
+    os.utime(log, (0, 0))
+
+    def run(where: str, screen: io.StringIO, *argv: str) -> str:
+        paths = [f"--{name}={tmp_path / where / name}" for name in ("index", "vault", "annotations", "vectors")]
+        assert cli_main([*argv, *paths, f"--legacy-db={old}"], stdout=io.StringIO(), stderr=screen) == 0
+        return screen.getvalue()
+
+    compares, imports = "comparing siftd.db with the logs: 1 of 1", ("db", "import")
+    steps = {
+        ("ingest", "--no-atlas"): [
+            "capturing logs of claude_code: 1 of 1",
+            "reading logs: 1 of 1",
+            "reading siftd.db: 7",
+        ],
+        (*imports, "--dry-run"): [compares],
+        imports: [compares, "importing from siftd.db: 6 of 6", "reading logs: 7 of 7", "writing the index: 6 of 6"],
+    }
+    for command, says in steps.items():
+        written = run("seen", screen := _Terminal(), *command)
+        assert [step for step in says if f"\r{step}" not in written] == [], (command, written.split("\r"))
+        assert screen.shows() == ([_FOLLOWS, ""] if command == imports else screen.shows()[:-1] + [""])
+        piped = run("piped", io.StringIO(), *command)
+        assert "\r" not in piped and piped.splitlines() == screen.shows()[:-1]
+        for silent in ("--json", "--quiet"):
+            assert run(f"no {silent}", _Terminal(), *command, silent) == ""
+
+
 def test_auth_login_waits_for_the_person_and_logout_forgets(
     tmp_path: Path, issuer: _SignInServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1955,7 +2040,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     )
     assert _everything_under(tmp_path) == stores
     rc, out, err = run("db", "import")
-    assert (rc, err) == (0, "") and re.fullmatch(
+    assert (rc, err) == (0, f"{_FOLLOWS}\n") and re.fullmatch(
         r"Imported 6 conversations that nothing but siftd.db had\n"
         r"Imported 1 conversation that siftd.db says more of than the log, [\d.]+ KiB\n"
         r"Imported the old ids and project of 1 conversation that siftd has already\nImported 4 tags\n"
@@ -1993,7 +2078,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     assert run(*ingest) == (0, "", "")
     for _ in range(2):
         rc, out, err = run("db", "import")
-        assert rc == 1 and set(err.splitlines()) == {
+        assert rc == 1 and set(err.splitlines()[1:]) == {
             f"warning: 1 conversation stays in siftd.db alone: {why}"
             for why in (
                 "an id that is too long for the name of a file",
@@ -2025,7 +2110,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
             for change in changes:
                 conn.execute(change)
         assert run(*ingest) == (0, "", "")
-        assert run("db", "import") == (0, done[1].replace("Nothing to import", again), ""), changes
+        assert run("db", "import") == (0, done[1].replace("Nothing to import", again), f"{_FOLLOWS}\n"), changes
         assert run("db", "import") == done
     late, _ = bobs = [session_id(session_ref("claude_code", sid)) for sid in ("bob-shared", "bob-private")]
     for row in (row for row in left if row["id"] in bobs):  # the last word on the folder's remote is siftd.db's

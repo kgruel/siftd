@@ -63,6 +63,7 @@ from siftd.index.stamp import WholeReason
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter
 from siftd.paths import local_tz
 from siftd.peek import LAST_TURNS, RECENT, find_live_session, read_live_session
+from siftd.progress import Step, nobody
 from siftd.surface import journal
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
@@ -105,7 +106,7 @@ class CallContext:
 
     ``tell`` says a line to a person before work that takes long. A command line has it unless its output is for a
     program (``--json``) or nobody (``--quiet``). Where there is one, an answer also has the little that only its words
-    need.
+    need. ``step`` is told how far that work is; a command line shows it to who sits at a terminal.
     """
 
     index_path: Path
@@ -120,6 +121,7 @@ class CallContext:
     run_from: Iterable[Environ] | None = None
     tagged_project: str | None = None
     tell: Callable[[str], None] | None = None
+    step: Step = nobody
 
 
 def default_call_context(
@@ -343,6 +345,7 @@ def _run_rebuild(
             build_atlas=atlas,
             survey=survey,
             on_whole=on_whole,
+            step=ctx.step,
         )
     else:
         res = idx_rebuild.rebuild_index(
@@ -359,6 +362,7 @@ def _run_rebuild(
             leave_out=unreadable,
             build_atlas=atlas,
             over_newer=True,  # `siftd rebuild`, which a person types
+            step=ctx.step,
         )
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
     if res.unread:
@@ -599,6 +603,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     idle_after=idle_after,
                     force=force,
                     failed=failed,
+                    step=ctx.step,
                 ),
             ),
             remainder=_with_not_captured(failed),
@@ -715,7 +720,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=not skip_capture)
         if not skip_capture:
             cap_summary = _cap_summary(
-                vault, capture_vault.capture_all(vault, harnesses=looked_for, force=force, failed=failed)
+                vault,
+                capture_vault.capture_all(vault, harnesses=looked_for, force=force, failed=failed, step=ctx.step),
             )
         index_data, remainders = _run_rebuild(
             ctx, atlas=atlas, include_legacy=include_legacy, embed=embed, incremental=True, survey=survey

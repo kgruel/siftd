@@ -29,6 +29,7 @@ from siftd.cli import db as cli_db
 from siftd.cli import install as cli_install
 from siftd.cli import project as cli_project
 from siftd.cli import tag as cli_tag
+from siftd.cli.progress import Line, looks_on
 from siftd.config import auth_config as load_auth_config
 from siftd.config import embeds_new, given_device_name, harnesses
 from siftd.config import serve_config as load_serve_config
@@ -53,6 +54,7 @@ from siftd.peek import (
     list_live_sessions,
     read_live_session,
 )
+from siftd.progress import nobody
 from siftd.surface import journal
 from siftd.surface.backup import in_backup
 from siftd.surface.doctor import no_such_keys
@@ -608,16 +610,17 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         return _run_peek(ns, there, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":
         return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)
-    if ns.command == "db":
-        return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":
         return _run_serve(ns, ctx, command=_as_it_was_typed() if is_process else None, stderr=err)
     if ns.command == "mcp":
         return _run_mcp(ns, ctx)
 
-    op = ops_by_cmd[ns.command]
+    line = Line(err)
     if not (ns.quiet or ns.out_json):
-        ctx = replace(ctx, tell=lambda line: print(line, file=err, flush=True))
+        ctx = replace(ctx, tell=line.tell, step=line.step if looks_on(err) else nobody)
+    if ns.command == "db":
+        return cli_db.run(ns, ctx, line, stdout=out, stderr=err)
+    op = ops_by_cmd[ns.command]
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
     if (tagged := getattr(ns, "tagged_project", None)) is not None:
@@ -630,11 +633,12 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
             _err(str(exc), stderr=err)
             return refused(_UNKNOWN)
     try:
-        answer = (
-            cli_project.answer(ns, ctx)
-            if op.name == "project"
-            else faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
-        )
+        with line:
+            answer = (
+                cli_project.answer(ns, ctx)
+                if op.name == "project"
+                else faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+            )
     except Exception as exc:
         code = faceplate_cli.exit_code(catalog, exc)  # raises again what is no failure but a bug
         failure = exc if isinstance(exc, Failure) else catalog.translate(exc)

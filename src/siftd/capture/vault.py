@@ -62,6 +62,7 @@ from siftd.ids import (
     session_ref,
 )
 from siftd.paths import local_tz
+from siftd.progress import Step, each, nobody
 
 IDLE_AFTER = 900.0  # seconds without a word before the end of a log is captured too
 ENVELOPE_VERSION = 1
@@ -656,6 +657,7 @@ def capture_all(
     idle_after: float = IDLE_AFTER,
     force: bool = False,
     failed: list[NotCaptured] | None = None,
+    step: Step = nobody,
 ) -> list[CaptureResult]:
     """Discover and capture all sources of ``harnesses`` (:func:`siftd.config.harnesses`). One that cannot be captured
     is put with those ``failed``, if there is such a list, and keeps nobody from the others. What ails the vault or the
@@ -670,9 +672,10 @@ def capture_all(
             harness_roots = list(roots[harness.name])
             if not harness_roots:
                 continue
-        discovered = sorted(discover(harness, harness_roots))
+        if not (discovered := sorted(discover(harness, harness_roots))):
+            continue
         base_counts = Counter(primary_source_name(harness, p) for p in discovered)
-        for path in discovered:
+        for path in each(discovered, step, f"capturing logs of {harness.name}", of=len(discovered)):
             try:
                 source = _resolve_source_name(
                     vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1

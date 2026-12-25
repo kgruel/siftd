@@ -47,6 +47,7 @@ from siftd.index.rebuild import StoreDirs, store_dirs
 from siftd.legacy.reader import read_legacy_db
 from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
 from siftd.paths import list_accounts
+from siftd.progress import Step, each
 from siftd.surface.backup import MARKER, in_backup
 from siftd.surface.ops import CallContext, update_index_of
 
@@ -122,7 +123,10 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
             _compare(plan, ctx, legacy_db, old, unseen)
         tags = sum(_import_tags(plan, ctx.device, dry_run=dry_run) for plan in plans)
         if not dry_run:
-            size = sum(_import_rows(plan, old, normalize_device(ctx.device), left, unseen) for plan in plans)
+            if ctx.tell is not None and any(plan.rows or plan.fuller or plan.names for plan in plans):
+                ctx.tell("Putting what only siftd.db has in the vault, then bringing the index up to date with it.")
+            device = normalize_device(ctx.device)
+            size = sum(_import_rows(plan, old, device, left, unseen, ctx.step) for plan in plans)
     if not dry_run:
         notes = update_index_of(ctx)
         if (more := get_index_state(ctx.index_path).from_old_database - left.total()) > 0:
@@ -194,7 +198,10 @@ def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, u
     if not plan.names or plan.dirs.vault is None:
         return
     vault, imported = Vault(plan.dirs.vault, normalize_device(ctx.device)), plan.share.imported
-    copies = read_legacy_db(legacy_db, only={old_id for ids in plan.names.values() for old_id in ids})
+    old_ids = {old_id for ids in plan.names.values() for old_id in ids}
+    copies = each(
+        read_legacy_db(legacy_db, only=old_ids), ctx.step, "comparing siftd.db with the logs", of=len(old_ids)
+    )
     still_more: set[str] = set()
 
     def before(ref: str) -> list[Address]:
@@ -260,7 +267,9 @@ def _import_tags(plan: _Plan, device: str, *, dry_run: bool) -> int:
     return len(new)
 
 
-def _import_rows(plan: _Plan, old: OldDatabase, device: str, left: Counter[str], unseen: Counter[str]) -> int:
+def _import_rows(
+    plan: _Plan, old: OldDatabase, device: str, left: Counter[str], unseen: Counter[str], step: Step
+) -> int:
     """Put the conversations of ``plan`` in the vault, those it already has first; the bytes that were new to it."""
     if plan.dirs.vault is None or not (plan.rows or plan.fuller or plan.names):
         return 0
@@ -272,7 +281,7 @@ def _import_rows(plan: _Plan, old: OldDatabase, device: str, left: Counter[str],
             (OLD_MORE, plan.fuller, unseen),
             (OLD_ROWS, plan.rows, left),
         ):
-            for ref, ids in list(taken.items()):
+            for ref, ids in each(list(taken.items()), step, "importing from siftd.db", of=len(taken)):
                 source, names_only = imported_source(ref, kind), kind == OLD_NAMES
                 rows = old.rows_of(ids, owner=plan.account, names_only=names_only)
                 if names_only and source in plan.share.imported:

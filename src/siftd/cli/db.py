@@ -13,6 +13,7 @@ from faceplate import Remainder
 from rawcask import VaultError
 
 from siftd.capture.exchange import Diverged, source_of
+from siftd.cli.progress import Line
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
@@ -117,7 +118,7 @@ class _Done:
     whole: bool = True
 
 
-def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+def run(ns: argparse.Namespace, ctx: CallContext, line: Line, *, stdout: TextIO, stderr: TextIO) -> int:
     command, what = {
         "backup": (_back_up, lambda: f"backup to {Path(ns.folder).expanduser().absolute()}"),
         "import": (_import, lambda: "import"),
@@ -126,9 +127,10 @@ def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: Tex
     }[ns.db_command]
     try:
         if getattr(ns, "dry_run", False):
-            done = command(ns, ctx)
+            with line:
+                done = command(ns, ctx)
         else:
-            with journal.run(what(), ctx.index_path) as this:
+            with line, journal.run(what(), ctx.index_path) as this:
                 done = command(ns, ctx)
                 this.did(done.answer, (*done.warnings, *done.errors), whole=done.whole)
     except (RemoteError, VaultError, IndexUnavailableError, IndexBusyError, OSError, ValueError) as exc:

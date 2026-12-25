@@ -498,9 +498,11 @@ def plan_peer_keys(
     changed_keys: AbstractSet[str],
     erased_sources: AbstractSet[str],
     live_affected_refs: AbstractSet[str],
+    named_refs: AbstractSet[str] = frozenset(),
 ) -> list[str]:
-    """Select unchanged, unerased peer source keys that must be re-decoded for ``live_affected_refs``."""
-    if not live_affected_refs:
+    """Select unchanged, unerased peer source keys that must be re-decoded for ``live_affected_refs``; and for the
+    ``named_refs`` those that have what ``siftd.db`` called them, and no log."""
+    if not (live_affected_refs or named_refs):
         return []
     peers: list[str] = []
     for key in ordered_keys:
@@ -508,7 +510,8 @@ def plan_peer_keys(
             continue
         info = decoded_new[key]
         _, src = split_source_key(key)
-        if info.erased or src in erased_sources or not any(r in live_affected_refs for r in info.refs):
+        wanted = live_affected_refs if imported_ref(src) is None else live_affected_refs | named_refs
+        if info.erased or src in erased_sources or wanted.isdisjoint(info.refs):
             continue
         peers.append(key)
     return peers
