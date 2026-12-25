@@ -27,7 +27,7 @@ from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, n
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
-from siftd.index.rebuild import StoreDirs, look_over, store_dirs
+from siftd.index.rebuild import StoreDirs, look_over, store_dirs, told_to_erase
 from siftd.index.stamp import WholeReason
 from siftd.keys import misread
 from siftd.paths import account_dirs, config_file, list_accounts, pricing_override_file
@@ -256,6 +256,9 @@ def examine(
         note = f"{counted(waiting, 'conversation')} cannot be found by meaning yet, only by words"
         note += ": `siftd ingest --embed` has the vectors made, or says what is in the way"
         findings.append(Remainder(kind="no-vectors", note=note))
+    if index.erased_up_to not in (None, told_to_erase(vault_dir, accounts_dir)):
+        note = "the index or its vectors may still hold text that was erased: `siftd ingest` does away with it"
+        findings.append(Remainder(kind="erased-in-index", note=note))
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said

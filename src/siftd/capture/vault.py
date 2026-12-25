@@ -765,6 +765,16 @@ def last_kept(vault_dir: Path | None) -> int:
     return max((path.stat().st_ctime_ns for path in noted), default=0)
 
 
+def erasures_told(vaults: Iterable[Path]) -> int:
+    """How many bytes these vaults have of what was erased, as far as they can be looked into. Another answer than
+    before means that something was."""
+    told = 0
+    for vault in vaults:
+        with contextlib.suppress(OSError):
+            told += sum(log.stat().st_size for log in vault.glob("devices/*/erasures.jsonl"))
+    return told
+
+
 def _is_of_one_log(vault: Vault, exc: Exception) -> bool:
     """Whether a log could not be captured for what it is, or for what the vault has noted of it, and any other could
     be. What may not be opened or written in the vault stops them all."""

@@ -1165,6 +1165,7 @@ def _open_accounts(
     return accounts
 
 
+@idx_rebuild.forgets_what_was_erased
 @without_unreadable_accounts
 @_begun_anew_where_it_moved_on
 def update_index(

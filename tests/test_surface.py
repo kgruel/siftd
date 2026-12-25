@@ -723,6 +723,7 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(tmp_path: Path, mon
     assert [(f["kind"], f"cap:bench/{odd}@1" in f["note"]) for f in found] == [
         ("erasure-waits", True),
         ("not-an-account", False),
+        ("erased-in-index", False),
     ]
     ingest()
     told = json.loads(ask("--json"))

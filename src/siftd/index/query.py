@@ -91,7 +91,7 @@ from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
 from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
 from siftd.index.projects import Facts, Placed, Said, place_all, places_over
-from siftd.index.rebuild import docs_without_vectors, refused_texts, tag_events
+from siftd.index.rebuild import ERASED_UP_TO, docs_without_vectors, refused_texts, tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
@@ -171,6 +171,7 @@ class IndexState:
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
     unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
     without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
+    erased_up_to: str | None = None  # what was erased and is gone from its pages too (rebuild.told_to_erase)
 
 
 def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
@@ -266,6 +267,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 without_vectors=len(docs_without_vectors(conn, space, refused_texts(meta)))
                 if (space := meta.get("vectors_space"))
                 else 0,
+                erased_up_to=meta.get(ERASED_UP_TO, "0"),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")

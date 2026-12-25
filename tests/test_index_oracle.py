@@ -81,7 +81,7 @@ from siftd.index.query import (
     logs_not_in,
     search_index,
 )
-from siftd.index.rebuild import rebuild_index
+from siftd.index.rebuild import ERASED_UP_TO, rebuild_index, told_to_erase
 from siftd.index.schema import open_index_ro, open_index_rw
 from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.update import update_index
@@ -206,7 +206,8 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
 
 def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
     """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized. An ingest that finds
-    nothing to change does not note that it looked, as a rebuild does (``vault_as_of``)."""
+    nothing to change does not note that it looked, as a rebuild does (``vault_as_of``), and one that began before
+    something was erased leaves it to the next to see that nothing is left of that."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -216,7 +217,8 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
         out["index_meta"] = [
             (str(key), str(value))
             for key, value in conn.execute("SELECT key, value FROM index_meta ORDER BY key")
-            if key not in ("db_id", "vault_as_of") and not (ignore_inc_state and key.startswith("inc_state"))
+            if key not in ("db_id", "vault_as_of", ERASED_UP_TO)
+            and not (ignore_inc_state and key.startswith("inc_state"))
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
         out["searchidx_units"] = [
@@ -1202,6 +1204,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._rebuild_into(self.index_path)
         made = update()
         assert made.accounts_left_out.keys() == self.broken.keys()
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            noted = conn.execute("SELECT value FROM index_meta WHERE key = ?", (ERASED_UP_TO,)).fetchone()
+        assert (noted or ("0",))[0] == told_to_erase(self.stores[None].vault_dir, self.accounts_dir)
         for ac in (ac for store in self.stores.values() for ac in store.aider_copies):
             if ac.erased_whole:
                 ac.erased_indexed = True
