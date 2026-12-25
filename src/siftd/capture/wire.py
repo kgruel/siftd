@@ -18,6 +18,7 @@ from siftd.capture.exchange import (
     Diverged,
     ExchangeError,
     Held,
+    Misplaced,
     Parcel,
     StandIn,
     Tail,
@@ -46,6 +47,7 @@ _REFUSALS: dict[str, type[ExchangeError]] = {
     "damaged": Damaged,  # before what it is one of
     "unexplained": Unexplained,
     "too-large": TooLarge,
+    "misplaced": Misplaced,
     "exchange": ExchangeError,
 }
 

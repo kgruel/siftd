@@ -38,7 +38,7 @@ from functools import cache, lru_cache
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, Protocol
 
-from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, normalize_device
+from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Span, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
 from siftd.annotations import AnnotationEvent, whole_lines
@@ -96,6 +96,11 @@ class Damaged(Unexplained):
 
 class TooLarge(ExchangeError):
     """A log says that it holds more than siftd reads, or more than can come of the chunks it names."""
+
+
+class Misplaced(ExchangeError):
+    """An erasure gives other bytes for its lines than they have. It harms no vault that has the text; but one that is
+    sent what was left of it has nothing else to go by."""
 
 
 class Diverged(ExchangeError):
@@ -159,7 +164,7 @@ class LeftOut(NamedTuple):
 
     device: str
     log: str
-    why: Unexplained | TooLarge
+    why: Unexplained | TooLarge | Misplaced
 
 
 @dataclass(frozen=True)
@@ -689,7 +694,8 @@ class Store:
         return Parcel(tuple(tails))
 
     def _check(self, parcel: Parcel) -> None:
-        """Refuse a tag or an erasure that the readers of these logs would trip over, for they read them whole."""
+        """Refuse a tag or an erasure that the readers of these logs would trip over, for they read them whole; and an
+        erasure that gives other bytes for its lines than they have here (:class:`Misplaced`)."""
         for tail in parcel.tails:
             if tail.log not in _ABOUT_ALL:
                 continue
@@ -706,8 +712,16 @@ class Store:
                     (scratch.root / "devices" / "check").mkdir(parents=True)
                     (scratch.root / "devices" / "check" / ERASURES).write_bytes(tail.data)
                     scratch.settle()  # reads every record as a vault does
+                    here = Reader(self.vault) if (self.vault / "vault.json").is_file() else scratch
+                    misplaced = here.misplaced(
+                        (Span(at, record["lines"]), record["first_byte"], record["bytes"])
+                        for record in records
+                        if "erase" in record and (at := _erased(record)).line is not None
+                    )
             except (*_MISSHAPEN, VaultError) as exc:
                 raise ExchangeError(f"{tail.log}: a record is not one siftd writes") from exc
+            if misplaced:
+                raise Misplaced(f"{tail.log}: it gives other bytes for {misplaced[0].at} than are there")
 
     def _told(self, device: str, parcel: Parcel, trial: Vault) -> list[_Told]:
         """What the sessions' logs in ``parcel`` say anew, generation by generation, and they in the vault for a
@@ -1038,7 +1052,7 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
             for some in itertools.batched(lacking, _PARCEL_CHUNKS):
                 to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
         raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
-    except (Unexplained, TooLarge) as exc:
+    except (Unexplained, TooLarge, Misplaced) as exc:
         if len(parcel.tails) == 1:
             log = parcel.tails[0].log
             why = Damaged(f"{device}: a part of {log} is damaged: {exc}") if isinstance(exc, Damaged) else exc

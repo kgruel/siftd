@@ -51,6 +51,7 @@ from siftd.capture.exchange import (
     Diverged,
     ExchangeError,
     Held,
+    Misplaced,
     Parcel,
     StandIn,
     Store,
@@ -124,7 +125,7 @@ def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[st
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
     assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
-    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d")):
+    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d"), Misplaced("e")):
         back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
         assert (type(back), str(back)) == (type(refusal), str(refusal))
 
@@ -1887,6 +1888,99 @@ class ExchangeMachine(RuleBasedStateMachine):
         }
         for zst in work.vault.parent.rglob("*.zst"):
             assert others.isdisjoint(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
+
+
+_FALSE = ("longer", "earlier", "past the end", "of the next generation", "all that comes", "of no line")
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    journal=st.booleans(),
+    named=st.integers(0, 7),
+    erased=st.none() | st.integers(0, 7),
+    false=st.sampled_from(_FALSE),
+    by=st.sampled_from([1, 50, 10**12]),
+    target=st.sampled_from([1, 200, 1 << 22]),
+)
+def test_a_false_record_of_an_erasure_takes_the_lines_that_it_names_and_no_other(
+    journal: bool, named: int, erased: int | None, false: str, by: int, target: int
+) -> None:
+    """One that is on a server already, in the name of anybody. Whatever it says of bytes and of lines to come, the
+    log goes on whole on its machine, and a new machine can have all of it. One of other bytes than its lines have goes
+    no further than to those that cannot tell, and one that has not come in does not."""
+    with tempfile.TemporaryDirectory(prefix="siftd_false_") as tmp:
+        stores = {n: Store(Path(tmp, n, "vault"), Path(tmp, n, "tags"), n) for n in ("laptop", "hub", "new", "eve")}
+        laptop, hub, new, eve = stores.values()
+        vault = Vault(laptop.vault, "laptop")
+        Vault(hub.vault, "hub")
+        roam = RoamSession(Path(tmp, "workers"), "roam")
+        log = roam.path if journal else Path(tmp, "s.jsonl")
+        said = 0
+
+        def goes_on() -> Address:
+            nonlocal said
+            for _ in range(3):
+                said += 1
+                if journal:
+                    roam.ask(1, f"words {said}")
+                else:
+                    log.write_bytes(b"".join(f"line {n + 1}\n".encode() for n in range(said)))
+            harness = pi_roam.HARNESS if journal else claude_code.HARNESS
+            return capture_source(vault, harness, log, target=target, force=True).address
+
+        def reads(store: Store, at: Address) -> list[bytes | None]:
+            return [line.data for line in Reader(store.vault).lines(replace(at, generation=None))]
+
+        at = goes_on()
+        was = list(vault.lines(at))
+        (line, gone), last = (was[n % (len(was) - 1)] for n in (named, erased or 0)), was[-1]
+        if erased is not None:
+            vault.erase(gone.address, reason="r")
+        gone = set() if erased is None else {(gone.address.line or 0) - 1}
+        assert not push(laptop, hub).left_out
+
+        begin, size = line.offset or 0, len(line.data or b"")
+        n, count = line.address.line or 0, 1
+        if false == "longer":
+            size += by
+        elif false == "earlier":
+            begin, size = max(0, begin - by), size + by
+        elif false in ("past the end", "of the next generation"):
+            n = (last.address.line or 0) + 1 if false == "past the end" else 1
+            count, begin = 5, (last.offset or 0) + len(last.data or b"")
+        else:
+            assume(not journal)  # one whose last line is erased takes no more
+            count = 1 << 40
+        where = replace(at, line=n, generation=(at.generation or 0) + (false == "of the next generation"))
+        record = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": str(where), "reason": "exchange"}
+        record |= {"lines": count, "first_byte": begin, "bytes": size}
+        if false == "of no line":
+            record = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": str(at), "reason": "exchange"}
+            n = 1
+        taken = set(range(n - 1, min(n - 1 + count, len(was)))) if false != "of the next generation" else set()
+        for store in (hub, eve):
+            erasures = store.vault / "devices" / "aaa" / ERASURES
+            erasures.parent.mkdir(parents=True)
+            erasures.write_bytes(json.dumps(record).encode() + b"\n")
+
+        misplaced = false in ("longer", "earlier")
+        clean = Store(Path(tmp, "clean", "vault"), Path(tmp, "clean", "tags"), "clean")
+        assert not push(laptop, clean).left_out
+        Vault(eve.vault, "eve")
+        for left in (push(eve, clean).left_out, pull(laptop, hub).left_out):
+            assert [(one.device, one.log, type(one.why)) for one in left] == (
+                [("aaa", ERASURES, Misplaced)] if misplaced else []
+            )
+
+        now = goes_on()
+        texts = [one.data for one in was]
+        texts += [one.data for one in list(vault.lines(now))[len(was) :]]
+        assert len(texts) >= len(was) + 3 and None not in texts and not any(b"\0" in (text or b"") for text in texts)
+        here = gone if misplaced else gone | taken
+        assert reads(laptop, now) == [None if i in here else text for i, text in enumerate(texts)]
+        assert not push(laptop, hub).left_out and not pull(new, hub).left_out
+        for store in (hub, new):
+            assert reads(store, now) == [None if i in gone | taken else text for i, text in enumerate(texts)]
 
 
 TestExchange = ExchangeMachine.TestCase
