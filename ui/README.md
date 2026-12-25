@@ -1354,6 +1354,9 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 - **A standing brush cannot be dragged.** A brush writes a range into the draft; once it stands
   as a filter it is a filter.
 - **The narrow strip has ticks and no dates.**
+- **A conversation with two models, one without a known price, shows the cost of the other** and
+  does not say so: the list gets one cost for it and not of how many of its tokens (19 of 20,440
+  in one archive). So the assay counts conversations with a cost, never tokens with a price.
 - **The pan's `$` total does not say how many are unpriced.**
 
 **A conversation**

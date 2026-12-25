@@ -34,7 +34,6 @@ test('uncached is never negative', () => {
 
 test('a mixed set never prices the unpriced part', () => {
   expect(mixed.pricedTokens).toBe(1200);
-  expect(mixed.pricedShare).toBeCloseTo(1200 / 1800);
   expect(mixed.unpriced).toEqual({ conversations: 1, tokens: 600 });
   expect(mixed.paid).toBe(10);
   expect(mixed.dividend).toBe(6);
@@ -53,7 +52,6 @@ test('nothing priced: every dollar is null, never 0', () => {
   expect(e.paid).toBeNull();
   expect(e.dividend).toBeNull();
   expect(e.full).toBeNull();
-  expect(e.pricedShare).toBe(0);
   expect(e.kinds.every((k) => k.dollars === null && k.dollarShare === null)).toBe(true);
 });
 

@@ -4,14 +4,13 @@ on:
   push:
     tags:
       - 'v*'
+  # Again by hand, for the tag it is started on: gh workflow run publish.yml --ref v0.4.3
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to publish (e.g. v0.4.3)'
-        required: true
 
+# One ref for all of it: what CI builds and tests, what goes to PyPI, and the version in the formula.
 jobs:
   ci:
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
     with:
       release: true
@@ -29,6 +28,9 @@ jobs:
         with:
           name: dist
           path: dist
+
+      - name: The tag is the version they have
+        run: test -f "dist/siftd-${GITHUB_REF_NAME#v}.tar.gz"
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -48,9 +50,7 @@ jobs:
 
       - name: Write the formula of what PyPI has
         run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          if [ -n "${{ inputs.tag }}" ]; then VERSION="${{ inputs.tag }}"; VERSION=${VERSION#v}; fi
-
+          VERSION="${GITHUB_REF_NAME#v}"
           # PyPI has it a moment after it was published.
           curl -fsS --retry 30 --retry-delay 10 --retry-all-errors -o release.json "https://pypi.org/pypi/siftd/${VERSION}/json"
           URL="$(jq -er '.urls[] | select(.packagetype == "sdist") | .url' release.json)"
@@ -69,7 +69,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/siftd.rb
-          TAG=${GITHUB_REF#refs/tags/}
-          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
-          git diff --cached --quiet || git commit -m "Update siftd to ${TAG}"
+          git diff --cached --quiet || git commit -m "Update siftd to ${GITHUB_REF_NAME}"
           git push
