@@ -474,9 +474,11 @@ conversations.
   when it was asked, and one that was overtaken is thrown away and asked for once more, never twice, so writes that go on do
   not keep the page asking. A tag is changed in the rows the page has, that one tag and nothing else (`putTag`), and asks for no list; an
   erasure takes the rows out (`dropConversations`); a project needs the list anew (`renewCorpus`), shown as soon as it
-  comes. A later list is believed, whatever it says: nothing is laid over it. `tests/writes.test.ts` plays them against each other.
-- **An open conversation and its row say the same tags.** What was read of it and the list are read at two times, and the
-  later one is right (`tagsSince`). Never copy the tags of the one over the other: somebody else may have put one on since.
+  comes. A later list is believed as soon as it is taken, whatever it says: nothing is laid over it. While a hand is on the list
+  none is taken, so what somebody else did meanwhile is not there yet. `tests/writes.test.ts` plays them against each other.
+- **What was read of a conversation is read again once a list that came later has other tags on it, or has it in another
+  project** (`outdated`, `lib/reader.ts`). Do not lay the row's tags over what was read, nor the other way: somebody else may
+  have put one on since, and which of them come with the project only siftd's answer says.
 - **What was asked under one list says nothing of the next** (`lib/questions.ts`): its answer comes late, and may neither stand
   in the place of the new one nor, when it fails, take that away. Keep such an answer in `questions`, not in a map of your own.
 - **What is erased is gone from the page too.** Exact keeps a source's last value when it is no longer asked for, so an

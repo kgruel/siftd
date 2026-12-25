@@ -46,8 +46,6 @@ interface Edition {
   seq: number;
   /** The answer's own name for itself (its ETag); '' when it gave none, and once the page has changed what is in it. */
   tag: string;
-  /** Which ask it answers, or was last said to be the answer to (`asks`). */
-  asked: number;
   /** Newest first. */
   all: Conversation[];
   byId: Map<string, Conversation>;
@@ -58,7 +56,6 @@ let shown: Edition | null = null;
 let waiting: Edition | null = null;
 let editions = 0;
 let asking: Promise<void> | null = null;
-let asks = 0;
 /** Counts the page's own writes that siftd has taken: tags, projects and erasures alike. A list that was asked for before the last of them may not have it, and is not shown. */
 let writes = 0;
 /** A write moved more than the page can work out: the next list that is read is shown at once, whoever's hand is on this one. */
@@ -66,15 +63,15 @@ let due = false;
 /** What `pourNews` last said. */
 let told: Result<'pour'> | null = null;
 
-const edition = (list: Conversation[], tag: string, asked: number): Edition => {
+const edition = (list: Conversation[], tag: string): Edition => {
   // siftd sends it so, and a list left as it came keeps what its columns said of it (`alikeIn`).
   if (list.some((c, i) => i > 0 && c.at > list[i - 1]!.at)) list = [...list].sort((a, b) => b.at - a.at);
-  return { seq: ++editions, tag, asked, all: list, byId: new Map(list.map((c) => [c.id, c])) };
+  return { seq: ++editions, tag, all: list, byId: new Map(list.map((c) => [c.id, c])) };
 };
 
 /** Reads the list, to wait until it is taken. One that a write has overtaken meanwhile is not kept. */
 async function readList(): Promise<void> {
-  const since = writes, asked = ++asks;
+  const since = writes;
   const response = await send(LIST, { cache: 'no-cache' }, LIST_WAIT);
   // It says so when there is no index to list from, and whether it is making one.
   if (!response.ok) throw refused(response.status, LIST, '', null, String((response.status === 503 ? await response.json().catch(() => null) : null)?.kind ?? ''));
@@ -83,11 +80,11 @@ async function readList(): Promise<void> {
   const known = tag === '' ? null : [shown, waiting].find((e) => e?.tag === tag);
   if (since !== writes || known) void response.body?.cancel();
   if (since !== writes) return;
-  if (known) { known.asked = asked; if (known === shown) waiting = null; return came(); }
+  if (known) { if (known === shown) waiting = null; return came(); }
   // A page or a file that something else sent in siftd's place is an answer too, and not columns; a body cut short is none.
   const answer = await response.json().catch((e: unknown) => { if ((e as Error)?.name === 'SyntaxError') return null; throw e; });
   if (since !== writes) return;
-  waiting = edition(decodeColumns(answer as Columns), tag, asked);
+  waiting = edition(decodeColumns(answer as Columns), tag);
   came();
 }
 /** The list is as siftd has it now. */
@@ -168,7 +165,7 @@ export function seedCorpus(conversations: readonly Conversation[] | null): void 
   waiting = null;
   whole = null;
   due = false;
-  shown = conversations === null ? null : edition([...conversations], '', ++asks);
+  shown = conversations === null ? null : edition([...conversations], '');
 }
 
 /** One the page shows, without waiting for the corpus. */
@@ -186,7 +183,7 @@ export const tagsWith = (tags: readonly string[], tag: string, on: boolean): str
 /**
  * After a tag was put on a conversation or taken off, that and nothing else is changed in its row: in the list shown and
  * in one that waits, for both were read before it. Neither is what its ETag names any more, so the next answer is read,
- * and believed whatever it says. The page waits for no list here, and none moves under a hand.
+ * and once it is taken it is believed, whatever it says. The page waits for no list here, and none moves under a hand.
  */
 export function putTag(id: string, tag: string, on: boolean): void {
   writes++;
@@ -198,12 +195,12 @@ export function putTag(id: string, tag: string, on: boolean): void {
 }
 
 /**
- * Asked for as a conversation is read: which tags are on it since. None while the list shown is no later than that, for
- * then what was read knows better; once a later one is shown, those of its row.
+ * Asked for as siftd is asked for a conversation: from then on, its row, once the list shown is one that came later. Until
+ * then there is none, and what siftd says of it is the newer of the two.
  */
-export function tagsSince(id: string): () => readonly string[] | undefined {
-  const since = asks;
-  return () => (shown !== null && shown.asked > since ? shown.byId.get(id)?.tags : undefined);
+export function rowSince(): (id: string) => Conversation | undefined {
+  const since = editions;
+  return (id) => (shown !== null && shown.seq > since ? shown.byId.get(id) : undefined);
 }
 
 /** After an erasure: the list without them, at once. One read before it, waiting or on its way, is not shown. */
@@ -213,7 +210,7 @@ export function dropConversations(ids: readonly string[]): void {
   if (shown === null) return;
   const gone = new Set(ids);
   forgetAnswers();
-  shown = edition(shown.all.filter((c) => !gone.has(c.id)), '', shown.asked);
+  shown = edition(shown.all.filter((c) => !gone.has(c.id)), '');
 }
 
 /** After something was said that many conversations go by: the list as siftd has it now, shown as soon as it is read, though that takes more than one ask. */

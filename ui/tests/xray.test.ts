@@ -60,7 +60,7 @@ test('the Reader\'s base fetch asks for the metrics, and the X-Ray reads that sa
     getJson: async <T>(path: string) => { expect(path).toBe('/api/v1/conversations/c1?include_thinking=true&visible=metrics'); log.push(path); return { conversation: { id: 'c1', turns: [], turn_metrics: { cost_basis: 'responses', rows: [ROW] } } } as T; },
     postJson: async () => { throw new Error('unexpected write'); },
     findConversation: async () => undefined,
-    putTag: () => {}, tagsSince: () => () => undefined,
+    putTag: () => {}, rowSince: () => () => undefined,
     oreOf: () => 'ore.slate',
     soughtIn: async () => NOTHING,
     passageIn: async () => NOTHING,

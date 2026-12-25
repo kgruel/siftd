@@ -63,7 +63,7 @@ function setup(total = 8, over: Partial<Deps> = {}) {
       return id === 'c1' ? { id, workspace: '/w/siftd', name: 'siftd', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', title: '', stem: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
     },
     putTag: (id, tag, on) => { written.push([id, tag, on]); },
-    tagsSince: () => () => undefined,
+    rowSince: () => () => undefined,
     oreOf: (v) => `ore.${v}`,
     soughtIn: async () => NOTHING,
     passageIn: async () => NOTHING,
