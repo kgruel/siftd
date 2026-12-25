@@ -7,7 +7,7 @@ import time
 from types import TracebackType
 from typing import TextIO
 
-_EVERY = 0.1  # seconds, so that writing it costs nothing beside the work
+EVERY = 0.1  # seconds, so that writing it costs nothing beside the work
 
 
 class Line:
@@ -25,7 +25,7 @@ class Line:
     def step(self, what: str, done: int, of: int) -> None:
         """What :data:`siftd.progress.Step` says."""
         now = time.monotonic()
-        if what == self._what and now - self._at < _EVERY:
+        if what == self._what and now - self._at < EVERY:
             return
         self._what, self._at = what, now
         count = f"{done:,} of {of:,}" if of else f"{done:,}" if done else ""

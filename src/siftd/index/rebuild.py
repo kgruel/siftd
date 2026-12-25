@@ -1027,7 +1027,7 @@ def rebuild_index(
                 else:
                     _read_vault(stage, account_of(name), scan, reader, pricing, server=server, today=today)
         inc_state_valid = True
-        if legacy_db is not None:
+        if legacy_db is not None and legacy_db.is_file():
             for ls in each(legacy_reader.read_legacy_db(legacy_db), step, "reading siftd.db"):
                 # Whose a conversation is matters only to a server with accounts; one of nobody's is the server's own.
                 whose = sorted({owner for owner in ls.owners if owner}) if accounts_dir is not None else []

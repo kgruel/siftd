@@ -1564,7 +1564,7 @@ def test_a_person_at_a_terminal_sees_how_far_an_import_is_and_nobody_else_is_tol
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An ingest too. What is in the way of a program, a pipe or a timer is not printed there."""
-    monkeypatch.setattr("siftd.cli.progress._EVERY", 0.0)
+    monkeypatch.setattr("siftd.cli.progress.EVERY", 0.0)
     build_rich_v16_db(old := tmp_path / "siftd.db")
     log = Path("~/.claude/projects/w/bob-shared.jsonl").expanduser()
     log.parent.mkdir(parents=True)
