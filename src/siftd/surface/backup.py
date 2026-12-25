@@ -273,17 +273,17 @@ def _check(store: str, vault_dir: Path, annotations_dir: Path, logs: _Logs) -> N
             raise UnreadableAccount(store, why.replace(str(trial / "annotations"), str(annotations_dir))) from exc
 
 
-def _packed(chunk: Path) -> bytes | None:
+def packed(chunk: Path) -> bytes | None:
     """A chunk as it is kept; None where it is not there, cannot be read, or is not what its name says."""
     try:
-        packed = chunk.read_bytes()
+        kept = chunk.read_bytes()
     except OSError as exc:
         if exc.errno in RAN_OUT:
             raise
         return None
     with contextlib.suppress(zstd.ZstdError):
-        if hashlib.sha256(zstd.decompress(packed)).hexdigest() == chunk.stem:
-            return packed
+        if hashlib.sha256(zstd.decompress(kept)).hexdigest() == chunk.stem:
+            return kept
     return None
 
 
@@ -309,10 +309,10 @@ def _copy_chunks(run: _Run, vault_dir: Path, copy: Path, *, verify: bool) -> set
             kept = copy / chunk.relative_to(vault_dir)
             had = _size(kept)
             if had is None or verify or had != chunk.stat().st_size:
-                if had is None or _packed(kept) is None:
-                    if (packed := _packed(chunk)) is None:
+                if had is None or packed(kept) is None:
+                    if (found := packed(chunk)) is None:
                         continue
-                    yield kept, packed
+                    yield kept, found
                     run.mended += had is not None
             whole.add(chunk.stem)
 
@@ -327,7 +327,7 @@ def _look_for_what_is_missing(run: _Run, store: str, copy: Path, whole: set[str]
 
     def is_whole(sha256: str) -> bool:
         if sha256 not in known:
-            known[sha256] = _packed(copy / "chunks" / sha256[:2] / f"{sha256}.zst") is not None
+            known[sha256] = packed(copy / "chunks" / sha256[:2] / f"{sha256}.zst") is not None
         return known[sha256]
 
     logs: dict[str, None] = {}

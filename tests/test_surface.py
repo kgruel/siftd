@@ -2075,6 +2075,19 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     assert run("db", "import", "--dry-run") == done and run("db", "import") == done
     assert _everything_under(tmp_path / "vault") == stores and run("db", "import", "--quiet") == (0, "", "")
 
+    # Not even then may siftd.db go when a log is damaged that the index has read: nothing else might say what it said
+    held = Reader(tmp_path / "vault")
+    [its] = [at for at in held.sources() if at.source == "claude_code/bob-shared"]
+    chunk = held.generation(its).chunks[0].sha256
+    whole = (part := held.root / "chunks" / chunk[:2] / f"{chunk}.zst").read_bytes()
+    for damage in (part.unlink, lambda: part.write_bytes(bytes(len(whole)))):
+        damage()
+        for again in (("--dry-run",), ()):
+            rc, out, err = run("db", "import", *again)
+            assert (rc, out) == (1, "Nothing to import\n") and "warning: 1 conversation stays in siftd.db" in err
+        part.write_bytes(whole)
+    assert run("db", "import") == done
+
     # A tag that is taken off stays off, and what is erased stays away, though siftd.db still says otherwise
     [one, *_] = ids["alice_legacy_ids"]
     tagged = {row["id"]: row["tags"] for row in before}

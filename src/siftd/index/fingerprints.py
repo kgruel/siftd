@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import os
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path, PurePath
@@ -333,10 +333,11 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
     return VaultScan(logs, fingerprints)
 
 
-def lacking_a_part(vault_dir: Path | None) -> Iterator[Address]:
+def lacking_a_part(vault_dir: Path | None, has: Callable[[Reader, str], object] = kept_of) -> Iterator[Address]:
     """The logs that the next index will be without, as a part of them is not in the vault any more. An ingest does not
     meet that: what the vault has noted of the log is as it was, so it is not read again, and what the index has of it
-    stays. A backup looks at every part of every generation (:func:`siftd.capture.vault.parts_read`)."""
+    stays. A backup looks at every part of every generation (:func:`siftd.capture.vault.parts_read`).
+    What the vault ``has`` of a chunk it goes by the size of its file, which says nothing of what is in it."""
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
         return
     vault = Reader(vault_dir)
@@ -344,7 +345,7 @@ def lacking_a_part(vault_dir: Path | None) -> Iterator[Address]:
         gens = [item.generation, item.facts_generation, *(gen for _, gen in item.side_generations)]
         parts = (sha for gen in gens if gen is not None for sha in cap_vault.parts_of(vault, gen))
         with contextlib.suppress(VaultError, OSError):  # what is damaged is met again by who reads the log
-            if item.generation is not None and any(sha is None or kept_of(vault, sha) is None for sha in parts):
+            if item.generation is not None and any(sha is None or has(vault, sha) is None for sha in parts):
                 yield item.generation.address
 
 

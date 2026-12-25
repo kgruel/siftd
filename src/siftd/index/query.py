@@ -1347,6 +1347,7 @@ class OldShare:
     empty: frozenset[str]  # nobody said anything in them or tagged them, so they are not in the index
     imported: frozenset[str]  # the vault sources that this machine imported, also those erased since
     unread: frozenset[str]  # what it imported of them cannot be read
+    logs: Mapping[tuple[str, str], tuple[str, ...]]  # the sources, by device and name, each with what it is about
     tags: tuple[AnnotationEvent, ...]  # what it says of the tags of all but the last
 
 
@@ -1407,6 +1408,7 @@ def shares_of_old_database(
                 for (by, source), entry in entries.items()
                 if by == device and (ref := imported_ref(source)) and not entry.erased and not entry.refs
             ),
+            logs={at: tuple(entry.refs) for at, entry in entries.items() if not entry.erased},
             tags=tuple(e for e in legacy_tags_to_events(state["legacy_tags"]) if e.target in there | in_vault),
         )
     return shares
