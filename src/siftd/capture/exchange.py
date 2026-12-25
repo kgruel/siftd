@@ -72,13 +72,12 @@ UNPACKS_TO, BESIDES = 100, MAX_CHUNK
 MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
 # The most of them that wait at once, with those that are still arriving, in bytes: what the largest log there may be
-# packs to at the worst. For more, those that have been still for longest go, and whose push that breaks off sends them
-# again.
+# packs to at the worst. For more, some go, and whose push that breaks off sends them again.
 MAX_STAGED = MAX_LOG >> 2
 # Room is counted in multiples of this: no less than a disk takes for a file, be it tiny, and so much that no more files
 # fit than are counted in a second.
 _BLOCK = 1 << 16
-_STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
+_STAGED_AGAIN = 3  # times that chunks are sent for one parcel: others may need the room where they wait meanwhile
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -364,16 +363,17 @@ class _Room:
     @staticmethod
     def _make_room(size: int, folder: Path, own: str) -> int:
         """What is taken once there is room for ``size`` more. A sixteenth is left free besides, so that not every chunk
-        that comes to a full folder has it counted again."""
-        taken, others = 0, list[tuple[int, int, Path]]()
+        that comes to a full folder has it counted again. Those that are still arriving go first, or whoever holds them
+        up would have what is here whole go for them."""
+        taken, others = 0, list[tuple[bool, int, int, Path]]()
         for path in folder.iterdir():
             with contextlib.suppress(FileNotFoundError):
                 stat = path.stat()
                 taken += _room_of(stat.st_size)
                 if path.name != own and path.suffix != OWED:
-                    others.append((stat.st_mtime_ns, _room_of(stat.st_size), path))
+                    others.append((path.suffix == ".zst", stat.st_mtime_ns, _room_of(stat.st_size), path))
         if taken + size > MAX_STAGED:
-            for _, room, path in sorted(others):
+            for _, _, room, path in sorted(others):
                 with contextlib.suppress(FileNotFoundError):  # it is whole just now, or was taken in
                     _give_up(path)
                 taken -= room

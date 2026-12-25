@@ -1546,8 +1546,8 @@ _BLOCK, _ROOM = 65_536, 16 * 65_536
 def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(steps: list[tuple[str, int, int]]) -> None:
     """Chunks come to one store side by side, in pieces, and wait there for their logs. At any time their files take no
     more of the disk than all of them may. A piece is refused only where its own chunk is too much. When the room is
-    needed, and at no other time, those go that nothing was written to for longest, whether they are whole or not; but
-    never what another parcel notes there while it is taken in."""
+    needed, and at no other time, those go that are not whole yet, and then the others, first what nothing was written
+    to for longest; but never what another parcel notes there while it is taken in."""
 
     def room(size: int) -> int:
         return max(1, -(-size // _BLOCK)) * _BLOCK
@@ -1564,7 +1564,8 @@ def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(ste
         def make_room(own: str, more: int) -> bool:
             """Whether there is some, once what has to go for it is gone."""
             taken = sum(size for _, size in there.values()) + more
-            for _, size, name in sorted((*at, name) for name, at in there.items()) if taken > _ROOM else ():
+            in_turn = sorted((name.endswith(".zst"), *at, name) for name, at in there.items())
+            for _, _, size, name in in_turn if taken > _ROOM else ():
                 if name not in (own, "note.owed") and taken > _ROOM - _ROOM // 16:
                     del there[name]
                     taken -= size
