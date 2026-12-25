@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "siftd"
-version = "0.17.1"
+version = "0.17.2"
 description = "Personal LLM usage analytics. Ingest conversation logs from CLI coding tools, query via FTS5 and semantic search."
 readme = "README.md"
 license = "MIT"
@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "asyncssh",
-    "painted>=0.15.0",
+    "painted>=0.15.0,<0.16",
     "tomlkit",
     # Client-side HTTP: sync push/pull, serve delegation, and device-code token
     # refresh all need an HTTP client. In base (not [serve]) so a thin client

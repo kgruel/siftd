@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.2] - 2026-12-25
+
+### Changed
+
+- siftd asks for `painted` below 0.16. That version renames the functions siftd draws its tables with, so a new install would have found `siftd query`, `siftd peek` and other tables failing.
+
 ## [0.17.1] - 2026-12-23
 
 ### Upgrading
@@ -2476,7 +2482,8 @@ Initial public release.
 
 ---
 
-[Unreleased]: https://github.com/kgruel/siftd/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/kgruel/siftd/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/kgruel/siftd/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/kgruel/siftd/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/kgruel/siftd/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/kgruel/siftd/compare/v0.15.1...v0.16.0

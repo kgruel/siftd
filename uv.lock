@@ -1780,7 +1780,7 @@ wheels = [
 
 [[package]]
 name = "siftd"
-version = "0.17.1"
+version = "0.17.2"
 source = { editable = "." }
 dependencies = [
     { name = "asyncssh" },
@@ -1841,7 +1841,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "onnxruntime", marker = "extra == 'embed'" },
     { name = "onnxruntime", marker = "extra == 'embed-local'" },
-    { name = "painted", specifier = ">=0.15.0" },
+    { name = "painted", specifier = ">=0.15.0,<0.16" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.63.0" },
     { name = "prysk", marker = "extra == 'dev'" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'serve'" },
