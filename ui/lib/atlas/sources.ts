@@ -1,10 +1,10 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dateSaid, dollars, group, longWhen, plural } from '../format';
-import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
+import { agentsSent, calledOf, corpusNow, loadCorpus, type Conversation } from '../corpus';
+import { dateSaid, dollars, group } from '../format';
+import { ATLAS_FACT_PX, CARD, factsOf, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
-import { harnessKey, harnessName } from '../table';
+import { harnessKey } from '../table';
 import { atlasAt, atlasFor, dialIsLaid, latestAtlas, layDial, loadAtlas, pointsOf, showAtlas, squareOf, tallyOf, type AtlasData } from './data';
 import { keptAt, nameOf, pullAt, settingSaid, turnOf } from './dial';
 import { placeToken, readAtlasToken } from './filter';
@@ -453,19 +453,6 @@ export const atlasView: Sources['atlasView'] = (args) => {
 
 const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 
-/** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d" (as the pan's card says it). */
-export function took(ms: number): string {
-  if (!(ms > 0)) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
-  return `${Math.round(h / 24)} d`;
-}
-const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cached` : '');
-
 let card = { seq: -1, p: -1, fresh: 0, lens: NO_LENS };
 
 /** The loupe card's place line: the stamp `IN` (two 7 px letters) and its 6 px gap before it; the gap above it (px). */
@@ -508,21 +495,7 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const z = v.k / fitScale(a.extent, w, h);
   const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
-    const kids = kinOf(all).get(c.id)?.length ?? 0;
-    const fitted = fitCard({
-      title: calledOf(c).slice(0, 120),
-      via: c.harness === 'unknown' ? '' : harnessName(c.harness),
-      model: c.model === 'unknown' ? '' : c.model,
-      workspace: c.name,
-      when: longWhen(c.at, zone),
-      took: took(c.ended - c.at),
-      tokens: `${compact(c.tokens)} tokens`,
-      cost: c.cost === null ? '–' : dollars(c.cost),
-      cache: cacheShare(c.usage),
-      agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? plural(c.errors, 'failed call') : '',
-      branch: c.branch,
-    }, ATLAS_FACT_PX);
+    const fitted = fitCard(factsOf(c, agentsSent(all).get(c.id)?.length ?? 0, zone), ATLAS_FACT_PX);
     const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);
     const ch = fitted.h + (pl.lines > 0 ? PLACE_GAP + pl.lines * CARD.row : 0);
     const th = threadsOf(a, t, p);

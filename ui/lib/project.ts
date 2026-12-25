@@ -1,5 +1,6 @@
 import type { Sources } from '../app.contract.d.ts';
-import { corpusNow, findConversation, kinOf, postJson, Refusal, renewCorpus, type Conversation } from './corpus';
+import { agentsSent, corpusNow, findConversation, renewCorpus, type Conversation } from './corpus';
+import { postJson, Refusal } from './http';
 import { conversationBase, renewReader } from './reader';
 import { addressOf } from './folders';
 import { knownBy } from './transcript';
@@ -51,11 +52,12 @@ function placeOf(c: Conversation, answer: any): Place | null {
 const backOf = (answer: any, place: Place | null): 'it' | 'place' | '' =>
   answer?.project_by === 'said' && !answer.project_from ? 'it' : answer?.project_by === 'place' && place !== null ? 'place' : '';
 
-function agentsOf(id: string, all: readonly Conversation[]): number {
-  const kin = kinOf(all), byId = new Map(all.map((c) => [c.id, c])), sent = new Set<string>();
-  const from = (one: string): void => { for (const child of kin.get(one) ?? []) if (byId.get(child)?.kin === 'subagent' && !sent.has(child)) { sent.add(child); from(child); } };
+/** How many go with it: the agents it sent, those that they sent, and so on. A fork is a conversation of its own, and stays. */
+function agentsBelow(id: string, all: readonly Conversation[]): number {
+  const sent = agentsSent(all), below = new Set<string>();
+  const from = (one: string): void => { for (const agent of sent.get(one) ?? []) if (!below.has(agent)) { below.add(agent); from(agent); } };
   from(id);
-  return sent.size;
+  return below.size;
 }
 
 /** The projects there are, the one that something ran in last first. */
@@ -84,7 +86,7 @@ export function makeProject(deps: Deps): Pick<Sources, 'projectAt' | 'sayProject
     const there = place === null ? [] : all.filter((one) => one.owner === c!.owner && ranIn(place, one));
     const away = there.filter((one) => one.name !== '' && one.name !== project), others = new Set(away.map((one) => one.name));
     return {
-      id, ask, project, known: knownBy(answer).known, back: backOf(answer, place), agents: agentsOf(id, all),
+      id, ask, project, known: knownBy(answer).known, back: backOf(answer, place), agents: agentsBelow(id, all),
       place: place?.name ?? '', ran: there.length, away: away.length, others: others.size === 1 ? [...others][0]! : plural(others.size, 'other project'),
       names: offered(typed, count, project), fresh: typed !== '' && !count.has(typed),
     };

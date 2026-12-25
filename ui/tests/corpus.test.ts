@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { agentParents, configure, corpusNow, kinOf, loadCorpus, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { agentParents, agentsSent, corpusNow, loadCorpus, pourNews, seedCorpus, setAside, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { nearTo } from '../lib/search';
 import { answered, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
+import { lane, running } from '../lib/live';
 import { allRows } from '../lib/list';
 import { encodeRows } from '../tools/columns';
+import { conv } from './fixtures';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
@@ -283,21 +286,16 @@ group('whatever a sift asks the server', () => {
   });
 });
 
-group('kinOf and agentParents', () => {
-  test('each parent\'s children, by parent, in corpus order', async () => {
-    const all = await loadCorpus();
-    const kin = kinOf(all);
-    expect(kin.get('p1')).toEqual(['f1', 'c1']);
-    expect(kin.has('c1')).toBe(false);
-    expect(Array.from(kin)).toEqual([['p1', ['f1', 'c1']]]);
-    expect(Array.from(kinOf([all.find((c) => c.id === 'c1')!]))).toEqual([['p1', ['c1']]]);
-    expect(Array.from(kinOf(all))).toEqual([['p1', ['f1', 'c1']]]);
-  });
-
-  test('only a sub-agent makes its parent a parent of agents', async () => {
-    expect([...agentParents(await loadCorpus())]).toEqual(['p1']);
-    seedCorpus([toConversation(raw[0]!), toConversation(raw[2]!)]);
-    expect([...agentParents(await loadCorpus())]).toEqual([]);
+group('who sent out whom', () => {
+  test('each conversation\'s own agents, in the corpus\'s order: no fork, no agent of an agent, and a sender that is not here is named', async () => {
+    const agent = (id: string, parent: string) => conv({ id, parent, kin: 'subagent' }), fork = (id: string, parent: string) => conv({ id, parent, kin: 'fork' });
+    const all = [conv({ id: 'p' }), agent('a', 'p'), fork('f', 'p'), agent('b', 'a'), agent('c', 'f'), agent('d', 'p'), agent('e', 'gone'), conv({ id: 'x', parent: 'p' }), fork('g', 'd')];
+    expect([...agentsSent(all)]).toEqual([['p', ['a', 'd']], ['a', ['b']], ['f', ['c']], ['gone', ['e']]]);
+    expect([...agentParents(all)]).toEqual(['p', 'a', 'f', 'gone']);
+    // A card asks at every row the pointer meets: it is worked out once a list.
+    expect(agentsSent(all)).toBe(agentsSent(all));
+    const loaded = await loadCorpus();
+    expect([...agentsSent(loaded)]).toEqual([['p1', ['c1']]]);
   });
 });
 
@@ -358,4 +356,24 @@ group('the filter of meaning asks the server once, when it is committed', () => 
     expect((await sifted('is:root', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['r1', 'p1']);
     expect((await sifted('has:error', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['p1']);
   });
+});
+
+// Last in this file: `what runs`, above, waits for the first answer there is.
+test('one look at the board is all it takes: the filter, the lane and what is never set aside go by that answer', async () => {
+  const none = undefined as never, wire = (id: string) => ({ id, title: id, harness: 'claude_code', workspace: '/w', project: 'siftd', model: 'm', state: 'working', minutes: 0, since: '', started_at: null, rev: '1', turns: 1, tokens: 1, running: 0, said: '' });
+  let sessions = [wire('a')], looks = 0;
+  globalThis.fetch = (async (request: Request) => { if (!request.url.endsWith('/api/v1/live')) throw new Error(request.url); looks++; return Response.json({ live: true, sessions }); }) as unknown as typeof fetch;
+  seedCorpus([conv({ id: 'a' }), conv({ id: 'b' }), conv({ id: 'w', tags: ['siftd:warmup'] })]);
+  const poll = () => lane(['', 'UTC', NOW, 'visible', ''], none, none, none);
+  const says = (stack: string) => {
+    const s = look(stack), lines = running([s.laneSeq, 3, 0, false], none, none, none) as Awaited<ReturnType<typeof running>>;
+    return [allRows(s.listSeq).map((r) => r.id).sort(), lines.lines.map((l) => l.id).sort()];
+  };
+  const noise = () => corpusNow()!.filter(setAside).map((c) => c.id);
+  await poll();
+  expect([says('is:live'), says(''), noise()]).toEqual([[['a'], ['a']], [['a', 'b'], ['a']], ['w']]);
+  sessions = [wire('b'), wire('w')];
+  await poll();
+  expect([says('is:live'), says(''), noise(), looks]).toEqual([[['b', 'w'], ['b', 'w']], [['a', 'b', 'w'], ['b', 'w']], [], 2]);
+  sessions = []; await poll();
 });

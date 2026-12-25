@@ -5,7 +5,8 @@ import { drawAtlas } from '../lib/atlas';
 import { claimsIn } from '../lib/atlas/draw';
 import { dialOf, keptAt, pullAt, settingSaid, turnOf } from '../lib/atlas/dial';
 import { askAtlas, atlasAsks, claimToken, foundIn, readAtlasToken } from '../lib/atlas/filter';
-import { configure, seedCorpus, sifted } from '../lib/corpus';
+import { seedCorpus, sifted } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { ATLAS_WIRE, conv } from './fixtures';
 
 // Six conversations in two places: at a pull of 8 each stands on where its place's name does; at 0.4 they lie further out.

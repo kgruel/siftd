@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { answerStack, configure, seedCorpus, sifted, toConversation } from '../lib/corpus';
+import { answerStack, seedCorpus, sifted, toConversation } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { ftsQuery, matching, nearTo, passagesOf, soughtIn, toQuote, PAGE } from '../lib/search';
 import { allRows } from '../lib/list';
 import { sift } from '../lib/sift';

@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { getJson } from './corpus';
+import { getJson } from './http';
 import { conversationBase } from './reader';
 import { fileToken } from './touched';
 

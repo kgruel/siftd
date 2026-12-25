@@ -7,6 +7,9 @@ export const COLLAR = 18;
 export const PAD = 0.02;
 export const ZOOM_MIN = 1, ZOOM_MAX = 64;
 
+/** A coordinate on the wire (-1 to 1) in sheet units (0 to 1000), to a thousandth. */
+export const toSheet = (v: number): number => Math.round((v + 1) * 500 * 1000) / 1000;
+
 /** Where the survey lies: its home centre and its half extents (padded), sheet units. */
 export interface Extent { cx: number; cy: number; hx: number; hy: number }
 

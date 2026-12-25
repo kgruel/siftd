@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { makeErase, namesOf, type Deps } from '../lib/erase';
-import { configure, corpusNow, dropConversations, postJson, pourNews, Refusal, seedCorpus } from '../lib/corpus';
+import { corpusNow, dropConversations, pourNews, seedCorpus } from '../lib/corpus';
+import { configure, postJson, Refusal } from '../lib/http';
 import { encodeRows } from '../tools/columns';
 import { useAuth, type PageAuth } from '../lib/auth';
 import { conv, wireRow } from './fixtures';

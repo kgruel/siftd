@@ -1,6 +1,7 @@
-import { getJson, tokensOf } from './corpus';
-import { parseFilter, type FilterSpec } from './filter';
+import { getJson } from './http';
+import { parseFilter, type FilterSpec, tokensOf } from './filter';
 import { cleanOpening } from './opening';
+import { questions } from './questions';
 import { callsOn, forgetTouched, ofFile } from './touched';
 
 /**
@@ -46,7 +47,7 @@ function saysBeginning(p: Passage, word: string): boolean {
   return p.words.some((said) => begins.test(said));
 }
 
-const readings = new Map<string, Promise<string>>();
+const readings = questions<string>();
 
 /**
  * A word filter's text as it finds something. `refre` ends as a finished word does and nothing says it, but
@@ -56,34 +57,20 @@ const readings = new Map<string, Promise<string>>();
 function asFound(text: string): Promise<string> {
   const word = lookedFinished(text), query = ftsQuery(text);
   if (word === '') return Promise.resolve(text);
-  let answer = readings.get(query);
-  if (!answer) {
-    answer = holding(query).then(async (ids) => {
-      const goesOn = ids.size === 0 && [...(await bestOf(`${text}*`)).passages.values()].some((p) => saysBeginning(p, word));
-      return goesOn ? `${text}*` : text;
-    });
-    answer.catch(() => readings.delete(query));
-    readings.set(query, answer);
-  }
-  return answer;
+  return readings.ask(query, () => holding(query).then(async (ids) => {
+    const goesOn = ids.size === 0 && [...(await bestOf(`${text}*`)).passages.values()].some((p) => saysBeginning(p, word));
+    return goesOn ? `${text}*` : text;
+  }));
 }
 
 /** The conversations that hold a word filter's words. */
 export const matching = async (text: string): Promise<Set<string>> => holding(ftsQuery(await asFound(text)));
 
-const matches = new Map<string, Promise<Set<string>>>();
+const matches = questions<Set<string>>();
 
-function holding(query: string): Promise<Set<string>> {
-  let ids = matches.get(query);
-  if (!ids) {
-    ids = getJson<{ conversations: { id: string }[] }>(
-      `/api/v1/conversations?n=1000000&fields=id&search=${encodeURIComponent(query)}`,
-    ).then((body) => new Set(body.conversations.map((c) => String(c.id))));
-    ids.catch(() => matches.delete(query));
-    matches.set(query, ids);
-  }
-  return ids;
-}
+const holding = (query: string): Promise<Set<string>> => matches.ask(query, () => getJson<{ conversations: { id: string }[] }>(
+  `/api/v1/conversations?n=1000000&fields=id&search=${encodeURIComponent(query)}`,
+).then((body) => new Set(body.conversations.map((c) => String(c.id)))));
 
 /** A line round a match. */
 export interface Quote { id: string; before: string; hit: string; after: string }
@@ -131,35 +118,23 @@ function ranked(body: { mode?: string; results?: Hit[] }): Near {
   return near;
 }
 
-const nearby = new Map<string, Promise<Near>>();
+const nearby = questions<Near>();
 
 /** A `~` filter's answer. Asked once, on Return: the server keeps a log of what its owner searched for. */
 export function nearTo(text: string): Promise<Near> {
   const key = text.trim();
-  let answer = nearby.get(key);
-  if (!answer) {
-    answer = /[\p{L}\p{N}]/u.test(key)
-      ? getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`)
-        .then((body) => ranked({ ...body, results: body?.results?.map((r) => ({ ...r, best_excerpt: unmarkSmall(String(r?.best_excerpt ?? '')) })) }))
-      : Promise.resolve(ranked({}));
-    answer.catch(() => nearby.delete(key));
-    nearby.set(key, answer);
-  }
-  return answer;
+  return nearby.ask(key, () => (/[\p{L}\p{N}]/u.test(key)
+    ? getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`)
+      .then((body) => ranked({ ...body, results: body?.results?.map((r) => ({ ...r, best_excerpt: unmarkSmall(String(r?.best_excerpt ?? '')) })) }))
+    : Promise.resolve(ranked({}))));
 }
 
-const best = new Map<string, Promise<Near>>();
+const best = questions<Near>();
 
 /** A word filter's best matches, best first, for a list in `BEST` order: the first 200, the rest keep their dates. */
 export async function bestOf(text: string): Promise<Near> {
   const query = ftsQuery(await asFound(text));
-  let answer = best.get(query);
-  if (!answer) {
-    answer = getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=conversations&n=200&log=false`).then(ranked);
-    answer.catch(() => best.delete(query));
-    best.set(query, answer);
-  }
-  return answer;
+  return best.ask(query, () => getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=conversations&n=200&log=false`).then(ranked));
 }
 
 /** Passages are asked for this many rows at a time: what a window shows, and an address that stays short. */
@@ -260,22 +235,16 @@ export interface Sought {
 }
 
 const KINDS: Record<string, Moment['kind']> = { prompt: 'asked', response: 'said', thinking: 'thought', tool_call: 'call' };
-const inside = new Map<string, Promise<{ moments: Moment[]; words: string[] }>>();
+const inside = questions<{ moments: Moment[]; words: string[] }>();
 
 async function momentsIn(id: string, text: string): Promise<{ moments: Moment[]; words: string[] }> {
-  const query = ftsQuery(await asFound(text)), key = `${id} ${query}`;
-  let answer = inside.get(key);
-  if (!answer) {
-    answer = getJson<{ results?: { event_id?: string; turn_index?: number; kind?: string; ordinal?: number }[]; words?: string[] }>(
-      `/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=hits&log=false&ids=${encodeURIComponent(id)}`,
-    ).then((body) => ({
-      moments: (body.results ?? []).map((r) => ({ event: String(r.event_id ?? ''), turn: Number(r.turn_index ?? 0), kind: KINDS[String(r.kind)] ?? 'said', ordinal: Number(r.ordinal ?? 0) })),
-      words: (body.words ?? []).map(String),
-    }));
-    answer.catch(() => inside.delete(key));
-    inside.set(key, answer);
-  }
-  return answer;
+  const query = ftsQuery(await asFound(text));
+  return inside.ask(`${id} ${query}`, () => getJson<{ results?: { event_id?: string; turn_index?: number; kind?: string; ordinal?: number }[]; words?: string[] }>(
+    `/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=hits&log=false&ids=${encodeURIComponent(id)}`,
+  ).then((body) => ({
+    moments: (body.results ?? []).map((r) => ({ event: String(r.event_id ?? ''), turn: Number(r.turn_index ?? 0), kind: KINDS[String(r.kind)] ?? 'said', ordinal: Number(r.ordinal ?? 0) })),
+    words: (body.words ?? []).map(String),
+  })));
 }
 
 const NOWHERE = { moments: [] as Moment[], words: [] as string[] };
@@ -330,8 +299,9 @@ export async function soughtIn(id: string, stack: string): Promise<Sought> {
 /** A moment's name: its event and what kind of thing it is there (a reply's event holds its thinking too). */
 export const momentKey = (m: Moment) => `${m.event} ${m.kind}`;
 
-/** For tests: every kept answer is forgotten. */
+/** Every kept answer is forgotten, those of files too: another list is shown. */
 export function forgetSearches(): void {
   forgetTouched();
-  for (const kept of [readings, matches, nearby, best, passages, inside]) kept.clear();
+  for (const kept of [readings, matches, nearby, best, inside]) kept.forget();
+  passages.clear();
 }
