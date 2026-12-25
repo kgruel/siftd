@@ -6,12 +6,12 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 
 - `siftd capture` / `siftd erase` — capture harness logs into `rawcask` (with sidecars & host facts) and mark-and-sweep erase lines or sources. A session of Pi Roam is a database that changes in its middle: it is kept as lines, one for each row that is new or says something else, so an hour's work adds an hour's lines and one conversation of it can be erased.
 - `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. A log that cannot be read (damaged, of a form nobody knows, too much for the machine) is left out by itself, and each of these says so (`log-unread`). Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. What they print says how many texts were made ready for search by meaning, and how many of those were taken over from the old release (`vectors_embedded`, `vectors_taken_over` in `--json`). With `embed.auto_index` set to `false` they make none by themselves, and send no text anywhere; `--embed` makes what is missing in one run, and `--no-embed` leaves it in one run.
-- `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, a log that the vault has lost a part of, conversations that only the old `siftd.db` has. It also names the models that have tokens and no price, which is no fault. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
+- `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, a log that the vault has lost a part of, conversations that search by meaning does not find yet, conversations that only the old `siftd.db` has. It also names the models that have tokens and no price, which is no fault. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
 - `siftd search WORDS` finds conversations by what was asked and said, and `siftd query` lists them, the newest first; `-w`, `-t`, `--since` and `--before` narrow either. Each hit names its conversation and its turn, and an answer with nothing in it says whether a log is still to be taken in. A search by words (`--mode fts`, or no `embed.backend`) lists the conversations that have all of them, if any do, and reads a `"phrase"` and `prefix*`.
 - `siftd show ID` reads one: `--at-turn 10` or `--around "some words"` with the turns beside it, a long one as an outline, `--full` all of it. The ID of an event, also one of 0.17, shows the turn it is in. Turns are counted from 0. `siftd export` writes one out whole, and `siftd stats` counts them.
 - `siftd tag ID review` — put a tag on a conversation; `siftd tag remove ID review` takes it off, `siftd tag list` (or `siftd tag` alone) lists the tags, `siftd tag rename OLD NEW` and `siftd tag delete NAME` change one everywhere, and one that conversations have goes only with `--force`. Tags are kept in `annotations/<device>.jsonl`, one file for each machine. An agent tags the conversation it is in with `siftd tag --current review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
 - `siftd skill` — print how an agent finds, reads and tags with siftd, in a page. `siftd install skill` writes it where agents look: `~/.agents/skills/siftd` (Codex, Pi, OpenCode, Copilot CLI, Gemini CLI, Antigravity) and, where Claude Code is, `~/.claude/skills/siftd`; `--to DIR` writes it into another folder of skills. A file that you changed is left as it is.
-- `siftd upgrade` — upgrade siftd by what installed it (uv, pipx, pip or Homebrew), and with it the skill that siftd wrote. `--check` says what is on PyPI and what would run. `siftd install embed-local` adds search by meaning on this machine without Ollama. Where siftd cannot tell what an install has in it, both say the command and leave it to you.
+- `siftd upgrade` — upgrade siftd by what installed it (uv, pipx, pip or Homebrew), and with it the skill that siftd wrote. `--check` says what is on PyPI and what would run. `siftd install embed-local` adds search by meaning on this machine without Ollama or a provider (see [Search by meaning](#search-by-meaning)). Where siftd cannot tell what an install has in it, both say the command and leave it to you.
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
 - `siftd serve` — the web UI (Sieve, at `http://127.0.0.1:8484/`) + JSON API + OIDC/static-token auth. Every release has the web UI in it. A siftd installed from a checkout has it once `./dev ui` has run there, and else says at start and at `/` that it has only its API; `--ui DIR` (or `serve.ui_dir`) serves another build.
 - `siftd mcp` — the same for agents over MCP: they search, read and tag, and nothing else. See [For agents](#for-agents).
@@ -107,6 +107,33 @@ cache_creation_per_mtok = 1.5625     # left out: input and a quarter
 
 The next `siftd ingest` makes the index anew with them.
 
+## Search by meaning
+
+`siftd search` goes by words until you say in `config.toml` what makes the vectors that it compares meanings with. Then `siftd ingest` has them made for what the index holds, and for what is new from then on. On this machine, Ollama does it with a model you have pulled (`ollama pull nomic-embed-text`):
+
+```toml
+[embed]
+backend = "ollama"
+model = "nomic-embed-text"
+document_prefix = "search_document: "   # what this model wants in front of a text, and of a question;
+query_prefix = "search_query: "         # others want nothing, or something else
+```
+
+A provider does it for money, and **is sent the text of every conversation**, and everything you search for by meaning. The first `siftd ingest` that would send something says so before it does, and `siftd serve` when it starts:
+
+```toml
+[embed]
+backend = "voyage"                      # or openai, gemini, jina, mistral
+api_key = "env:VOYAGE_API_KEY"          # or file:PATH, or the key itself; or api_key_command = "pass show voyage"
+```
+
+- `backend = "fastembed"` needs no server: `siftd install embed-local` adds it, and it fetches its model from Hugging Face once. `model_path` names a folder with the model where there is no network.
+- `backend = "custom"` with `base_url` and `model` is any server that answers OpenAI's `POST /embeddings`, such as llama.cpp, vLLM or LM Studio. `base_url` also says where an Ollama on another machine is: `http://box.lan:11434/v1`.
+- `model` asks for another model than the usual one, and `dimensions` for shorter vectors, where the model can make them.
+- `backend = "off"` ends it. `auto_index = false` has no ingest make vectors but one that is told to, with `--embed`.
+
+Each answer is kept as it comes in. When a key is wrong or nobody answers, the ingest finishes without the rest and says why, search goes by words and says so too, and the next `siftd ingest` goes on where this one stopped, without asking again for what it was answered. Another model, address, length or `document_prefix` means other vectors, so all are made anew, but the old ones stay on the disk for when you go back. Another key or `query_prefix` changes nothing. What is erased later stays with whoever it was sent to.
+
 ## Upgrading from 0.17
 
 [CHANGELOG.md](https://github.com/kgruel/siftd/blob/main/CHANGELOG.md) says what to do in which order, what has changed for scripts, and what is gone. This is what the steps do with what 0.17 left.
@@ -115,10 +142,12 @@ The first `siftd ingest` captures the logs and makes the index from them and fro
 
 - It looks where the old release kept the file: `embed.db_path` when set, else beside `siftd.db` or in `~/.local/share/siftd`.
 - It takes only the vectors of texts the new index holds. The rest of the file (erased conversations, tool summaries) stays behind.
-- It takes none unless the file names the backend and model siftd is set to, and up to 64 of its vectors, embedded afresh, come out the same. A damaged vector is left out and its text embedded.
+- It takes none unless the file names the backend and model siftd is set to, and up to 64 of its vectors, embedded afresh, come out the same: the file does not say at which address or with which prefix they were made. A damaged vector is left out and its text embedded.
+- When nobody answers who could make those 64, no vector is taken and none is made; the next `siftd ingest` tries again.
 - When the file gives none, or not all it holds, a line marked `old-vectors` says why, and the remaining texts are embedded.
 
 Both old files are opened read-only and never changed, so 0.17.1 installed again goes on from them. Do not let both releases ingest by turns: each time 0.17 has written to `siftd.db`, 0.18 makes its whole index anew. Once a run has made the vectors with `embed.backend` set, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
+Both old files are opened read-only and never changed. Once a run with `embed.backend` set has ended without saying that conversations cannot be found by meaning yet, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
 
 `siftd.db` is read whenever the index is made, for the conversations whose logs are gone, and those can be read and searched and no more: siftd cannot erase, push or pull them. To make them like any other, and to be able to put the file away, take them into the vault:
 

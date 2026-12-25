@@ -56,6 +56,7 @@ from verify.helpers import (
     LOG_DAMAGES,
     SAID,
     ConceptStubEmbedder,
+    EmbeddingServer,
     RoamSession,
     build_rich_v16_db,
     damage_account,
@@ -2194,6 +2195,7 @@ _OF_KIND: dict[str, tuple[st.SearchStrategy[Any], st.SearchStrategy[Any]]] = {
     ),
     "a name": (st.sampled_from(["homelab", "Ada's laptop", 7]), st.sampled_from(["---", "日本", ["a"], ""])),
     "a port": (st.integers(0, 65535), st.sampled_from([-1, 65536, "eighty", 80.5, True, [80]])),
+    "a whole number": (st.integers(1, 9999), st.sampled_from([0, -1, "many", 1.5, True, [5]])),
     "true or false": (st.booleans() | st.sampled_from(["yes", "No", "0"]), st.sampled_from(["maybe", "", 5, [True]])),
     "minutes, or 0": (st.integers(0, 90) | st.just(0.5), st.sampled_from([-1, "5 minutes", True, [5]])),
     "a list of names": (_LISTED, st.sampled_from(["siftd.lan", 5, [5], [""], {"a": 1}])),
@@ -2268,9 +2270,10 @@ def test_what_is_no_key_is_refused_and_nothing_is_written(key: str) -> None:
     assert _siftd("config", "set", key, "1")[0] == 2 and not config_file().exists()
 
 
-#: Every key that siftd 0.17.1 read, but for some of [embed].
+#: Every key that siftd 0.17.1 read.
 _KEYS_0_17 = """
 db.path query.limit query.chars query.tool_chars ui.theme ui.ascii embed.backend embed.model embed.auto_index
+embed.api_key embed.model_path embed.dimensions embed.base_url embed.query_prefix embed.document_prefix
 embed.db_path ingestion.filter_binary search.log serve.delegate serve.url serve.timeout serve.db serve.host serve.hosts
 serve.port serve.ui_dir serve.request_max_body_size serve.rate_limit_per_minute serve.allow_live_endpoints
 serve.trusted_proxies serve.auth.static_token serve.auth.identity serve.auth.issuer serve.auth.audience
@@ -3285,6 +3288,69 @@ def test_a_run_makes_vectors_as_it_is_told_or_else_as_the_config_says(
 def test_vectors_that_nothing_makes_are_refused_before_a_log_is_taken_in() -> None:
     rc, out, err = _siftd("ingest", "--embed", "--device=laptop")
     assert (rc, out) == (2, "") and "siftd config set embed.backend fastembed" in err and not data_dir().exists()
+
+
+def test_a_person_sets_up_a_server_for_search_by_meaning_and_hears_what_goes_where(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the settings to the first search: where the texts go is said before the first is sent and not again, and
+    not at all of this machine; what is in the way is a line, and the rest goes on."""
+    monkeypatch.setattr("siftd.index.embedder.WAITS", (0.0, 0.0))
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", device="laptop")
+    config = tmp_path / "config.toml"
+    places = [f"--{name}={tmp_path / name}" for name in ("vault", "annotations", "index")]
+    where = [f"--config={config}", *places, f"--legacy-db={tmp_path / 'none'}", "--device=laptop"]
+
+    def run(*argv: str, vectors: str = "vectors") -> tuple[int, str, str]:
+        return _siftd(*argv, *where, f"--vectors={tmp_path / vectors}")
+
+    with EmbeddingServer() as server:
+        for key, value in (
+            ("backend", "voyage"),
+            ("api_key", "hush-hush"),
+            ("model", "m"),
+            ("dimensions", "8"),
+            ("base_url", f"http://0.0.0.0:{server.port}/v1"),  # which is this machine, but not by its name
+        ):
+            assert _siftd("config", f"--config={config}", "set", f"embed.{key}", value)[0] == 0
+        assert "hush" not in _siftd("config", f"--config={config}")[1]
+
+        server.answers = lambda _nr, _asked: (401, {}, b"no such key: hush-hush")
+        rc, out, err = run("ingest", "--skip-capture")
+        assert rc == 0 and "4 conversations in the index" in out
+        assert (
+            "4 conversations cannot be found by meaning yet, only by words: m at 0.0.0.0 does not take the key" in out
+        )
+        sends = "Search by meaning sends the text of every conversation, now and as it comes in, and what is searched"
+        assert err.count(sends) == 1 and "for to 0.0.0.0;" in err and "hush" not in out + err
+        (finding,) = json.loads(run("doctor", "--json")[1])["findings"]
+        assert finding["kind"] == "no-vectors" and finding["note"].startswith("4 conversations cannot be found by")
+
+        server.answers = lambda _nr, _asked: None
+        rc, out, err = run("ingest", "--skip-capture")
+        assert (rc, "4 texts made ready for search by meaning." in out) == (0, True)
+        assert len(server.asked) == 2 and {headers["Authorization"] for _, headers, _ in server.asked} == {
+            "Bearer hush-hush"
+        }
+        assert sends not in run("ingest", "--skip-capture")[2] and len(server.asked) == 2
+        assert json.loads(run("doctor", "--json")[1])["findings"] == []
+
+        found = json.loads(run("search", "kubernetes", "--json")[1])
+        assert (found["mode"], found["remainder"]) == ("hybrid", [])
+        server.answers = lambda _nr, _asked: (503, {}, b"")
+        found = json.loads(run("search", "kubernetes", "--json")[1])
+        (note,) = found["remainder"]
+        assert (found["mode"], found["result_count"], "by_words_as" in found) == ("fts", 1, False)
+        assert note["note"] == "this went by words, not by meaning: m at 0.0.0.0 fails (HTTP 503)"
+        assert run("search", "kubernetes", "--mode", "semantic")[::2] == (
+            3,
+            "error: search by meaning cannot be had now: m at 0.0.0.0 fails (HTTP 503)\n",
+        )
+
+        server.answers = lambda _nr, _asked: None
+        config.write_text(f'[embed]\nbackend = "ollama"\nmodel = "m"\nbase_url = "{server.url}"\n')
+        rc, _, err = run("ingest", "--skip-capture", vectors="others")
+        assert rc == 0 and "sends" not in err
 
 
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

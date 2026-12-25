@@ -1072,8 +1072,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     monkeypatch.setitem(sys.modules, "fastembed", None)
     for name, raw_toml, expected_status, expected_snippet in (
         ("fastembed", '[embed]\nbackend = "fastembed"\n', 400, "embed-local"),
-        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd rebuild"),
-        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "siftd rebuild"),
+        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd ingest --embed"),
+        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "weights missing"),
     ):
         cfg = tmp_path / f"{name}.toml"
         cfg.write_text(raw_toml, encoding="utf-8")

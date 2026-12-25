@@ -6,7 +6,6 @@ A server is ``[sync.remotes.<name>]`` in config.toml: ``path`` is its address, `
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
@@ -29,7 +28,7 @@ from siftd.capture.wire import (
     parcel_to_json,
     refusal_from_json,
 )
-from siftd.config import load_config
+from siftd.config import SecretError, load_config, printed_by, referred
 from siftd.keys import EVERYTHING, as_address, names_or
 from siftd.surface.credentials import Issuer, SignInError, current
 
@@ -137,43 +136,22 @@ class _Token:
             if (env := os.environ.get(_TOKEN_ENV)) and not own:
                 token = env
             elif command := auth.get("token_command"):
-                token = self._from_command(str(command))
+                token = printed_by(str(command), key=f"{self._remote.auth_table} token_command")
             elif auth.get("issuer"):
                 token = current(self._remote.issuer, rejected=rejected)[0].access_token
             else:
-                token = _referred(str(auth.get("token") or ""))
+                token = referred(str(auth.get("token") or ""))
         except SignInError as exc:
             self.problem = str(exc)
+            return None
+        except SecretError as exc:
+            self.problem = f"{exc}: {exc.quoted}" if exc.quoted else str(exc)
             return None
         token = token.strip()
         if not token.isascii() or not token.isprintable() or " " in token:
             self.problem = "the token has a space, a line break or a sign in it that no token has"
             return None
         return token if token and token != rejected else None
-
-    def _from_command(self, command: str) -> str:
-        try:
-            done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise SignInError(f"{self._remote.auth_table} token_command did not finish") from exc
-        if done.returncode:
-            raise SignInError(f"{self._remote.auth_table} token_command failed: {done.stderr.strip()[:300]}")
-        return done.stdout.strip()
-
-
-def _referred(ref: str) -> str:
-    """The token a setting stands for: ``env:NAME``, ``file:PATH``, or the token itself."""
-    kind, _, rest = ref.partition(":")
-    if kind == "env":
-        if not (value := os.environ.get(rest)):
-            raise SignInError(f"the token is to come from the environment, and {rest} is not set")
-        return value
-    if kind == "file":
-        try:
-            return Path(rest).expanduser().read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise SignInError(f"cannot read the token from {rest}: {exc.strerror}") from exc
-    return ref
 
 
 def _json_of(answer: httpx.Response) -> Any:

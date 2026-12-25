@@ -403,7 +403,7 @@ def search_route(
     embedder, note = search_embedder.for_mode(mode)
     if note is not None:
         _log.warning("search embedder unavailable in mode=%s: %s", mode, note)
-    return idx_query.search_index(
+    found = idx_query.search_index(
         index_path,
         q,
         owner=owner,
@@ -423,6 +423,9 @@ def search_route(
         embedder=embedder,
         ids=_csv_set(ids) if ids is not None else None,
     )
+    if why := found.get("by_words_as"):
+        _log.warning("search went by words in mode=%s: %s", mode, why)
+    return found
 
 
 @get("/api/v1/stats", sync_to_thread=True)

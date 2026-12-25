@@ -6,6 +6,7 @@ import contextlib
 import os
 import re
 import socket
+import subprocess
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, MutableMapping
 from dataclasses import dataclass, replace
@@ -23,7 +24,7 @@ from siftd.paths import atomic_write_secure, config_file
 #: What is shown in the place of a secret that is set.
 SET = "(set)"
 # The last part of a key that holds a secret: auth.token, embed.api_key, serve.auth.static_token, client_secret,
-# delegation_token. Not token_command or token_endpoint, which say where a token comes from.
+# delegation_token. Not token_command, api_key_command or token_endpoint, which say where one comes from.
 _SECRET_RE = re.compile(r"(^|_)(token|secret|password|api_key)$")
 
 
@@ -42,6 +43,45 @@ def without_secrets(value: Any, key: str = "") -> Any:
     if not is_secret(key) or value == "" or str(value).startswith(("env:", "file:")):
         return value
     return SET
+
+
+class SecretError(ValueError):
+    """Why a secret cannot be had, in words that have nothing of it. ``quoted`` is what a command said of that itself:
+    nobody knows what is in it, so whoever shows it decides that."""
+
+    def __init__(self, said: str, quoted: str = "") -> None:
+        super().__init__(said)
+        self.quoted = quoted
+
+
+def referred(ref: str, *, what: str = "the token") -> str:
+    """The secret that a setting stands for: ``env:NAME``, ``file:PATH``, or itself. ``what`` it is, for a message."""
+    kind, _, rest = ref.partition(":")
+    if kind == "env":
+        if not (value := os.environ.get(rest)):
+            raise SecretError(f"{what} is to come from the environment, and {rest} is not set")
+        return value
+    if kind == "file":
+        try:
+            return Path(rest).expanduser().read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise SecretError(f"cannot read {what} from {rest}: {exc.strerror}") from None
+        except (UnicodeDecodeError, RuntimeError):  # RuntimeError: no home for a ~
+            raise SecretError(f"cannot read {what} from {rest}") from None
+    return ref
+
+
+def printed_by(command: str, *, key: str) -> str:
+    """The secret that ``command`` prints, which config.toml has under ``key``."""
+    try:
+        done = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        raise SecretError(f"{key} did not finish") from None
+    except UnicodeDecodeError:
+        raise SecretError(f"{key} printed what is no text") from None
+    if done.returncode:
+        raise SecretError(f"{key} failed", quoted=done.stderr.strip()[:300])
+    return done.stdout.strip()
 
 
 def load_config(path: Path | None = None) -> dict[str, Any]:
