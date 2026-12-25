@@ -79,6 +79,7 @@ from siftd.capture.exchange import (
     Tail,
     TooLarge,
     Unexplained,
+    log_of,
     pull,
     push,
 )
@@ -1667,6 +1668,37 @@ def test_exchange_restores_a_lost_machine_and_never_joins_two_histories(tmp_path
     again = Store(tmp_path / "again" / "laptop" / "vault", tmp_path / "again" / "laptop" / "tags", "laptop")
     with pytest.raises(Diverged):
         pull(again, hub)
+
+
+def test_a_log_that_says_something_else_on_the_server_holds_no_other_back(tmp_path: Path) -> None:
+    """It stays there as it is, also when it is erased here: the lines that are erased are others there. What else is
+    new goes, erasures and tags too, and each time it is said which log did not."""
+    hub, ref = _exchange_store(tmp_path, "hub"), "session:claude_code/s"
+    push(_exchange_store(tmp_path / "before", "laptop", b"something else\n"), hub)
+    laptop, log = _exchange_store(tmp_path, "laptop", b"one\n"), tmp_path / "laptop" / "s.jsonl"
+    log.write_bytes(b"one\ntwo\nthree\n")
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture("claude_code/s", log, force=True)
+    vault.capture("claude_code/t", log, force=True)
+    append_annotation(laptop.annotations, "laptop", target=ref, tag="keep", state="present", by="me")
+    was = hub.held("laptop")
+    for again in (False, True):
+        erase_source(vault, Address("laptop", "claude_code/s", 1, 2 if again else 1), reason="mine")
+        erase_source(vault, Address("laptop", "claude_code/t", 1, 2 if again else 1), reason="mine")
+        moved = push(laptop, hub)
+        assert [(left.device, left.log, type(left.why)) for left in moved.left_out] == [
+            ("laptop", log_of("claude_code/s"), Diverged)
+        ]
+        assert moved.sessions == (not again) and hub.said("laptop", ANNOTATIONS) == laptop.said("laptop", ANNOTATIONS)
+        there = Reader(hub.vault)
+        assert [line.data for line in there.lines(Address("laptop", "claude_code/s"))] == [b"something else\n"]
+        assert [line.data for line in there.lines(Address("laptop", "claude_code/t"))] == [
+            None,
+            None if again else b"two\n",
+            b"three\n",
+        ]
+    assert hub.held("laptop")[log_of("claude_code/s")] == was[log_of("claude_code/s")]
+    assert push(laptop, hub).size == 0
 
 
 @pytest.mark.parametrize("instead", [None, b"no zstd", rawcask_zstd.compress(b"another text\n")])

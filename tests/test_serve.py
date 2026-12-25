@@ -1848,10 +1848,12 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
 
 
+@pytest.mark.parametrize("has_more", [False, True])
 def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_more: bool
 ) -> None:
-    """And what it is told brings back what the server has of it, with nothing twice."""
+    """And what it is told brings back what the server has of it, with nothing twice. Once it ``has_more`` of its log
+    than the server, that one alone is held back, each time, and what else is new goes."""
     config, log = tmp_path / "config.toml", tmp_path / "s-1.jsonl"
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
 
@@ -1881,17 +1883,29 @@ def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
         shutil.rmtree(tmp_path / "laptop")
 
         goes_on(2)  # as `siftd serve` does by itself
-        rc, _out, err = siftd("db", "push", "hub")
-        assert rc == 1 and "Nothing was sent. `siftd db pull hub` brings" in err
-        rc, _out, err = siftd("db", "pull", "hub")
-        assert rc == 1 and f"move {tmp_path / 'laptop' / 'vault'} away and run `siftd rebuild`" in err
+        what_to_do = f"move {tmp_path / 'laptop' / 'vault'} away and run `siftd rebuild`"
+        if has_more:
+            goes_on(3)
+            goes_on(4)
+            other = log.with_name("s-2.jsonl")
+            other.write_bytes(log.read_bytes())
+            assert siftd("capture", "--path", str(other), "--force", "--quiet") == (0, "", "")
+            for which, sent in ((["--dry-run"], 1), ([], 1), ([], 0)):
+                rc, out, err = siftd("db", "push", "hub", "--json", *which)
+                assert (rc, json.loads(out)["sessions"]) == (0, sent) and what_to_do in err
+                assert "1 log not sent, as hub has something else of it than this machine: claude_code/s-1. " in err
+        else:
+            rc, _out, err = siftd("db", "push", "hub")
+            assert rc == 1 and "Nothing was sent. `siftd db pull hub` brings" in err
+            rc, _out, err = siftd("db", "pull", "hub")
+            assert rc == 1 and what_to_do in err
         (tmp_path / "laptop" / "vault").rename(tmp_path / "moved")
         for command in (["rebuild", "--no-atlas"], ["db", "pull", "hub"], ["ingest", "--skip-capture", "--no-atlas"]):
             assert siftd(*command, "--quiet") == (0, "", "")
         goes_on(3)
         assert siftd("db", "push", "hub")[0] == 0
-        (row,) = json.loads(siftd("query", "--set-aside", "--json")[1])["conversations"]
-        assert row["prompts"] == 2
+        rows = json.loads(siftd("query", "--set-aside", "--json")[1])["conversations"]
+        assert sorted(row["prompts"] for row in rows) == ([2, 4] if has_more else [2])
 
 
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(

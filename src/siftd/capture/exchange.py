@@ -171,11 +171,11 @@ class Parcel:
 
 
 class LeftOut(NamedTuple):
-    """A log that could not be taken in, while the others were."""
+    """A log that could not be sent or taken in, while the others were."""
 
     device: str
     log: str
-    why: Unexplained | TooLarge | Misplaced
+    why: Unexplained | TooLarge | Misplaced | Diverged
 
 
 @dataclass(frozen=True)
@@ -1175,10 +1175,14 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
         return _deliver_all(((device, Parcel((tail,))) for tail in parcel.tails), of, to)
 
 
-def _deliver_all(parcels: Iterable[tuple[str, Parcel]], of: Side, to: Side) -> Moved:
+def _deliver_all(parcels: Iterable[tuple[str, Parcel] | LeftOut], of: Side, to: Side) -> Moved:
     """Hand each over in turn. Of a log that was left out, what comes after it is left out too."""
     moved = Moved()
-    for device, parcel in parcels:
+    for one in parcels:
+        if isinstance(one, LeftOut):
+            moved += Moved(left_out=(one,))
+            continue
+        device, parcel = one
         out = {left.log for left in moved.left_out if left.device == device}
         if tails := tuple(tail for tail in parcel.tails if tail.log not in out):
             moved += _deliver(device, Parcel(tails), of, to)
@@ -1191,8 +1195,8 @@ def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
     return _deliver_all(offered(ours, theirs, chosen), ours, theirs)
 
 
-def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator[tuple[str, Parcel]]:
-    """What a :func:`push` sends, by the device whose logs they are.
+def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator[tuple[str, Parcel] | LeftOut]:
+    """What a :func:`push` sends, by the device whose logs they are, and what it has to leave out.
 
     A session's log goes if it is ``chosen``, and so do its tags and what is said of its project
     (:meth:`Chosen.may_hear`). An erasure goes where the log goes and where it already is: a server hears of it when no
@@ -1201,8 +1205,9 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     goes nowhere: only that server says that it is this machine's.
     Of anything else the other side hears nothing, not even in what it is asked: only about devices it names itself.
 
-    Raises :class:`Diverged` when the other side holds more of a session's log than this machine does: then the two
-    are not one history, or this one has lost part of it.
+    A log of which the other side holds as much or less, but something else, is left out, and so is what was erased of
+    it: the lines that this names are others there. Raises :class:`Diverged` when the other side holds more of a
+    session's log than this machine does: then the two are not one history, or this one has lost part of it.
     """
     me = ours.device
     if normalize_device(me) == normalize_device(theirs.device):
@@ -1233,11 +1238,16 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     if ahead := [n for n in ahead if n in here or chosen is None or primary_of(source_of(n)) not in erased_there()]:
         raise Diverged(f"the other side holds more of {me} than this machine does ({len(ahead)} logs)")
 
+    both = ((log, there) for log, there in held(me).items() if here.get(log, there) != there)
+    apart = {log for log, there in both if not ours.holds(me, log, there)}
+
     def goes(device: str, source: str) -> bool:
         return chosen is None or (device, primary_of(source)) in chosen.logs
 
     def erasure_goes(line: bytes) -> bool:
         at = _erased(json.loads(line))
+        if at.device == me and log_of(at.source) in apart:
+            return False
         return chosen is None or device_is_sent(at) or log_of(at.source) in held(at.device)
 
     def device_is_sent(at: Address) -> bool:
@@ -1266,11 +1276,13 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
             for tail in _cut(log, b"".join(line for line in lines if line not in known)):
                 yield says, Parcel((tail,))
 
+    manifests = [log for log in here if goes(me, source_of(log))]
+    for log in (log for log in manifests if log in apart):
+        yield LeftOut(me, log, Diverged(f"{me}: {log} says something else there than here"))
     # Erasures first, others' too: this machine may have no more of a log than they left of it.
     for device in ours.erased_by():
         yield from unsaid(device, ERASURES, erasure_goes)
-    manifests = [log for log in here if goes(me, source_of(log))]
-    yield from ((me, parcel) for parcel in ours.parcels(me, held(me), manifests))
+    yield from ((me, parcel) for parcel in ours.parcels(me, held(me), [log for log in manifests if log not in apart]))
     yield from unsaid(me, ANNOTATIONS, line_goes)
 
 

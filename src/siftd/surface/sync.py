@@ -184,8 +184,13 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         choice = choose(logs, conversations, remote.push, device=ours.device, server=remote.name)
     chosen = choice.chosen if choice else None
     if dry_run:
-        tails = [(device, tail) for device, parcel in offered(ours, side, chosen) for tail in parcel.tails]
-        moved = Moved(sum(len(tail.data) for _, tail in tails), logs=frozenset((d, tail.log) for d, tail in tails))
+        moved = Moved()
+        for one in offered(ours, side, chosen):
+            if isinstance(one, LeftOut):
+                moved += Moved(left_out=(one,))
+            else:
+                device, parcel = one
+                moved += Moved.of(device, parcel, sum(len(tail.data) for tail in parcel.tails))
     else:
         moved = push(ours, side, chosen)
     not_own = _not_own(ours) if remote.push == EVERYTHING else {}

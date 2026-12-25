@@ -12,7 +12,7 @@ from typing import Any, TextIO
 from faceplate import Remainder
 from rawcask import VaultError
 
-from siftd.capture.exchange import Diverged
+from siftd.capture.exchange import Diverged, source_of
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
@@ -148,11 +148,15 @@ def _how_to_go_on(ns: argparse.Namespace, ctx: CallContext) -> str:
     """What a person can do whose machine and server do not have one history of it."""
     if ns.db_command == "push":
         return f"Nothing was sent. `siftd db pull {ns.remote}` brings what is missing here, or says why it cannot."
+    has = f"{ns.remote} has other logs under the name of this machine than there are here."
+    return f"{has} {_not_one_history(ns.remote, ctx)}"
+
+
+def _not_one_history(remote: str, ctx: CallContext) -> str:
     return (
-        f"{ns.remote} has other logs under the name of this machine than there are here. If another machine has that "
-        "name too, give one of them another: `name` under [device] in config.toml. If this one was set up again, or "
-        "put back from a backup, and took in logs before it pulled, "
-        f"move {ctx.vault_dir} away and run `siftd rebuild`, `siftd db pull {ns.remote}` and `siftd ingest`. "
+        "If another machine has the name of this one too, give one of them another: `name` under [device] in "
+        "config.toml. If this one was set up again, or put back from a backup, and took in logs before it pulled, "
+        f"move {ctx.vault_dir} away and run `siftd rebuild`, `siftd db pull {remote}` and `siftd ingest`. "
         "Keep what you moved until you see that nothing is missing."
     )
 
@@ -208,7 +212,7 @@ def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
         side.check()
         done = push_to(ctx, remote, side, dry_run=ns.dry_run)
     choice = done.choice
-    return _Done(done, _as_json(done, choice), _said(done, choice), _warnings(done, choice))
+    return _Done(done, _as_json(done, choice), _said(done, choice), (*_apart(done, ctx), *_warnings(done, choice)))
 
 
 def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
@@ -220,8 +224,25 @@ def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     return _Done(done, _as_json(done, None), _said(done, None), (*notes, *_warnings(done, None)))
 
 
+_NAMED = 5  # logs in a line, of those that all have the same said of them
+
+
+def _apart(done: Pushed, ctx: CallContext) -> list[Remainder]:
+    """That logs were not sent of which the server has something else, and what a person can do."""
+    if not (names := [source_of(left.log) for left in done.left_out if isinstance(left.why, Diverged)]):
+        return []
+    those, more = ", ".join(names[:_NAMED]), f" and {len(names) - _NAMED:,} more" if len(names) > _NAMED else ""
+    note = (
+        f"{counted(len(names), 'log')} not sent, as {done.remote} has something else of {_it(len(names))} than this "
+        f"machine: {those}{more}. Neither copy changes, and what was erased of {_it(len(names))} here is still there. "
+        f"{_not_one_history(done.remote, ctx)}"
+    )
+    return [Remainder("log-left-out", note, len(names))]
+
+
 def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
-    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in done.left_out]
+    left_out = (left for left in done.left_out if not isinstance(left.why, Diverged))
+    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in left_out]
     for server, count in done.not_own.items() if isinstance(done, Pushed) else ():
         note = (
             f"{_conversations(count)} not sent, as only {server} says that {_it(count)} came from this machine: "
