@@ -415,6 +415,7 @@ _IN_OLD_DATABASE = (
 )
 
 
+_NOT_ERASED = "what it says and siftd has not taken in yet is not erased, and comes in as new"
 _WRITTEN_ANEW = "the harness writes all of a chat anew when it goes on, so siftd takes in nothing more of this one"
 _MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show the text until the next `siftd ingest`"
 
@@ -620,8 +621,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Erase a conversation for good, or a captured line, generation, or source.
 
-        What is captured of the conversation after that is kept: one that goes on, or is resumed, is listed again
-        with that alone.
+        What is said in the conversation after that is kept: one that goes on, or is resumed, is listed again with
+        that alone.
         """
         ctx = _ctx(caller)
         if not address.startswith("cap:"):
@@ -636,10 +637,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     agents=agents,
                     by=ctx.actor,
                     reason=reason,
+                    own_harnesses=functools.partial(harnesses, ctx.config_path),
                 )
             except CannotErase as exc:
                 raise BadInput(f"{exc} (--agents or --no-agents)" if exc.kind == "has_agents" else str(exc)) from exc
-            kept = []
+            kept = [Remainder(kind="log-not-read", note=f"{why}: {_NOT_ERASED}") for why in done.not_read]
+            if done.elsewhere:
+                where = f"a log of it is on {' and '.join(done.elsewhere)}"
+                kept.append(Remainder(kind="log-elsewhere", note=f"{where}: {_NOT_ERASED}"))
             if done.in_old_database:
                 kept.append(Remainder(kind="old-database", note=_IN_OLD_DATABASE, count=len(done.in_old_database)))
             if done.also_kept_by:
