@@ -87,12 +87,9 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, of_a_command: bool) ->
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=said(help_txt))
     g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
     g.add_argument("--md", "--markdown", dest="out_md", action="store_true", default=bd, help="Emit Markdown output")
-    g.add_argument("--quiet", action="store_true", default=bd, help=said("Print nothing when a command succeeds"))
-    color = g.add_mutually_exclusive_group()
-    color.add_argument("--color", dest="force_color", action="store_true", default=d, help=said("Force ANSI colors"))
-    color.add_argument(
-        "--no-color", dest="force_color", action="store_false", default=d, help=said("Disable ANSI colors")
-    )
+    g.add_argument("-q", "--quiet", action="store_true", default=bd, help=said("Print nothing when a command succeeds"))
+    when = said("Print in colour: auto, where a terminal reads it and NO_COLOR is not set; always; or never")
+    g.add_argument("--color", choices=("auto", "always", "never"), default=d or "auto", help=when)
 
 
 def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op]]:
@@ -521,7 +518,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
 
     Once nobody reads the output any more, as after `| head`, it ends without a word, with the code a shell gives a
-    program that a closed pipe has ended.
+    program that a closed pipe has ended; and so it does at Ctrl-C.
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
@@ -533,6 +530,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         for stream in (out, err):
             os.dup2(nowhere, stream.fileno())  # for what is still to be flushed when Python ends
         return 128 + signal.SIGPIPE
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
 
 
 def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: bool) -> int:
@@ -554,7 +553,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         parser.print_help(out)
         return 0
 
-    use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
+    use_ansi = resolve_ansi(stream=out, force_color={"always": True, "never": False}.get(ns.color))
     config, makes_it = _opt_path(ns, "config_path"), getattr(ns, "config_command", None) in ("set", "path")
     if config is not None and not config.exists() and not makes_it:
         _err(f"there is no config at {config}, and --config says to go by it", stderr=err)

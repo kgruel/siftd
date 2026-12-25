@@ -1210,7 +1210,7 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
 
     # CLI show (terminal)
     out, err = io.StringIO(), io.StringIO()
-    assert cli_main(["show", "s_realwire", "--thinking", "--tools", "--no-color"], stdout=out, stderr=err) == 0
+    assert cli_main(["show", "s_realwire", "--thinking", "--tools", "--color=never"], stdout=out, stderr=err) == 0
     term = out.getvalue()
     assert "Plan to read README.md first." in term
     assert "I'll read the README for you." in term
@@ -2381,7 +2381,7 @@ def test_a_key_of_the_old_release_is_read_or_said_what_took_its_place(tmp_path: 
     (line,) = json.loads(out)["remainder"]
     assert (rc, line["kind"], line["count"]) == (0, "config-keys", 3)
     assert f"{config_file()} sets 3 keys that siftd does not have: query.limit, serve.prot, ui.ascii. " in line["note"]
-    assert _siftd("ingest", "--no-atlas", "--quiet") == (0, "", "")
+    assert _siftd("ingest", "--no-atlas", "-q") == (0, "", "")
     told = json.loads(_siftd("doctor", "--json")[1])
     assert {entry["key"]: entry["note"] for entry in told["unknown_keys"]["keys"]}.keys() == {
         "query.limit",
@@ -4273,6 +4273,25 @@ def test_output_that_nobody_reads_to_its_end_ends_quietly(
     assert (ran.returncode, ran.stdout or b"", ran.stderr or b"") == (128 + signal.SIGPIPE, b"", b"")
 
 
+def test_ctrl_c_ends_a_command_without_a_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(*_: Any, **__: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("siftd.surface.ops.examine", interrupted)
+    monkeypatch.setattr("siftd.cli.run_mcp_stdio", interrupted)
+    assert _siftd("doctor") == _siftd("mcp") == (128 + signal.SIGINT, "", "")
+
+
+def test_colour_is_there_when_it_is_asked_for(
+    tidepool: tuple[list[str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = tidepool
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    shown = {when: _siftd("--color", when, "query", *store)[1] for when in ("auto", "always", "never")}
+    assert "\x1b[" in shown["always"] and shown["auto"] == shown["never"] and "\x1b" not in shown["never"]
+    assert _siftd("query", "--color=always", *store)[1] == shown["always"]
+
+
 def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("siftd.cli.list_live_sessions", lambda there, **kw: [])
     assert "siftd peek --all" in _siftd("peek")[1]
@@ -4303,6 +4322,16 @@ def test_every_command_of_the_skill_runs(
         assert code == 0, (command, err)
         assert "Nothing found" not in out or "--since" in args, command
     assert _siftd("skill") == (0, skill_text(), "")
+
+
+def test_the_name_that_0_17_had_for_local_embedding_still_installs_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("siftd.cli.install.extra_is_there", lambda: True)
+    assert _siftd("install", "embed") == _siftd("install", "embed-local")
+    assert _siftd("install", "embed")[0] == _siftd("install", "--help")[0] == 0
+    listed = re.findall(r"^    (\S+)", capsys.readouterr().out, re.MULTILINE)
+    assert "embed-local" in listed and "embed" not in listed, "it is not one to learn"
 
 
 def test_the_skill_is_one_that_harnesses_take_and_siftd_knows_again() -> None:

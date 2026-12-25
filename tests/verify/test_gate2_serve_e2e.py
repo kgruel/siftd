@@ -546,7 +546,7 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
 
 
 def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
-    """Real ``siftd`` CLI E2E across all verbs + ``--no-color`` ANSI check + Defect #3 Markdown text regression."""
+    """Real ``siftd`` CLI E2E across all verbs + ``--color never`` ANSI check + Defect #3 Markdown text regression."""
     vault_dir = tmp_path / "vault"
     ann_dir = tmp_path / "annotations"
     vec_dir = tmp_path / "vectors"
@@ -601,14 +601,14 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     told = json.loads(r_rb.stdout)
     assert told["sessions_indexed"] == 1 and "Not An Account is not named as an" in json.dumps(told["remainder"])
 
-    # 2. query + show (--no-color terminal & --md Defect #3 regression) + export --format md
+    # 2. query + show (--color never, terminal & --md Defect #3 regression) + export --format md
     r_q = _run("query", "--json")
     assert r_q.returncode == 0, r_q.stderr
     sid = json.loads(r_q.stdout)["conversations"][0]["id"]
 
-    r_show_term = _run("show", sid, "--thinking", "--no-color")
+    r_show_term = _run("show", sid, "--thinking", "--color=never")
     assert r_show_term.returncode == 0, r_show_term.stderr
-    assert not ANSI_RE.search(r_show_term.stdout), "ANSI escape leaked under --no-color"
+    assert not ANSI_RE.search(r_show_term.stdout), "ANSI escape leaked under --color never"
     assert "README" in r_show_term.stdout
 
     r_show_md = _run("show", sid, "--thinking", "--md")

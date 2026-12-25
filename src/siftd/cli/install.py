@@ -33,6 +33,7 @@ def add_parsers(subparsers: argparse._SubParsersAction) -> None:
     )
     skill.add_argument("--to", metavar="DIR", help="Only in this folder of skills")
     what.add_parser(EXTRA, help="Install what search by meaning needs to run on this machine without Ollama")
+    what.add_parser("embed")  # what siftd 0.17 took for it too; not in the help
     upgrade = subparsers.add_parser("upgrade", help="Upgrade siftd, by the tool it was installed with")
     upgrade.add_argument("--check", action="store_true", help="Only say which version is on PyPI, and what would run")
 

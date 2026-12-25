@@ -770,7 +770,13 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         return Answer(data=data)
 
     def search_op(
-        q: Annotated[str, Arg(positional=True, help='A few telling words, or "a phrase" in quotes, or prefix*')] = "",
+        q: Annotated[
+            str,
+            Arg(
+                positional=True,
+                help='A few telling words, "a phrase" in quotes, or prefix*; OR and NEAR are words like others',
+            ),
+        ] = "",
         mode: Annotated[
             Literal["auto", "fts", "semantic", "hybrid"],
             Arg(
