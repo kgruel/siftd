@@ -15,6 +15,7 @@ import errno
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,11 +25,11 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import tzinfo
+from datetime import UTC, datetime, tzinfo
 from itertools import islice
 from pathlib import Path, PurePath
 from types import MappingProxyType
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, NamedTuple
 from urllib.parse import quote, unquote
 
 from harnesslog import (
@@ -1277,7 +1278,8 @@ def _erased_lines_in(
     the lines may still be the same, unless the logs had parted before them.
     """
     if erased.shape == "blob":
-        return _same_blob(erased, copy), False
+        same = _same_blob(erased, copy)
+        return same, not same and _is_primary(copy.address) and written_anew(copy.address.source)
     if harness := journaled(erased.address.source):
         # Its rows stand elsewhere in another journal, and it names those that are erased. One that says something else
         # there is another text. Where what names them is erased too, nobody can tell. A conversation's name stays in
@@ -1321,44 +1323,107 @@ def _erased_lines_in(
     return spans, unsure
 
 
-def _erased_beside_rows(vault: Reader, erased: Iterable[Generation]) -> tuple[list[Span], set[Address]]:
-    """The rows of ``siftd.db`` that are still there of a conversation which is erased whole, as a log or as such rows:
-    they are of that one conversation and older than its erasure, so they go. And the copies of which nobody can tell:
-    rows of a conversation that is erased in part, or went on since, and a log of one whose rows are erased, unless it
-    was erased with them and went on.
-    """
+class _Run(NamedTuple):
+    """Bytes of a log that one record erases."""
+
+    when: str
+    untimely: bool  # when says nothing of when a person erased them
+    first: int
+    size: float
+
+
+class _Times:
+    """When what the logs in a vault say was captured, and when all that there was of one had been erased, by the clocks
+    of the machines that did it. What siftd erased in a copy, as a person had in another, says nothing of when that was;
+    nor does a clock that was ahead, by which all that is ever captured would be older."""
+
+    def __init__(self, vault: Reader) -> None:
+        self._vault = vault
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._erased: dict[Address, list[_Run]] = {}
+        for record in _erasure_records(vault):
+            if text := record.get("erase"):
+                what = record.get("first_byte", 0), record.get("bytes", math.inf)
+                run = _Run(record["when"], record.get("reason") == _SPREAD_REASON or record["when"] > now, *what)
+                self._erased.setdefault(_generation_of(Address.parse(text)), []).append(run)
+        self._captured: dict[Address, list[tuple[str, int, int]]] = {}  # when, which generation, and as far as where
+
+    def captured(self, at: Address) -> list[tuple[str, int, int]]:
+        source = Address(at.device, at.source)
+        if source not in self._captured:
+            noted = self._vault.root / "devices" / at.device / "sources" / f"{disk_name(at.source)}.jsonl"
+            records = map(json.loads, noted.read_bytes().split(b"\n")[:-1])
+            self._captured[source] = [(r["when"], r["generation"], r["through_byte"]) for r in records]
+        return self._captured[source]
+
+    def all_before(self, at: Address, when: str) -> bool:
+        """Whether every word of a source was captured by then. The seconds are whole, so not in the same one."""
+        return max(self.captured(at))[0] < when
+
+    def erased_whole(self, at: Address, *, by_anyone: bool = False) -> str | None:
+        """When a person last erased all that there was of a source, or of a generation; None if something was left of
+        it each time. ``by_anyone``: when siftd did, too."""
+        captured = [one for one in self.captured(at) if at.generation in (None, one[1])]
+        runs = {n: self._erased.get(Address(at.device, at.source, n), []) for _, n, _ in captured}
+        whens = {run.when for some in runs.values() for run in some if by_anyone or not run.untimely}
+        for when in sorted(whens, reverse=True):
+            ends = {n: end for then, n, end in captured if then <= when}
+            by_then = {n: [r for r in runs[n] if r.when <= when or (r.untimely and not by_anyone)] for n in ends}
+            if ends and all(_gone_to(by_then[n]) >= end for n, end in ends.items()):
+                return when
+        return None
+
+
+def _gone_to(runs: Iterable[_Run]) -> float:
+    """As far as where a log is erased from its beginning."""
+    end = 0.0
+    for run in sorted(runs, key=lambda run: run.first):
+        end = max(end, run.first + run.size) if run.first <= end else end
+    return end
+
+
+def _erased_beside_rows(
+    vault: Reader, erased: Iterable[Generation], times: _Times
+) -> tuple[list[Span], dict[Address, str], set[Address]]:
+    """What there is of a conversation both as its log and as rows of ``siftd.db``, where one of them is erased. Rows of
+    one that is erased whole go: they are of that one conversation, and older. So does either, all of it, if every word
+    was captured before the other was erased whole. And the copies of which nobody can tell: the others, where a
+    conversation was erased in part or went on, but for a log that was erased too and went on."""
     gone: set[str] = set()
-    in_part: set[str] = set()
-    logs: set[str] = set()
+    whole_at: dict[str, str] = {}  # by what a copy may be called, when the other was last erased whole; "" for never
     for gen in erased:
         cls = classify_vault_source(gen.address.source)
         if cls is None or cls.kind != "primary" or cls.harness_seg == OLD_NAMES:
             continue  # nothing said is in it
         imported = imported_ref(gen.address.source)
         refs = {imported} if imported is not None else _named_by_log(gen.address.source)
-        if not gen.current or sum(size for _, size in gen.erased) < gen.through_byte:
-            in_part.update(imported_source(ref, kind) for ref in refs for kind in (OLD_ROWS, OLD_MORE))
-            continue
-        gone.update(imported_source(ref, kind) for ref in refs for kind in OLD_KINDS)
-        if imported is not None:
-            harness, sid = parse_session_ref(imported)
-            logs.add(f"{harness}/{encode_segment(sid)}")
-    if not gone and not in_part:
-        return [], set()
+        copies = {imported_source(ref, kind) for ref in refs for kind in (OLD_ROWS, OLD_MORE)}
+        if gen.current and sum(size for _, size in gen.erased) >= gen.through_byte:
+            gone.update(imported_source(ref, kind) for ref in refs for kind in OLD_KINDS)
+            copies = set()
+            if imported is not None:
+                harness, sid = parse_session_ref(imported)
+                copies = {f"{harness}/{encode_segment(sid)}"}
+        when = times.erased_whole(Address(gen.address.device, gen.address.source)) or ""
+        whole_at |= {name: max(whole_at.get(name, ""), when) for name in copies}
     spans: list[Span] = []
+    older: dict[Address, str] = {}
     unsure: set[Address] = set()
-    for at in vault.sources():
-        its_log = not logs.isdisjoint(_copy_names(at.source))
-        if at.source not in gone and at.source not in in_part and not its_log:
+    for at in vault.sources() if gone or whole_at else ():
+        called = whole_at.keys() & _copy_names(at.source)
+        if at.source not in gone and not called:
             continue
         gens = _unless_damaged(vault, at, unsure, _generations, at)
+        left = [gen.address for gen in gens if not gen.erased]
         if at.source in gone:
-            spans += [Span(gen.address) for gen in gens if not gen.erased]
-        elif at.source in in_part:
-            unsure.update(gen.address for gen in gens if not gen.erased)
-        elif gens and not begins_erased(gens[0]):
-            unsure.add(gens[-1].address)
-    return spans, unsure
+            spans += map(Span, left)
+        elif not left if imported_ref(at.source) else not gens or begins_erased(gens[0]):
+            continue
+        elif times.all_before(at, when := max(whole_at[name] for name in called)):
+            older[at] = when
+        else:
+            unsure.update(left if imported_ref(at.source) else {gens[-1].address})
+    return spans, older, unsure
 
 
 def begins_erased(gen: Generation) -> bool:
@@ -1391,22 +1456,44 @@ def has_erasures(vault_dir: Path) -> bool:
 
 
 def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
-    """The lines that are proven to be a copy of what was erased elsewhere in ``vault``, which are still to be erased,
-    and the copies that may hold more of it. It writes nothing."""
-    erasures = _read_erasures(vault)
+    """What is still to be erased in ``vault`` as it was erased in another copy, and the copies that may hold more of
+    it. It writes nothing.
+
+    Where a conversation was erased whole, that is all that was captured of it before, with what stands beside it:
+    a copy that says more, less or something else is what another machine had of it then. Of any other copy it is the
+    lines that are proven to be the same. What is captured of a copy after it was erased whole was said since, or is
+    taken for that.
+    """
+    erasures, times = _read_erasures(vault), _Times(vault)
     unsure: set[Address] = set()
+    older: dict[Address, str] = {}  # with when the other was erased
 
     def still_there(vault: Reader, gen: Generation, copy: Generation) -> list[Span]:
-        if not journaled(gen.address.source) and _is_covered(gen, copy):
+        journal = journaled(gen.address.source)
+        if not journal and _is_primary(copy.address) and (copy.shape == "lines" or written_anew(copy.address.source)):
+            left = sum(size for _, size in copy.erased) < copy.through_byte
+            whole = times.erased_whole(Address(gen.address.device, gen.address.source)) if left else None
+            if whole and times.all_before(copy.address, whole):
+                older[Address(copy.address.device, copy.address.source)] = whole
+                return []
+        if not journal and _is_covered(gen, copy):
             return []
         found, more = _erased_lines_in(vault, gen, copy, erasures.stand_ins)
-        if more:
+        if more and (journal or not times.erased_whole(copy.address, by_anyone=True)):
             unsure.add(copy.address)
         return found
 
     spans = [*_compared(vault, erasures.generations, still_there, unsure)]
-    rows, untold = _erased_beside_rows(vault, erasures.generations)
-    return list(dict.fromkeys([*spans, *rows])), sorted(unsure | untold, key=lambda at: str(at))
+    rows, logs_older, untold = _erased_beside_rows(vault, erasures.generations, times)
+    older |= logs_older
+    all_of_it = [
+        at
+        for at in vault.sources()
+        for up in (at.source, *_folders(at.source))
+        if (when := older.get(Address(at.device, up))) and (not _is_primary(at) or times.all_before(at, when))
+    ]
+    unsure = {at for at in unsure | untold if Address(at.device, at.source) not in older}
+    return [*dict.fromkeys([*spans, *rows, *map(Span, all_of_it)])], sorted(unsure, key=lambda at: str(at))
 
 
 def spread_erasures(vault: Vault) -> Erased:
@@ -1417,8 +1504,7 @@ def spread_erasures(vault: Vault) -> Erased:
     erased too, the text stays in the vault and in the index. The records go in this device's own erasure log.
     Run it after another device's captures or erasures arrive. It writes nothing when every copy agrees.
 
-    Only text proven to be the erased text is erased, and what was imported from ``siftd.db`` of a conversation that is
-    erased whole. ``held_by`` names the copies that may hold more of it.
+    Only what :func:`find_erased_copies` finds is erased. ``held_by`` names the copies that may hold more of it.
     """
     return erase_copies(vault, *find_erased_copies(vault))
 
@@ -1518,6 +1604,14 @@ def erase_sources(
     spans += [*map(Span, erasing), *_compared(vault, gens.values(), said_there_too, unsure)]
     done = _erase_all(vault, spans, reason=reason, settle=settle, gc=gc)
     return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
+
+
+def log_of_part(at: Address) -> Address:
+    """The generation that a line is of, and the log that something stands beside."""
+    cls = classify_vault_source(at.source)
+    if cls is None or cls.kind == "primary":
+        return _generation_of(at)
+    return Address(at.device, cls.parent_source)
 
 
 def _is_primary(at: Address) -> bool:

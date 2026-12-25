@@ -76,7 +76,7 @@ from siftd.surface.doctor import (
     not_captured,
     not_recognized,
     unread,
-    unsure_copy,
+    unsure_copies,
     why_the_whole_index,
 )
 from siftd.surface.erase import CannotErase, erase_conversation
@@ -270,8 +270,7 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
                 except TimeoutError as exc:
                     yield Remainder(kind="erasure-unsure", note=f"{exc.filename}: {exc.strerror}")
                 else:
-                    for at in unsure:
-                        yield unsure_copy(account, at)
+                    yield from unsure_copies(account, unsure, vault_dir)
     yield from map(no_account, unknown)
 
 

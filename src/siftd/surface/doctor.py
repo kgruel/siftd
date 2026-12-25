@@ -11,7 +11,7 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 from __future__ import annotations
 
 import shlex
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,7 @@ from faceplate import Remainder
 from rawcask import Address, Reader
 from rawcask.address import disk_name
 
-from siftd.capture.vault import NotCaptured, find_erased_copies
+from siftd.capture.vault import NotCaptured, find_erased_copies, log_of_part
 from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
@@ -109,9 +109,16 @@ def left_out(account: str, why: str) -> Remainder:
     return Remainder(kind="account-unreadable", note=f"nothing of {account} is in the index: {why}")
 
 
-def unsure_copy(account: str | None, at: Address) -> Remainder:
-    note = f"{f'{account}: ' if account else ''}{at} may still hold text that was erased in another copy"
-    return Remainder(kind="erasure-unsure", note=note)
+def unsure_copies(account: str | None, unsure: Iterable[Address], vault_dir: Path) -> Iterator[Remainder]:
+    for at in dict.fromkeys(Address(at.device, at.source) for at in unsure):
+        note = f"{f'{account}: ' if account else ''}{at} may still hold text that was erased in another copy"
+        command = _erase_command(at, vault_dir if account else None)
+        yield Remainder(kind="erasure-unsure", note=f"{note}: `{command}` erases all of this one too")
+
+
+def _erase_command(at: Address, vault_dir: Path | None) -> str:
+    """What does away with a log, in ``vault_dir`` if that is not this machine's own."""
+    return shlex.join(["siftd", "erase", str(at), *(["--vault", str(vault_dir)] if vault_dir is not None else [])])
 
 
 def no_account(folder: Path) -> Remainder:
@@ -304,13 +311,12 @@ def _unread_log(log: UnreadLog, vault_dir: Path, accounts_dir: Path | None) -> d
     else:
         why = _UNREAD.get(log.kind, "harnesslog and siftd can make no sense of it")
     entry = {"address": str(log.at), "harness": log.harness, "kind": log.kind}
-    command = ["siftd", "erase", str(log.at)]
+    of_account = None
     if log.owner is not None and accounts_dir is not None:
-        entry["owner"], vault_dir = log.owner, account_dirs(accounts_dir, log.owner)[0]
-        command += ["--vault", str(vault_dir)]
+        entry["owner"], vault_dir = log.owner, (of_account := account_dirs(accounts_dir, log.owner)[0])
     manifest = vault_dir / "devices" / log.at.device / "sources" / f"{disk_name(log.at.source)}.jsonl"
     entry["why"] = why.format(manifest)
-    return entry if why != entry["why"] else {**entry, "erase": shlex.join(command)}
+    return entry if why != entry["why"] else {**entry, "erase": _erase_command(log.at, of_account)}
 
 
 def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, server: str) -> Iterator[Remainder]:
@@ -361,8 +367,7 @@ def _erased_copies(account: str | None, vault_dir: Path | None) -> Iterator[Rema
         return
     with reading(account or _OWN, vault_dir):
         found, unsure = find_erased_copies(Reader(vault_dir))
-    for at in dict.fromkeys(Address(s.at.device, s.at.source, s.at.generation) for s in found):
+    for at in dict.fromkeys(log_of_part(span.at) for span in found):
         note = f"{f'{account}: ' if account else ''}{at} still holds text that was erased in another copy"
         yield Remainder(kind="erasure-waits", note=f"{note}: `siftd ingest` erases it there too")
-    for at in unsure:
-        yield unsure_copy(account, at)
+    yield from unsure_copies(account, unsure, vault_dir)
