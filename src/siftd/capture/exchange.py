@@ -752,7 +752,9 @@ class Store:
             for i, chunk in enumerate(gen.chunks):
                 if gone.whole(gen, chunk):
                     continue
-                named = (chunk.sha256, *gone.stand_ins.get((gen.number, chunk.first_line), ()))
+                # A stand-in without the erasure it is for goes with the next sweep, so that has to be here first
+                stand_ins = gone.stand_ins.get((gen.number, chunk.first_line), ()) if gone.any(gen, chunk) else ()
+                named = (chunk.sha256, *stand_ins)
                 sha = next((sha for sha in named if kept(sha)), None)
                 if sha is None:
                     if i < gen.known:
@@ -881,6 +883,12 @@ class _Erased:
             return bool(runs)
         i = bisect_right(runs, chunk.first_line, key=lambda run: run[0]) - 1
         return i >= 0 and chunk.first_line + chunk.lines <= runs[i][1]
+
+    def any(self, gen: _Told, chunk: Chunk) -> bool:
+        """Whether a line of ``chunk`` is erased."""
+        runs = self.runs.get(gen.number, [])
+        i = bisect_right(runs, chunk.first_line + chunk.lines - 1, key=lambda run: run[0]) - 1
+        return i >= 0 and runs[i][1] > chunk.first_line
 
 
 class _Weighed:
@@ -1182,10 +1190,13 @@ class _FromOne:
 
     def _told(self, device: str, log: str) -> Held | None:
         """What the server is told instead of what is here of a log: what it says itself of one that it may not add to,
-        and that there is nothing where it would hear that there is more."""
+        and that there is nothing where it would hear that there is more. A log that it gave may have gone on here."""
         if log in _ABOUT_ALL:
             return _NOTHING if self._some is not None else None
-        return None if self._takes(device, log) else self._there[device].get(log, _NOTHING)
+        there = self._there[device].get(log, _NOTHING)
+        if self._takes(device, log) and (self._some is None or self._ours.held_of(device, log).size <= there.size):
+            return None
+        return there
 
     def _let_in(self, device: str, parcel: Parcel) -> Iterator[Tail]:
         for tail in parcel.tails:

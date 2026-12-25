@@ -1920,6 +1920,26 @@ def test_exchange_joins_the_tags_of_a_machine_that_is_spelled_two_ways(tmp_path:
     assert pull(new, hub) == pull(mac, hub) == push(mac, hub) == Moved()
 
 
+def test_a_log_comes_after_the_erasure_that_says_what_is_gone_from_it(tmp_path: Path) -> None:
+    """What stands in for an erased text is named by one machine, and the erasure may be another's, which comes last.
+    Taken in before that, nothing would need it, and the next sweep would take it away."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    push(laptop, hub)
+    vaults = {name: Vault(hub.vault, name) for name in ("bench", "mac", "zoe")}
+    other = tmp_path / "other.jsonl"
+    other.write_bytes(b"of the bench\n")
+    vaults["bench"].capture("claude_code/other", other, force=True)
+    vaults["zoe"].erase(Address("laptop", "claude_code/s", 1, 2), reason="")
+    vaults["mac"].erase(Address("bench", "claude_code/other", 1, 1), reason="")
+    erased, stands_in = hub.said("zoe", ERASURES)
+    (hub.vault / "devices" / "zoe" / ERASURES).write_bytes(erased)
+    (hub.vault / "devices" / "laptop" / ERASURES).write_bytes(stands_in)
+    new = _exchange_store(tmp_path / "new", "new")
+    assert pull(new, hub).left_out == () and new.held("laptop") == hub.held("laptop")
+    lines = Reader(new.vault).lines(Address("laptop", "claude_code/s"))
+    assert [line.data for line in lines] == [b"one\n", None, b"two\n"]
+
+
 def test_nobody_erases_what_a_machine_has_yet_to_capture_or_was_never_sent(tmp_path: Path) -> None:
     """Not a server that gets everything either, nor a machine what is the server's own. One that gets some projects may
     say that something is gone, but not what else a log said: that is what stands in for a text that is erased."""

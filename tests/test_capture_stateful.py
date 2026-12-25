@@ -63,7 +63,7 @@ from siftd.capture.exchange import (
     push,
     source_of,
 )
-from siftd.capture.vault import LINE_COSTS, kept_of, received_logs
+from siftd.capture.vault import LINE_COSTS, kept_of, note_received, received_logs
 from siftd.capture.wire import (
     held_from_json,
     held_to_json,
@@ -1276,7 +1276,10 @@ class ExchangeMachine(RuleBasedStateMachine):
                 said.append(f"text-{self.count:05d}\n".encode())
         path = self.root / device / "logs" / f"{source.rpartition('/')[2]}.jsonl"
         path.write_bytes(b"".join(said))
-        Vault(self.stores[device].vault, device).capture(source, path, target=30, force=True)
+        vault = Vault(self.stores[device].vault, device)
+        sealed = vault.capture(source, path, target=30, force=True).address
+        if all(line.data is not None for line in vault.lines(sealed)):
+            note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
 
     def _erased_by(self, name: str, texts: list[bytes]) -> None:
         """They may be gone from now on, and in the end they are; but for what a server says that makes things up."""
@@ -1494,8 +1497,8 @@ class ExchangeMachine(RuleBasedStateMachine):
                     assert self._received(name) & there <= self._received("hub")
             if some:  # it says nothing in this machine's name, but for logs that go back to where none are
                 logs, words, of_work = self._in_its_own_name(name)
-                has_its_own = {log for log, noted in had[0] if not noted}
-                assert words == had[1] and (logs == had[0] or not has_its_own)
+                has_its_own = {(log, noted) for log, noted in had[0] if not noted}
+                assert words == had[1] and (has_its_own <= logs <= had[0] or not has_its_own)
                 assert not has_its_own or of_work - had[2] <= {*self.stores["work"].said("work", ANNOTATIONS)}
             self.on_a_new_disk -= {name} if step is taking and not some else set()
 
@@ -1623,7 +1626,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         return [at for at in Reader(self.stores[name].vault).sources() if (at.device, at.source) not in noted]
 
     def _held_by(self, name: str) -> dict[tuple[str, str], object]:
-        """What a store holds that work did not make up, of each device that the hub knows."""
+        """What a store holds that work did not make up, of each device that the hub knows. That a log which work made
+        up is erased, the machine that it is said to be from does not hear, for it could be one that is yet to come."""
         store, noted = self.stores[name], self._received(name)
         held: dict[tuple[str, str], object] = {}
         for device in self.stores["hub"].devices():
@@ -1631,7 +1635,14 @@ class ExchangeMachine(RuleBasedStateMachine):
                 if log == ANNOTATIONS:
                     lines = {AnnotationEvent.from_dict(json.loads(line)) for line in store.said(device, log)}
                     held[device, log] = lines - self.made_up if device != "work" else None
-                elif log == ERASURES or (device, source_of(log)) not in noted:
+                elif log == ERASURES:
+                    erased = [(line, json.loads(line)) for line in store.said(device, log)]
+                    held[device, log] = {
+                        line
+                        for line, said in erased
+                        if Address.parse(said.get("erase") or said["replace"]).source not in self.made_up_logs
+                    }
+                elif (device, source_of(log)) not in noted:
                     held[device, log] = there
         return {at: there for at, there in held.items() if there}
 
