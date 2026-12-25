@@ -385,6 +385,12 @@ def _where(row: Mapping[str, Any]) -> str:
     return str(said.get("project") or said.get("workspace") or "")
 
 
+def _from(row: Mapping[str, Any]) -> str:
+    """The server that alone vouches for what a listed conversation says, if that is one for some projects."""
+    came = (row.get("conversation") or row).get("came_from")
+    return f"from {came['server']}" if isinstance(came, Mapping) else ""
+
+
 def _nothing_found(payload: Mapping[str, Any], *, words: bool = False) -> str:
     """What an answer with nothing in it says: first whether anything is still to be taken in. ``words``: it was
     searched for some."""
@@ -415,6 +421,7 @@ def _hits(payload: Mapping[str, Any]) -> list[tuple[str, str, list[tuple[str, bo
         about = (
             told(when, local_tz())[:10],
             _where(hit),
+            _from(hit),
             "" if turn is None else f"turn {turn}",
             "searched siftd" if hit.get("searched_siftd") else "",
             "not all of the words" if hit.get("all_words") is False else "",
@@ -910,13 +917,13 @@ def _began(conv: Mapping[str, Any]) -> str:
 
 def _listed(conv: Mapping[str, Any]) -> tuple[str, ...]:
     """A conversation in a list: its ID, then what `_LISTED` names."""
-    title = str(conv.get("title") or "-").replace("|", "/")
+    title, server = str(conv.get("title") or "-").replace("|", "/"), _from(conv)
     return (
         str(conv.get("id", ""))[:12],
         _began(conv),
         str(conv.get("prompts", 0)),
         "-" if conv.get("cost") is None else _dollars_said(conv["cost"]),
-        _where(conv) or "-",
+        f"{_where(conv) or '-'}{f' ({server})' if server else ''}",
         title if len(title) <= _TITLE else f"{title[:_TITLE].rsplit(' ', 1)[0]}…",
     )
 

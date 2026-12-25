@@ -87,7 +87,7 @@ from siftd.index.fingerprints import (
 )
 from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
-from siftd.index.placing import facts_of, project_fields, touched_by_each
+from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
 from siftd.index.projects import Facts, Placed, Said, place_all, places_over
 from siftd.index.rebuild import tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
@@ -323,8 +323,8 @@ _CATALOG = (
     "s.id, s.owner, s.workspace_id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, "
     "s.preamble, s.title, s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, "
     "s.error_count, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, "
-    "s.cache_write_1h, s.reasoning_tokens, s.project, e.cost, e.cost_uncached_input, e.cost_cache_read, "
-    "e.cost_cache_write, e.cost_output, e.cache_dividend"
+    "s.cache_write_1h, s.reasoning_tokens, s.project, s.received, s.source_device, e.cost, "
+    "e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, e.cache_dividend"
 )
 
 
@@ -485,13 +485,14 @@ def _list_conversations_conn(
         sid, whose, workspace_id, workspace_path, model_name, started, prompts, responses, total,
         preamble, title, opening, harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
-        reasoning, project, cost, cost_uncached, cost_read, cost_write, cost_output,
+        reasoning, project, received, device, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
             "project": project,
+            **came_from({"received": received, "source_device": device}),
             "model": model_name,
             "started_at": started,
             "prompts": prompts,
@@ -896,9 +897,14 @@ def search_index(
             told = told_of(conn, {h.anchor for h, _ in best})
             best = [(h, {**said, **told.get(h.anchor, {})}) for h, said in best]
         sess_meta = {
-            str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["project"]}
+            str(r["id"]): {
+                "started_at": r["started_at"],
+                "workspace": r["workspace_path"],
+                "project": r["project"],
+                **came_from(r),
+            }
             for r in conn.execute(
-                "SELECT id, started_at, workspace_path, project FROM sessions "
+                "SELECT id, started_at, workspace_path, project, received, source_device FROM sessions "
                 "WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(sorted({h.doc for h, _ in best})),),
             )

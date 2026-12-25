@@ -70,6 +70,7 @@ from siftd.capture.exchange import (  # noqa: E402
     push,
     received_logs,
 )
+from siftd.capture.vault import note_received  # noqa: E402
 from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
 from siftd.ids import folder_ref, project_ref, session_id, session_ref, workspace_id  # noqa: E402
@@ -94,6 +95,7 @@ from siftd.surface import journal  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
+from siftd.surface.mcp_server import build_mcp_server  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
 from siftd.surface.remote import ASKED_AT_ONCE, HttpSide, Remote, RemoteError  # noqa: E402
 from siftd.surface.sync import pull_from  # noqa: E402
@@ -1600,14 +1602,22 @@ def _siftd_of(root: Path, machine: str, *argv: str) -> tuple[int, str, str]:
     return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
 
 
-def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool) -> dict[str, Any]:
-    """Have the laptop capture a conversation that ran in ``folder``, and say what is in its log. Only with ``git`` does
-    anything say that this is a repository."""
+def _capture_one(root: Path, sid: str, folder: str, text: str, *, git: bool, reply: str = "") -> dict[str, Any]:
+    """Have the laptop capture a conversation that ran in ``folder``, and say what is asked in its log. Only with
+    ``git`` does anything say that this is a repository."""
     log = root / "logs" / f"{sid}.jsonl"
     log.parent.mkdir(exist_ok=True)
     said = {"type": "user", "uuid": "u1", "cwd": folder, "timestamp": "2026-12-20T10:00:00Z"}
     said |= {"message": {"content": text}, **({"gitBranch": "main"} if git else {})}
-    log.write_text(json.dumps(said) + "\n")
+    replied = {
+        "type": "assistant",
+        "uuid": "a1",
+        "parentUuid": "u1",
+        "cwd": folder,
+        "timestamp": "2026-12-20T10:00:05Z",
+    }
+    replied |= {"message": {"id": "m1", "model": "claude-opus-5", "content": [{"type": "text", "text": reply}]}}
+    log.write_text("".join(json.dumps(line) + "\n" for line in (said, *([replied] if reply else []))))
     assert _siftd_of(root, "laptop", "capture", "--path", str(log), "--force")[0] == 0
     return said
 
@@ -1661,6 +1671,56 @@ def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
                 line.data or b"" for at in there.sources() if "facts" not in at.source for line in there.lines(at)
             )
             assert {sid for sid in expected if f"WORDS-OF-{sid}".encode() in text} == sent
+
+
+def test_wherever_a_conversation_is_named_so_is_the_server_that_alone_vouches_for_it(tmp_path: Path) -> None:
+    """Its owner may never have said a word of it. A list, a hit, a turn: who reads one of them may see no other, over
+    the shell, the API or MCP."""
+    named = {name: session_id(session_ref("claude_code", name)) for name in ("own", "theirs")}
+    for name in named:
+        _capture_one(tmp_path, name, "/code/api", f"the launch, as {name} has it", git=True, reply="on the 9th")
+    note_received(tmp_path / "laptop" / "vault", "laptop", {("laptop", "claude_code/theirs"): "work"})
+    siftd = functools.partial(_siftd_of, tmp_path, "laptop")
+    assert siftd("ingest", "--skip-capture", "--no-atlas")[0] == 0
+    came = {"server": "work", "device": "laptop"}
+
+    def about(answer: Any) -> Iterator[tuple[str, Any]]:
+        """Each thing in ``answer`` that is a conversation or is of one, and where it says that came from."""
+        for part in answer if isinstance(answer, list) else answer.values() if isinstance(answer, dict) else ():
+            yield from about(part)
+        if isinstance(answer, dict) and (sid := answer.get("conversation_id", answer.get("id"))) in named.values():
+            name = next(name for name, known in named.items() if known == sid)
+            yield name, answer.get("came_from") or answer.get("conversation", {}).get("came_from")
+
+    at = {"index_path": tmp_path / "laptop" / "index.db", "annotations_dir": tmp_path / "laptop" / "tags"}
+    mcp = build_mcp_server(**at, vault_dir=tmp_path / "laptop" / "vault")
+
+    def over_mcp(tool: str, **given: Any) -> Any:
+        return cast(Any, anyio.run(mcp.call_tool, tool, given)).structuredContent
+
+    answers: dict[str, Any] = {}
+    with TestClient(app=create_app(**at)) as client:
+        for asked in ("conversations", "search?q=launch", "search?q=launch&view=chunks"):
+            answers[f"GET {asked}"] = client.get(f"/api/v1/{asked}").json()
+        turns = {name: client.get(f"/api/v1/conversations/{sid}").json() for name, sid in named.items()}
+        answers["GET conversations/ID"] = list(turns.values())
+        said = [turn["conversation"]["turns"][0]["prompt_id"] for turn in turns.values()]
+        answers["GET events/ID"] = [client.get(f"/api/v1/events/{one}").json() for one in said]
+    for argv in (("query",), ("search", "launch"), ("search", "launch", "--view", "chunks"), ("export",)):
+        answers[" ".join(argv)] = json.loads(siftd(*argv, "--json")[1])
+    answers["show"] = [json.loads(siftd("show", sid, "--json")[1]) for sid in named.values()]
+    answers["MCP list_conversations"] = over_mcp("list_conversations")
+    answers["MCP search"] = over_mcp("search", q="launch")
+    answers["MCP show"] = [over_mcp("show", id=sid) for sid in named.values()]
+    for asked, answer in answers.items():
+        found = list(about(answer))
+        assert ("own", None) in found and ("theirs", came) in found, asked
+        assert all(one in (("own", None), ("theirs", came)) for one in found), asked
+
+    for argv in (("query",), ("query", "--md"), ("search", "launch"), ("search", "launch", "--md")):
+        lines = [line for line in siftd(*argv)[1].splitlines() if "Read on" not in line]
+        by_name = {name: line for line in lines for name in named if named[name][:12] in line}
+        assert "from work" in by_name["theirs"] and "from work" not in by_name["own"], argv
 
 
 def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(

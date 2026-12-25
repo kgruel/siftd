@@ -30,7 +30,7 @@ from siftd.index._rules import (
     unrecorded_file_note,
 )
 from siftd.index.lineage import SPAWNS, SentAgent, SpawnCall, agents_named, agents_started
-from siftd.index.placing import project_fields, tags_of_project
+from siftd.index.placing import came_from, project_fields, tags_of_project
 from siftd.index.projects import Placed
 from siftd.index.schema import open_staging_index
 
@@ -422,12 +422,7 @@ def build_conversation_detail(
             account=session_row["owner"],
         ),
         **({"owner": session_row["owner"]} if session_row["owner"] is not None else {}),
-        # Of a copy that nobody but a server for some projects vouches for: that server, and whose it says it is.
-        **(
-            {"came_from": {"server": session_row["received"], "device": session_row["source_device"]}}
-            if session_row["received"] is not None
-            else {}
-        ),
+        **came_from(session_row),
         "model": session_row["model"],
         "started_at": session_row["started_at"],
         "tags": tags,
@@ -651,7 +646,8 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
     """Build the ``GET /api/v1/events/{id}`` payload."""
     eid, sess_id, kind = str(event_row["id"]), str(event_row["session_id"]), str(event_row["kind"])
     sess = conn.execute(
-        "SELECT id, started_at, workspace_path, project, model FROM sessions WHERE id = ?", (sess_id,)
+        "SELECT id, started_at, workspace_path, project, model, received, source_device FROM sessions WHERE id = ?",
+        (sess_id,),
     ).fetchone()
     blocks = [
         {"block_type": r["block_type"], "content": r["content"], "block_index": int(r["block_index"])}
@@ -674,6 +670,7 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
                     "started_at": sess["started_at"],
                     "workspace": sess["workspace_path"],
                     "project": sess["project"],
+                    **came_from(sess),
                     "model": sess["model"],
                 }
             }

@@ -1,8 +1,8 @@
 """A list of conversations as columns: the row form's facts, one array a field, for a page that wants them all.
 
 :func:`encode_columns` takes the rows :func:`siftd.index.query.list_conversations` answers with every ``visible``
-value on, and leaves out only what the page does not keep (``responses``, ``token_coverage``, an opening past the few
-words that tell a machine's run). ``ui/lib/columns.ts`` reads it back; the two are held together by one
+value on, and leaves out only what the page does not keep (``responses``, ``token_coverage``, ``came_from``, an opening
+past the few words that tell a machine's run). ``ui/lib/columns.ts`` reads it back; the two are held together by one
 property (``ui/tests/columns.test.ts``, which runs this file): ``decodeColumns(encode(rows))`` equals
 ``rows.map(toConversation)``. A change to the shape changes :data:`COLUMNS_VERSION`, here and there, in one commit.
 
