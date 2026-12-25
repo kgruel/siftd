@@ -39,8 +39,9 @@ class NewerIndexError(IndexUnavailableError):
         versions = f" ({made}, and this is {own})" if made not in (None, own) else ""
         self.made_with = f"a newer {name}{versions}"
         super().__init__(
-            f"the index was made with {self.made_with}: upgrade this one (`siftd upgrade`), or start it again if it "
-            "has been running since before an upgrade"
+            f"the index was made with {self.made_with}: upgrade this one (`siftd upgrade`), start it again if it has "
+            "been running since before an upgrade, or make the index anew with this one (`siftd rebuild`), which "
+            "takes many minutes with thousands of conversations"
         )
 
 

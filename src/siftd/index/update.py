@@ -30,6 +30,7 @@ from ftsvec.keys import chunk_key
 from rawcask import VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent
+from siftd.capture.vault import last_kept
 from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
@@ -1044,6 +1045,7 @@ def _apply_phase2_incremental(
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
+    vault_as_of: int,
 ) -> RebuildResult | None:
     search_idx = SearchIndex(conn)
     sessions_changed = False
@@ -1073,6 +1075,7 @@ def _apply_phase2_incremental(
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
             survey=False,  # everybody's index is held for this: `update_index` makes one that is due afterwards
+            vault_as_of=vault_as_of,
             update_atlas=redraw,
             extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
@@ -1126,6 +1129,7 @@ def _commit_phase2_under_lock(
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
+    vault_as_of: int,
 ) -> RebuildResult | None:
     with idx_schema.index_write_lock(index_path):
         try:
@@ -1168,6 +1172,7 @@ def _commit_phase2_under_lock(
                 build_atlas=build_atlas,
                 db_id=db_id,
                 expected_stamp=expected_stamp,
+                vault_as_of=vault_as_of,
             )
             if result is None:
                 conn.rollback()
@@ -1348,6 +1353,7 @@ def update_index(
 
     # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
     # sources, pre-embed.
+    vault_as_of = last_kept(vault_dir)
     try:
         accounts = _open_accounts(
             states,
@@ -1414,6 +1420,7 @@ def update_index(
             build_atlas=build_atlas,
             db_id=db_id,
             expected_stamp=expected_stamp,
+            vault_as_of=vault_as_of,
         )
     except _MovedOn:
         if may_begin_anew:

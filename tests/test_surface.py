@@ -846,6 +846,7 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
         for command in (again, (*_paths(ctx), "erase", session_id(session_ref("claude_code", "odd")))):
             rc, out, err = _siftd(*command)
             assert (rc, out) == (3, "") and err.startswith(refused) and err.count("\n") == 1, err
+            assert "make the index anew with this one (`siftd rebuild`), which takes many minutes" in err
         assert (ctx.index_path.read_bytes(), _everything_under(ctx.vault_dir)) == (stood, kept)
         rc, _out, err = _siftd(*_paths(ctx), "rebuild", "--no-atlas", "--quiet")
         assert (rc, err) == (0, "")
@@ -4050,7 +4051,7 @@ def test_nothing_found_says_first_what_is_not_taken_in(tidepool: tuple[list[str]
     log.parent.mkdir(parents=True)
     five_minutes_ago = datetime.now(UTC) - timedelta(minutes=5)
     _worked(log, "live", five_minutes_ago, [("Look for a zebra.", [("There is none.", None)])])
-    assert "taken in but 1 that is still being written (`siftd peek`)" in _siftd("search", "zebra", *store)[1]
+    assert "taken in but 1 still being written (`siftd peek`)." in _siftd("search", "zebra", *store)[1]
     listed = _siftd("peek")[1].splitlines()[1]
     assert re.search(r" [45] min ago ", listed), "by its last message, and not by its file, which is written to now"
     code, shown, _ = _siftd("show", listed[:12], *store)
@@ -4068,6 +4069,66 @@ def test_nothing_found_says_first_what_is_not_taken_in(tidepool: tuple[list[str]
     assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
     assert listed[:12] in _siftd("search", "zebra", *store)[1]
     assert "Every log on this machine is taken in." in _siftd("query", "-t", "review", *store)[1]
+
+
+def test_nothing_found_says_what_is_captured_and_not_in_the_index(
+    tidepool: tuple[list[str], dict[str, str]], over_mcp: Callable[..., Any], tmp_path: Path
+) -> None:
+    """A capture alone, an ingest that fails after it, another vault, and a log that nobody can read: none of them is
+    "every log is taken in", nor once something else was written into the index. Nor is an index that a newer siftd
+    made, which stays as it is until somebody does something about it."""
+    store, ids = tidepool
+    folder, before = Path("~/.claude/projects/larder").expanduser(), datetime.now(UTC) - timedelta(hours=1)
+    folder.mkdir(parents=True)
+
+    def goes_on(sid: str, *said: str) -> None:
+        _worked(folder / f"{sid}.jsonl", sid, before, [(words, [("I see.", None)]) for words in said])
+        os.utime(folder / f"{sid}.jsonl", (before.timestamp(),) * 2)
+
+    def told(*given: str) -> str:
+        answer = _siftd("search", "zebra", *(given or store))[1]
+        assert answer.startswith("Nothing found") and answer.count("\n") == 1
+        return answer
+
+    def told_over_mcp() -> dict[str, Any]:
+        (note,) = over_mcp("search", q="zebra")["remainder"]
+        return note
+
+    goes_on("striped", "Look for one.")
+    assert _siftd("capture", "--quiet", *store)[0] == 0
+    behind = "Nothing found, but 1 log is captured and not in the index: `siftd ingest`, then ask again."
+    assert told().startswith(behind)
+    assert _siftd("tag", ids["late"], "review", *store)[0] == 0 and told().startswith(behind)
+    assert (note := told_over_mcp())["kind"] == "not-taken-in" and "1 captured and not in the index." in note["note"]
+    goes_on("spotted", "And for another.")
+    assert "1 log on this machine says more than siftd has taken in and 1 log is captured and not in" in told()
+    assert "machine: 1 new or grown, 1 captured and not in the index." in told_over_mcp()["note"]
+    assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
+    assert "Every log on this machine is taken in. Only" in told() and not over_mcp("search", q="zebra")["remainder"]
+
+    goes_on("striped", "Look for one.", "Is that a zebra?")
+    with patch("siftd.index.update.update_index", side_effect=IndexBusyError("index database is busy")):
+        assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] != 0
+    assert told().startswith(behind)
+    others = [str(tmp_path / "elsewhere") if part == str(tmp_path / "vault") else part for part in store]
+    assert _siftd("capture", "--quiet", *others)[0] == 0
+    assert told(*others).startswith(behind), "that is another vault, with the one log as the index has it"
+    assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
+    assert "Is that a zebra?" in _siftd("search", "zebra", *store)[1]
+
+    assert _siftd("erase", session_id(session_ref("claude_code", "striped")), *store)[0] == 0
+    goes_on("torn", "half \ud800")
+    assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
+    assert "is taken in but 1 that cannot be read (`siftd doctor`)." in told()
+    assert "machine: 1 that cannot be read." in told_over_mcp()["note"]
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "index.db")) as conn, conn:
+        conn.execute("UPDATE index_meta SET value = '99' WHERE key = 'fold_version'")
+    stands_still = "the index was made with a newer siftd, and nothing new comes into it"
+    assert told().startswith(f"Nothing found, but {stands_still}: `siftd upgrade`, or `siftd rebuild`, which makes it")
+    assert (note := told_over_mcp())["kind"] == "index-newer" and note["note"].startswith(stands_still)
+    assert _siftd("rebuild", "--no-atlas", "--quiet", *store)[0] == 0
+    assert "is taken in but 1 that cannot be read" in told()
 
 
 def test_what_was_only_looked_up_in_siftd_stands_behind_what_was_said(
@@ -4675,7 +4736,7 @@ def test_a_running_conversation_is_read_over_mcp(over_mcp: Callable[..., Any]) -
     log.parent.mkdir(parents=True)
     _worked(log, "live", datetime.now(UTC) - timedelta(minutes=5), [("Look for a zebra.", [("There is none.", None)])])
     found = over_mcp("search", q="zebra")
-    assert found["hits"] == [] and "1 more are being written" in found["remainder"][0]["note"]
+    assert found["hits"] == [] and "1 still being written" in found["remainder"][0]["note"]
     read = over_mcp("show", id=session_id(session_ref("claude_code", "live")))
     assert [turn["said"] for turn in read["turns"]] == ["Look for a zebra.", "There is none."]
 

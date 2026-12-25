@@ -640,6 +640,13 @@ def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: st
     return waiting, running
 
 
+def last_kept(vault_dir: Path | None) -> int:
+    """When the vault was last told of anything, a log or an erasure, in nanoseconds since 1970; 0 where it never was.
+    It goes by when each file there got its place, which is after it was written where it was moved or copied in."""
+    noted = (vault_dir / "devices").glob("**/*.jsonl") if vault_dir is not None else ()
+    return max((path.stat().st_ctime_ns for path in noted), default=0)
+
+
 def _is_of_one_log(vault: Vault, exc: Exception) -> bool:
     """Whether a log could not be captured for what it is, or for what the vault has noted of it, and any other could
     be. What may not be opened or written in the vault stops them all."""
