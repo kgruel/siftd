@@ -19,7 +19,7 @@ from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
-from siftd.capture.vault import erased_from, received_logs
+from siftd.capture.vault import erased_from, last_kept, received_logs
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
@@ -74,6 +74,7 @@ from siftd.index.changes import (
     parse_inc_state,
     parse_inc_states,
     source_fingerprints_from_state,
+    source_key,
     split_source_key,
 )
 from siftd.index.embedder import HOW_TO_SET_UP, EmbedderConfigError
@@ -196,11 +197,38 @@ def require_none_newer(index_path: Path) -> None:
     leave_a_newer(index_path, own_stamp())
 
 
+def logs_not_in(index_path: Path, vault_dir: Path, device: str) -> tuple[int, int]:
+    """How many logs of ``vault_dir`` the index does not have as they are there, and how many it leaves out because
+    they cannot be read. ``device`` is this machine's name.
+
+    An index that a newer siftd made has nothing that came since, whatever is captured: :class:`NewerIndexError`.
+    IndexUnavailableError when the index could not note what it was made from, and so cannot say.
+    Somebody waits for the answer, so each log is looked at, which takes a second for some thousands, only where the
+    vault was told of something since the index was made from it, or it was made from another.
+    """
+    with ro_connection(index_path) as conn:
+        meta = read_index_meta(conn)
+        unread = {source_key(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
+    if newer := newer_index(meta, own_stamp()):
+        raise newer
+    if _is_made_of(meta, vault_dir) and meta.get("vault_as_of") == str(last_kept(vault_dir)):
+        return 0, len(unread)
+    if (state := parse_inc_state(meta.get(inc_state_key(None)))) is None:
+        raise IndexUnavailableError(_UNNOTED)
+    noted = source_fingerprints_from_state(state["sources"])
+    there = scan_vault_fingerprints(vault_dir, device=device).fingerprints
+    return sum(noted.get(key) != now for key, now in there.items() if key not in unread), len(unread)
+
+
+def _is_made_of(meta: Mapping[str, str], vault_dir: Path) -> bool:
+    return json.loads(meta["build_stamp"])["vault_key"] == str(vault_dir.resolve())
+
+
 def is_made_of(index_path: Path, vault_dir: Path) -> bool:
     """Whether this siftd's index stands there, with the logs of ``vault_dir`` as this machine's own."""
     with contextlib.suppress(IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         with ro_connection(index_path) as conn:
-            return json.loads(read_index_meta(conn)["build_stamp"])["vault_key"] == str(vault_dir.resolve())
+            return _is_made_of(read_index_meta(conn), vault_dir)
     return False
 
 

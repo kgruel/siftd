@@ -1891,6 +1891,29 @@ def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> Non
     assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None, b"three\n"]
 
 
+@pytest.mark.parametrize("backup", ["an older one", "none"])
+def test_a_server_that_is_put_back_hears_again_of_what_it_erased_itself(tmp_path: Path, backup: str) -> None:
+    """The machines have the server's erasures from it, and say them under their own names, as nobody may write under
+    the server's. Once is enough, and what no machine erased stays."""
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+    push(laptop, hub)
+    if backup == "an older one":
+        shutil.copytree(hub.vault, tmp_path / "backup")
+    source = Address("laptop", "claude_code/s", 1)
+    erase_source(Vault(hub.vault, "hub"), replace(source, line=2), reason='by "ada"')
+    pull(laptop, hub)
+    shutil.rmtree(hub.vault)
+    if backup == "an older one":
+        shutil.copytree(tmp_path / "backup", hub.vault)
+
+    assert push(laptop, hub).left_out == ()
+    assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None]
+    assert not any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+    assert not (hub.vault / "devices" / "hub").exists()
+    pull(laptop, hub)
+    assert push(laptop, hub) == pull(laptop, hub) == Moved()
+
+
 def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_path: Path) -> None:
     hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
     Vault(hub.vault, "hub")
@@ -2089,7 +2112,7 @@ def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_
     server least that gets everything. What that machine itself says there comes beside it."""
     laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
     work, ref = _exchange_store(tmp_path, "work"), "session:claude_code/s"
-    push(laptop, work, Chosen({("laptop", "claude_code/s")}, {ref}))
+    push(laptop, work, chosen := Chosen({("laptop", "claude_code/s")}, {ref}))
     erase_source(Vault(work.vault, "desk"), Address("laptop", "claude_code/s", 1, 1), reason="mine", settle=False)
     seen = AnnotationEvent(ref, "seen", "present", "2026-12-22T10:00:00Z", "ada")
     append_annotations(work.annotations, "desk", [seen])
@@ -2097,6 +2120,8 @@ def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_
     assert [device for device, _ in pull(laptop, work, sent_some="work").erased] == ["work"]
     assert {log: laptop.said("work", log)[:1] for log in told} == told and not laptop.held("desk")
     assert pull(laptop, work, sent_some="work") == Moved()
+    push(laptop, work, chosen)
+    assert not {*told[ERASURES], *laptop.said("work", ERASURES)}.intersection(work.said("laptop", ERASURES))
     push(laptop, hub)
     assert hub.said("work", ERASURES) == laptop.said("work", ERASURES) and not hub.held("desk")
 

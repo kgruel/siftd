@@ -44,6 +44,7 @@ from siftd.index import (
     EmbedderConfigError,
     IndexBusyError,
     IndexUnavailableError,
+    NewerIndexError,
     NotAnIndexError,
     SearchEmbedder,
     refuse_early,
@@ -166,7 +167,8 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
 
 def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) -> Answer[dict[str, Any]]:
     """An answer with nothing in it says what of this machine's logs siftd has not taken in, so that nobody takes "not
-    here yet" for "never"; but nothing where no log is captured into the vault: in a backup, or on a server."""
+    here yet" for "never": what is not captured, and what is captured and not in the index. But nothing where no log is
+    captured into the vault, in a backup or on a server, nor where nobody can say, as where the vault is damaged."""
     if in_backup(ctx.vault_dir) or not (ctx.vault_dir / "vault.json").is_file():
         return Answer(data=data, remainder=notes)
     try:
@@ -175,7 +177,14 @@ def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) ->
         return Answer(data=data, remainder=(*notes, Remainder(kind="harness-settings", note=str(exc))))
     device = _vault_device(ctx.device)
     waiting, running = capture_vault.logs_since_capture(there, ctx.vault_dir, device, now=time.time())
-    return Answer(data={**data, "not_taken_in": {"logs": waiting, "still_written": running}}, remainder=notes)
+    lacks: dict[str, Any] = {"logs": waiting, "still_written": running}
+    try:
+        lacks["not_indexed"], lacks["unreadable"] = idx_query.logs_not_in(ctx.index_path, ctx.vault_dir, ctx.device)
+    except NewerIndexError as exc:
+        lacks["made_with"] = exc.made_with
+    except (IndexUnavailableError, VaultError, OSError):
+        return Answer(data=data, remainder=notes)
+    return Answer(data={**data, "not_taken_in": lacks}, remainder=notes)
 
 
 def _tags_that_wait(ctx: CallContext, tags: TagFilter = NO_TAGS_ASKED) -> tuple[Remainder, ...]:
@@ -406,6 +415,7 @@ _IN_OLD_DATABASE = (
 )
 
 
+_WRITTEN_ANEW = "the harness writes all of a chat anew when it goes on, so siftd takes in nothing more of this one"
 _MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show the text until the next `siftd ingest`"
 
 
@@ -635,6 +645,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if done.also_kept_by:
                 others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
                 kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
+            if any(capture_vault.written_anew(source) for one in done.erasing for _, source in one.logs):
+                kept.append(Remainder(kind="no-more-of-it", note=_WRITTEN_ANEW))
             remainders = update_index_of(ctx)
             return Answer(
                 data={"erased": list(done.ids)},

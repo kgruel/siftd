@@ -394,18 +394,24 @@ def _from(row: Mapping[str, Any]) -> str:
 def _nothing_found(payload: Mapping[str, Any], *, words: bool = False) -> str:
     """What an answer with nothing in it says: first whether anything is still to be taken in. ``words``: it was
     searched for some."""
-    state = payload.get("not_taken_in")
-    if state is not None and (waiting := state["logs"]):
-        have = "log on this machine says" if waiting == 1 else "logs on this machine say"
-        return f"Nothing found, but {waiting:,} {have} more than siftd has taken in: `siftd ingest`, then ask again."
-    said = "Nothing found."
-    if state is not None:
-        still = state["still_written"]
-        those = "1 that is" if still == 1 else f"{still:,} that are"
-        but = f" but {those} still being written (`siftd peek`)" if still else ""
-        said = f"Nothing found. Every log on this machine is taken in{but}."
-    other = " Only what was asked and said is searched, not what tools printed: other words may find it."
-    return f"{said}{other if words else ''}"
+    elsewhere = " Only what was asked and said is searched, not what tools printed: other words may find it."
+    other = elsewhere if words else ""
+    if (state := payload.get("not_taken_in")) is None:
+        return f"Nothing found.{other}"
+    if made_with := state.get("made_with"):
+        return (
+            f"Nothing found, but the index was made with {made_with}, and nothing new comes into it: `siftd upgrade`, "
+            "or `siftd rebuild`, which makes it anew with this one and takes many minutes with thousands of "
+            "conversations."
+        )
+    waiting, behind = state["logs"], state["not_indexed"]
+    more = f"{counted(waiting, 'log')} on this machine {'says' if waiting == 1 else 'say'} more than siftd has taken in"
+    kept = f"{counted(behind, 'log')} {'is' if behind == 1 else 'are'} captured and not in the index"
+    if lacks := " and ".join(said for count, said in ((waiting, more), (behind, kept)) if count):
+        return f"Nothing found, but {lacks}: `siftd ingest`, then ask again."
+    left = {"still being written (`siftd peek`)": "still_written", "that cannot be read (`siftd doctor`)": "unreadable"}
+    but = " and ".join(f"{state[name]:,} {which}" for which, name in left.items() if state[name])
+    return f"Nothing found. Every log on this machine is taken in{f' but {but}' if but else ''}.{other}"
 
 
 _WHOLE_HITS = 3  # the first ones, which are read; of the others a line tells which to turn to

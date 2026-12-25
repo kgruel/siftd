@@ -58,15 +58,28 @@ def _known(harness: str | None) -> str | None:
 
 def _not_here_yet(data: Mapping[str, Any]) -> tuple[Remainder, ...]:
     """Under an answer with nothing in it: what of this machine's logs siftd has not taken in."""
-    waiting = data.get("not_taken_in") or {}
-    logs, running = waiting.get("logs", 0), waiting.get("still_written", 0)
-    if not logs and not running:
+    state = data.get("not_taken_in") or {}
+    if "made_with" in state:
+        note = (
+            f"the index was made with {state['made_with']}, and nothing new comes into it: what is asked for may be "
+            "missing. Tell the user: `siftd upgrade` and a new start of this MCP server help, or `siftd rebuild`, "
+            "which makes the index anew with this siftd and takes many minutes with thousands of conversations"
+        )
+        return (Remainder(kind="index-newer", note=note),)
+    lacks = {
+        "new or grown": state.get("logs", 0),
+        "captured and not in the index": state.get("not_indexed", 0),
+        "still being written": state.get("still_written", 0),
+        "that cannot be read": state.get("unreadable", 0),
+    }
+    if not any(lacks.values()):
         return ()
     note = (
-        f"siftd has not taken in {logs:,} new or grown logs of this machine, and {running:,} more are being written: "
-        "what is asked for may be in one. `siftd ingest` in a shell takes them in, and `siftd serve` does by itself"
+        f"not in what was searched, of the logs of this machine: "
+        f"{', '.join(f'{count:,} {which}' for which, count in lacks.items() if count)}. What is asked for may be in "
+        "one. `siftd ingest` in a shell takes in what has been quiet for 15 minutes, and `siftd serve` does by itself"
     )
-    return (Remainder(kind="not-taken-in", note=note, count=logs + running),)
+    return (Remainder(kind="not-taken-in", note=note, count=sum(lacks.values())),)
 
 
 def _said_for_agents(notes: Iterable[Remainder], own: Mapping[str, str]) -> tuple[Remainder, ...]:

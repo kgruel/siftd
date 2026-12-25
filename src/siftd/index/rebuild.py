@@ -36,6 +36,7 @@ from ftsvec.keys import chunk_key
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
+from siftd.capture.vault import last_kept
 from siftd.config import device_name
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
@@ -801,11 +802,16 @@ def finalize_meta_and_vectors(
     build_atlas: bool,
     prior_atlas: PriorAtlas | None,
     survey: bool,
+    vault_as_of: int,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, str]:
     """Compute index summary counters, give each text the vector that the store has for it, update atlas cache, and
     write ``index_meta``. Nobody is asked for a vector here, where the index is held: that was done before.
+
+    ``vault_as_of`` is when this machine's vault was last told of anything before it was read, by which
+    :func:`siftd.index.query.logs_not_in` sees that the index has all of it. Its own file says nothing of that: a tag
+    is written there too.
 
     Returns ``(sessions, from vault, from legacy, chunks with a vector, atlas status)``.
     """
@@ -830,6 +836,7 @@ def finalize_meta_and_vectors(
         ("fold_version", str(FOLD_VERSION)),
         ("build_stamp", build_stamp),
         ("made_by", canonical_json(MADE_BY)),
+        ("vault_as_of", str(vault_as_of)),
         *extra_meta,
     ]
     chunks_with_vectors, atlas_status = 0, "no_index"
@@ -1020,7 +1027,7 @@ def rebuild_index(
     An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
     meanwhile; unless a person asked for this one, ``over_newer``.
     """
-    known = _what_it_knows(index_path)  # before anything is read
+    known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
@@ -1124,6 +1131,7 @@ def rebuild_index(
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
             survey=True,  # this index is nobody's yet
+            vault_as_of=vault_as_of,
             extra_meta=meta_of(making),
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)

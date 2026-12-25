@@ -48,6 +48,7 @@ from verify.helpers import (
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
+from siftd.capture.exchange import Store, log_of, pull
 from siftd.capture.vault import note_received, received_logs, spread_erasures
 from siftd.ids import (
     OLD_ROWS,
@@ -62,7 +63,8 @@ from siftd.ids import (
     session_with_agents,
 )
 from siftd.index import StoresGoneError
-from siftd.index.changes import erased_refs_for
+from siftd.index.changes import erased_refs_for, parse_inc_state, source_fingerprints_from_state, source_key
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
@@ -75,6 +77,7 @@ from siftd.index.query import (
     list_conversations,
     list_tags,
     list_workspaces,
+    logs_not_in,
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
@@ -82,7 +85,8 @@ from siftd.index.schema import open_index_ro, open_index_rw
 from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, list_accounts
+from siftd.surface.backup import back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext
 
@@ -200,7 +204,8 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
 
 
 def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
-    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
+    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized. An ingest that finds
+    nothing to change does not note that it looked, as a rebuild does (``vault_as_of``)."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -209,8 +214,8 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
             out[tbl] = sorted(rows, key=_sort_key)
         out["index_meta"] = [
             (str(key), str(value))
-            for key, value in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
-            if not (ignore_inc_state and key.startswith("inc_state"))
+            for key, value in conn.execute("SELECT key, value FROM index_meta ORDER BY key")
+            if key not in ("db_id", "vault_as_of") and not (ignore_inc_state and key.startswith("inc_state"))
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
         out["searchidx_units"] = [
@@ -2715,6 +2720,52 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._inc_state_dropped = False
         self._oracle_checked = True
 
+    def _made_of(self, vault: Path, tags: Path, **others: Any) -> dict[str, Any]:
+        """All that an index says that is made of these and nothing else. Of a log with a part that is damaged it says
+        no more than of one with a part that is gone: a backup does not copy the part."""
+        self.oracle_path.unlink(missing_ok=True)
+        given = {"vault_dir": vault, "annotations_dir": tags, **others}
+        rebuild_index(index_path=self.oracle_path, device=SERVER, build_atlas=False, **given)
+        said = said_of_everything(self.oracle_path)
+        self.oracle_path.unlink()
+        damaged = {"chunk-altered": "chunk-missing"}
+        said["source_ledger"] = [tuple(damaged.get(cell, cell) for cell in row) for row in said["source_ledger"]]
+        return said
+
+    @precondition(lambda self: not self.broken)
+    @rule()
+    def begin_again_from_a_backup(self) -> None:
+        """The backup that was made here before is brought up to date, and an index made of it in place says what one
+        made of the stores says. One that holds more than there is any more, or a log that was begun anew since, is
+        right to say so, and gives way to a new one."""
+        target, own = self.root / "backup", self.stores[None]
+        stores = {"vault_dir": own.vault_dir, "annotations_dir": own.ann_dir, "accounts_dir": self.accounts_dir}
+        for is_new in (not target.exists(), True):
+            with patch("os.sync"), contextlib.nullcontext() if is_new else contextlib.suppress(ValueError):
+                done = back_up(target, **stores, legacy_db=self.legacy_db)
+                holds_more = done.ahead or done.gone or len(list_accounts(target / "accounts")[0]) > len(done.accounts)
+                if not (holds_more or done.accounts_left_out):
+                    break
+            assert not is_new
+            shutil.rmtree(target)
+        assert (done.own_left_out, done.legacy_left_out) == (None, None)
+        old = target / "siftd.db" if self.legacy_db is not None else None
+        kept = self._made_of(target / "vault", target / "annotations", accounts_dir=target / "accounts", legacy_db=old)
+        here = self._made_of(own.vault_dir, own.ann_dir, accounts_dir=self.accounts_dir, legacy_db=self.legacy_db)
+        assert [what for what in here if kept[what] != here[what]] == []
+
+    @in_a_store()
+    def begin_again_on_a_new_machine(self) -> None:
+        """It pulls what a server has in this store, and says what an index of the store alone says, but for a log that
+        cannot be read there and was left out."""
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            new, there = Path(tmp), Store(self.here.vault_dir, self.here.ann_dir, SERVER)
+            left_out = {left.log for left in pull(Store(new / "vault", new / "tags", "new"), there).left_out}
+            pulled = self._made_of(new / "vault", new / "tags")
+            here = self._made_of(self.here.vault_dir, self.here.ann_dir)
+        here["source_ledger"] = [row for row in here["source_ledger"] if log_of(row[2]) not in left_out]
+        assert [what for what in here if pulled[what] != here[what]] == []
+
     @precondition(lambda self: self.other_build is None)
     @rule(ends_after=st.integers(1, 3))
     def another_rebuild_reads_everything(self, ends_after: int) -> None:
@@ -2823,6 +2874,23 @@ class NukeIndexMachine(RuleBasedStateMachine):
             repeats = {(owner, device, source, kind) for owner, device, source, kind in unread if kind == "repeats"}
             assert unread - repeats == self._unread_in_the_vaults() and self._echoes_but_two_are_out(repeats)
             self._oracle_checked = True
+
+    @invariant()
+    def nobody_is_told_that_the_index_has_what_it_lacks(self) -> None:
+        """Whoever finds nothing is told how many logs the index does not have as they are, whatever was written into
+        it since: a tag, or another rebuild. That goes by the times of files where it can, and comes to the same."""
+        if not self.index_path.is_file() or self._inc_state_dropped:
+            return
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            record = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
+        state, vault_dir = parse_inc_state(record[0]), self.stores[None].vault_dir
+        assert state is not None
+        noted = source_fingerprints_from_state(state["sources"])
+        unread = {source_key(device, source) for whose, device, source, _ in self._unread_in_the_index() if not whose}
+        there = scan_vault_fingerprints(vault_dir, device=SERVER).fingerprints
+        behind = {key for key in there.keys() - unread if noted.get(key) != there[key]}
+        assert logs_not_in(self.index_path, vault_dir, SERVER) == (len(behind), len(unread))
+        assert not (self.synced and behind)
 
 
 TestNukeIndexOracle = NukeIndexMachine.TestCase

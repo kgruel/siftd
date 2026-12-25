@@ -657,7 +657,8 @@ class Store:
     def _with_chunks(self, device: str, tail: Tail) -> Tail:
         """``tail`` with the chunks to read it with. Of one that text was erased from, what stands in for it, also where
         the whole one is still here for another log's sake; and none for one that is erased altogether, or where the
-        text is still owed (:func:`siftd.capture.vault.settle_owed`)."""
+        text is still owed (:func:`siftd.capture.vault.settle_owed`). Where the lines that are erased were blank, the
+        chunk itself is what is left of it, and nothing else stands in for it."""
         named = dict.fromkeys(_named_chunks(tail.log, tail.data))
         if not named or (device, source_of(tail.log)) not in self._erasures().of:
             return replace(tail, chunks=tuple(filter(self._has, named)))
@@ -675,11 +676,20 @@ class Store:
                 if sha is None or not self._has(sha):
                     continue
                 if sha == chunk["sha256"]:
-                    if not any(at < first + size and first < at + gone for at, gone in erased):
+                    gone = [(at - first, at + n - first) for at, n in erased if at < first + size and first < at + n]
+                    if not gone or self._is_blank(sha, gone):
                         whole[sha] = None
                 else:
                     stand_ins.append(StandIn(record["generation"], chunk["first_line"], sha))
         return replace(tail, chunks=tuple(whole), stand_ins=tuple(stand_ins))
+
+    def _is_blank(self, sha256: str, parts: Iterable[tuple[int, int]]) -> bool:
+        """Whether these parts of a chunk, each from one byte to another, are blank lines and nothing else."""
+        try:
+            data = zstd.decompress(self._chunk_path(sha256).read_bytes())
+        except (FileNotFoundError, zstd.ZstdError):
+            return False
+        return not any(data[max(0, first) : end].strip(b"\n") for first, end in parts)
 
     def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
         """Chunks as they are kept, packed. Raises :class:`ExchangeError` for one that is no longer here."""
@@ -1246,15 +1256,18 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
         return frozenset(said["target"] for lines in both for said in map(json.loads, lines) if "project" in said)
 
     def unsaid(device: str, log: str, is_for_them: Callable[[bytes], bool]) -> Iterator[tuple[str, Parcel]]:
-        """The lines of a log about every session that are for the other side and that it lacks."""
+        """The lines of a log about every session that are for the other side and that it lacks. Of what it wrote itself
+        it lacks some when it was put back from an older backup: this machine says that again, under its own name. But
+        what is here as the word of a server for some projects, that may have in anybody's name (:class:`_FromOne`)."""
         lines = [line for line in ours.said(device, log) if is_for_them(line)]
-        if lines and Held.of(b"".join(lines), log) != (there := held(device).get(log)):
-            known = said_there(device).get(log, frozenset()) if there else frozenset()
+        if lines and Held.of(b"".join(lines), log) != held(device).get(log):
+            says, asked = (me, named) if device == theirs.device else (device, {device})
+            known = {line for name in asked if log in held(name) for line in said_there(name).get(log, ())}
             for tail in _cut(log, b"".join(line for line in lines if line not in known)):
-                yield device, Parcel((tail,))
+                yield says, Parcel((tail,))
 
     # Erasures first, others' too: this machine may have no more of a log than they left of it.
-    for device in [d for d in ours.erased_by() if d != theirs.device]:
+    for device in ours.erased_by():
         yield from unsaid(device, ERASURES, erasure_goes)
     manifests = [log for log in here if goes(me, source_of(log))]
     yield from ((me, parcel) for parcel in ours.parcels(me, held(me), manifests))
