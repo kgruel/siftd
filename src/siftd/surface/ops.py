@@ -377,6 +377,9 @@ _IN_OLD_DATABASE = (
 )
 
 
+_MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show the text until the next `siftd ingest`"
+
+
 def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
     """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does. A new survey of the
     atlas that is due is left to the next ingest: whoever takes something in or erases it does not wait for that."""
@@ -578,12 +581,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         erased = capture_vault.erase_source(
             Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
         )
+        remainders: tuple[Remainder, ...] = ()
+        if idx_query.is_made_of(ctx.index_path, ctx.vault_dir):
+            _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
+        elif ctx.index_path.exists():  # it may be over other logs, and those of an account beside them
+            remainders = (Remainder(kind="index-behind", note=_MAY_STILL_SHOW),)
         return Answer(
             data={
                 "address": str(addr),
                 "removed_chunks": list(erased.removed),
                 "held_by": [str(a) for a in erased.held_by],
-            }
+            },
+            remainder=remainders,
         )
 
     def rebuild_op(
