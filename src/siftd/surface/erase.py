@@ -9,13 +9,14 @@ as anything else is.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from rawcask import Address, Vault, normalize_device
+from rawcask import Address, Reader, Vault, VaultError, normalize_device
 
 from siftd.capture.vault import classify_vault_source, encode_segment, erase_sources
 from siftd.ids import imported_ref, parse_session_ref
@@ -61,14 +62,15 @@ class Erasure:
 
 @dataclass(frozen=True)
 class ErasedLog:
-    """What the record of an erased conversation says: which log of which device, who erased it, and why. One that was
-    imported from ``siftd.db`` goes by the name its log would have."""
+    """What the record of an erased conversation says: which log of which device, where it was erased, by whom if it
+    says so, and why. One that was imported from ``siftd.db`` goes by the name its log would have."""
 
     device: str
     source: str
-    by: str
+    on: str
+    by: str | None
     reason: str
-    part: bool  # it lost some of what it holds: conversations of a journal, which may hold others
+    part: bool  # some of it is left: it lost single lines, or is a journal, which may hold other conversations
 
 
 def plan_erasure(
@@ -154,39 +156,55 @@ def _why_not(erasing: Sequence[Logged]) -> CannotErase | None:
     return None
 
 
+def _on_one_line(text: str) -> str:
+    """What somebody wrote, elsewhere too, as it can stand in a line on a terminal."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())[:_MAX_REASON]
+
+
 def _said(by: str | None, reason: str) -> str:
     """The reason as it is recorded. ``rawcask`` has no field for who erased, so it stands at the reason's head."""
-    reason = " ".join(reason.split())[:_MAX_REASON]
+    reason = _on_one_line(reason)
     if by is None:
         return reason
     return f"by {json.dumps(by, ensure_ascii=False)}{f': {reason}' if reason else ''}"
 
 
-def erased_logs(vault_dir: Path, device: str, *, after: int = 0) -> Iterator[ErasedLog]:
-    """The conversations erased on ``device`` by somebody it names, in the order they were: what its record of them
-    says ``after`` so many bytes (:func:`erasures_known`)."""
-    log = _record_of(vault_dir, device)
-    seen: set[ErasedLog] = set()
-    for raw in log.read_bytes()[after:].split(b"\n")[:-1] if log.is_file() else ():
+def _who_and_why(reason: str) -> tuple[str | None, str]:
+    """What :func:`_said` made one reason of. Another machine may have written anything there."""
+    if said := _BY.match(reason):
+        with contextlib.suppress(ValueError):
+            return _on_one_line(str(json.loads(said[1]))), _on_one_line(said[2] or "")
+    return None, _on_one_line(reason)
+
+
+def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list[ErasedLog]:
+    """The conversations that these ``records`` of erasures did away with, each record with the device whose it is.
+    Where several say it of one, the one that says who it was."""
+
+    if not records:
+        return []
+    vault = Reader(vault_dir)
+
+    def is_left(at: Address) -> bool:
+        try:
+            gen = vault.generation(Address(at.device, at.source))
+        except VaultError:
+            return False
+        return sum(size for _, size in gen.erased) < gen.through_byte
+
+    found: dict[tuple[str, str], ErasedLog] = {}
+    for on, raw in records:
         record = json.loads(raw)
-        if "erase" not in record or not (said := _BY.match(str(record.get("reason") or ""))):
-            continue
-        at = Address.parse(record["erase"])
+        at, reason = Address.parse(record["erase"]), str(record.get("reason") or "")
         layout, source = classify_vault_source(at.source), at.source
+        if layout is None or not layout.holds_conversation:
+            continue
         if (ref := imported_ref(source)) is not None:
             harness, sid = parse_session_ref(ref)
             source = f"{harness}/{encode_segment(sid)}"
-        found = ErasedLog(at.device, source, json.loads(said[1]), said[2] or "", part=at.line is not None)
-        if layout is not None and layout.holds_conversation and found not in seen:
-            seen.add(found)
-            yield found
-
-
-def erasures_known(vault_dir: Path, device: str) -> int:
-    """How far the record of ``device``'s erasures goes here, in bytes. It only grows."""
-    log = _record_of(vault_dir, device)
-    return log.stat().st_size if log.is_file() else 0
-
-
-def _record_of(vault_dir: Path, device: str) -> Path:
-    return vault_dir / "devices" / normalize_device(device) / "erasures.jsonl"
+        by, why = _who_and_why(reason)
+        one = ErasedLog(at.device, _on_one_line(source), on, by, why, part=is_left(at))
+        known = found.setdefault((at.device, source), one)
+        if known.by is None and by is not None:
+            found[at.device, source] = one
+    return list(found.values())

@@ -7,19 +7,19 @@ back and counted. Its tags have no say in it, and neither has the server.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from rawcask import normalize_device
 
 from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, offered, pull, push, source_of
-from siftd.capture.vault import classify_vault_source
+from siftd.capture.vault import classify_vault_source, received_logs
 from siftd.ids import session_id
 from siftd.index import require_stores
 from siftd.index.projects import KNOWN
 from siftd.index.query import CapturedLog, OwnConversation, captured_logs
-from siftd.surface.erase import ErasedLog, erased_logs, erasures_known
+from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext
 from siftd.surface.remote import EVERYTHING, Remote, RemoteError
 
@@ -68,6 +68,7 @@ class Pushed:
     left_out: tuple[LeftOut, ...]
     choice: Choice | None = None
     dry_run: bool = False
+    not_own: Mapping[str, int] = field(default_factory=dict)  # by the server that alone says they are this machine's
 
 
 @dataclass(frozen=True)
@@ -76,12 +77,14 @@ class Pulled:
     sessions: int
     size: int
     left_out: tuple[LeftOut, ...]
-    erased: tuple[ErasedLog, ...] = ()  # conversations erased on the server since the last pull, now gone here too
+    erased: tuple[ErasedLog, ...] = ()  # conversations that were here, and went as they were erased elsewhere
     # What was not taken in from a server that is sent some projects. It has no say in the first, does not speak for
     # this machine, and adds nothing to what is here from elsewhere (siftd.capture.exchange).
     not_heard: int = 0  # how often it says which project something is in
     in_our_name: int = 0  # tags in this machine's name that this machine did not give
     not_theirs: int = 0  # sessions that it has more of
+    # Nor does it erase what it was not sent; and no server erases what this machine has yet to capture.
+    not_erased: int = 0
 
 
 def choose(
@@ -150,9 +153,23 @@ def choose(
     )
 
 
+def _holds_conversation(log: str) -> bool:
+    layout = classify_vault_source(source_of(log)) if log.startswith("sources/") else None
+    return layout is not None and layout.holds_conversation
+
+
 def _sessions(moved: Moved) -> int:
-    logs = {(device, classify_vault_source(source_of(log))) for device, log in moved.logs if log.startswith("sources/")}
-    return sum(layout is not None and layout.holds_conversation for _, layout in logs)
+    return sum(_holds_conversation(log) for _, log in moved.logs)
+
+
+def _not_own(ours: Store) -> dict[str, int]:
+    """How many conversations are here in this machine's name because a server says so that is sent some projects, by
+    that server. Nobody is sent these (:func:`siftd.capture.exchange.offered`)."""
+    here = ours.logs_of(ours.device) if (received := received_logs(ours.vault)) else {}
+    noted = (
+        received.get((ours.device, source)) for source, logs in here.items() for log in logs if _holds_conversation(log)
+    )
+    return dict(sorted(Counter(server for server in noted if server).items()))
 
 
 def own_store(ctx: CallContext) -> Store:
@@ -178,14 +195,14 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         moved = Moved(sum(len(tail.data) for _, tail in tails), logs=frozenset((d, tail.log) for d, tail in tails))
     else:
         moved = push(ours, side, chosen)
-    return Pushed(remote.name, _sessions(moved), moved.size, moved.left_out, choice, dry_run)
+    not_own = _not_own(ours) if remote.push == EVERYTHING else {}
+    return Pushed(remote.name, _sessions(moved), moved.size, moved.left_out, choice, dry_run, not_own)
 
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
     """Take in what a server holds of whoever is signed in and this machine has not: a way to get a lost one back."""
     require_stores(ctx.index_path, vault_dir=ctx.vault_dir)
-    known = erasures_known(ctx.vault_dir, side.device)
     moved = pull(own_store(ctx), side, sent_some=None if remote.push == EVERYTHING else remote.name)
-    erased = tuple(erased_logs(ctx.vault_dir, side.device, after=known))
-    refused = moved.not_heard, moved.in_our_name, moved.not_theirs
+    erased = tuple(erased_logs(ctx.vault_dir, moved.erased))
+    refused = moved.not_heard, moved.in_our_name, moved.not_theirs, moved.not_erased
     return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased, *refused)

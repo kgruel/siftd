@@ -166,6 +166,11 @@ def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stder
 
 def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     said = [f"{left.why}: it was left out" for left in done.left_out]
+    for server, count in done.not_own.items() if isinstance(done, Pushed) else ():
+        said.append(
+            f"{_conversations(count)} not sent, as only {server} says that {_it(count)} came from this machine: "
+            "capture the log again where there still is one, or pull from a server that gets everything"
+        )
     if choice and choice.unknown:
         said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
     if choice and choice.unread:
@@ -198,10 +203,11 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
         "left_out": [f"{left.device}/{left.log}" for left in done.left_out],
     }
     if isinstance(done, Pushed):
-        out["dry_run"] = done.dry_run
+        out |= {"dry_run": done.dry_run, "not_own": done.not_own}
     else:
         out["erased"] = [asdict(log) for log in done.erased]
-        out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name, "not_theirs": done.not_theirs}
+        out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name}
+        out |= {"not_theirs": done.not_theirs, "not_erased": done.not_erased}
     if choice:
         out["projects"] = [asdict(project) for project in choice.projects]
         out["unknown_projects"] = choice.unknown
@@ -219,10 +225,7 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     size = sized(done.size)
     if isinstance(done, Pulled):
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
-        for log in done.erased:
-            why = f": {log.reason}" if log.reason else ""
-            what = f"some of {log.source}" if log.part else log.source
-            lines.append(f"  {log.by} erased {what} on {done.remote}, and it is gone here too{why}")
+        lines += _said_of_erased(done)
         if done.not_heard:
             times = "once" if done.not_heard == 1 else f"{done.not_heard:,} times"
             lines.append(
@@ -240,6 +243,11 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
                 f"  Not taken in: what {done.remote} has more of {_conversations(done.not_theirs)} than this machine. "
                 f"{are} in the name of this machine, or here from another server"
             )
+        if done.not_erased:
+            lines.append(
+                f"  Not taken in: {counted(done.not_erased, 'erasure')} of what {done.remote} was not sent, or of what "
+                "this machine has yet to capture"
+            )
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:
@@ -254,6 +262,18 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
             lines.append(
                 f"{counted(choice.in_none, 'log')} here {'is' if choice.in_none == 1 else 'are'} in no project"
             )
+    return lines
+
+
+def _said_of_erased(done: Pulled) -> list[str]:
+    """Which conversations went from this machine, by their logs: what they said is gone, and is not said here."""
+    if not done.erased:
+        return []
+    lines = [f"{_conversations(len(done.erased))} erased elsewhere, and now here too:"]
+    for log in done.erased:
+        what = f"some of {log.source}" if log.part else log.source
+        where = f"by {log.by} on {log.on}" if log.by else f"on {log.on}"
+        lines.append(f"  {what} of {log.device}, erased {where}{f': {log.reason}' if log.reason else ''}")
     return lines
 
 

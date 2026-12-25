@@ -417,6 +417,12 @@ def build_conversation_detail(
             account=session_row["owner"],
         ),
         **({"owner": session_row["owner"]} if session_row["owner"] is not None else {}),
+        # Of a copy that nobody but a server for some projects vouches for: that server, and whose it says it is.
+        **(
+            {"came_from": {"server": session_row["received"], "device": session_row["source_device"]}}
+            if session_row["received"] is not None
+            else {}
+        ),
         "model": session_row["model"],
         "started_at": session_row["started_at"],
         "tags": tags,

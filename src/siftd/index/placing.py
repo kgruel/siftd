@@ -50,7 +50,7 @@ def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> d
                 repository=row["repository"],
             ),
             old=row["source_kind"] in _OLD_KINDS,
-            elsewhere=bool(row["received"]),
+            elsewhere=row["received"] is not None,
             sent_by=row["sent_by"],
         )
         for row in rows

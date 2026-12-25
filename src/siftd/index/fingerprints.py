@@ -128,7 +128,7 @@ def unread_because(exc: BaseException) -> Unread:
     return Unread(name_of(exc), "always" if isinstance(exc, (VaultError, OSError)) else "changed")
 
 
-_RECEIVED = ":received"  # ends the fingerprint of a log that is
+_RECEIVED = ":received:"  # in the fingerprint of a log that is, before the name of the server
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +142,7 @@ class Log:
     unread: Unread | None = None
     beside: tuple[Address, ...] = ()  # the sources of what stood beside it
     cut: bool = False  # whether something was erased from it, or from any of these
-    received: bool = False  # from a server that is sent some projects only (siftd.capture.vault.received_logs)
+    received: str | None = None  # the server it came from, if that is sent some projects only
 
 
 class VaultScan(NamedTuple):
@@ -291,7 +291,7 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
     vault, device = Reader(vault_dir), normalize_device(device)
     logs: dict[str, Log] = {}
     fingerprints: dict[str, str] = {}
-    noted = {source_key(*at) for at in cap_vault.received_logs(vault_dir)}
+    noted = {source_key(*at): server for at, server in cap_vault.received_logs(vault_dir).items()}
     said: dict[str, Mapping[str, int]] = {}
     for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
         key = source_key(item.address.device, item.address.source)
@@ -303,7 +303,9 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
             continue
         unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
         beside = tuple(Address(at.device, at.source) for at in (side.address for _, side in item.side_generations))
-        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut, key in noted)
+        logs[key] = Log(
+            vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut, noted.get(key)
+        )
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
         )
@@ -311,7 +313,9 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
             said[key] = item.said
     # An older generation may be what was erased from, which the current one does not show.
     fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
-    fingerprints |= {key: f"{fingerprints[key]}{_RECEIVED}" for key, log in logs.items() if log.received}
+    fingerprints |= {
+        key: f"{fingerprints[key]}{_RECEIVED}{log.received}" for key, log in logs.items() if log.received is not None
+    }
     for key in say_too_much(
         said,
         lambda key: (key in noted, _session_by_path(logs[key]) or key),  # no such server's copy counts with another one
@@ -328,7 +332,7 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
 
 def was_received(fingerprint: str) -> bool:
     """Whether the log with this fingerprint was from a server that is sent some projects only."""
-    return fingerprint.endswith(_RECEIVED)
+    return _RECEIVED in fingerprint
 
 
 def _session_by_path(log: Log) -> SessionKey | None:
@@ -385,7 +389,7 @@ def fold_old_conversation(
     kind: str,
     at: tuple[str | None, str],
     account: str | None,
-    received: bool = False,
+    received: str | None = None,
 ) -> FoldedSession:
     """Fold a conversation of ``siftd.db``, whether it was read there or from its rows in a vault: the two come out
     alike but for where they are from, ``kind`` and ``at``."""
@@ -435,7 +439,7 @@ def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account:
             (old.legacy_id,),
             old.derived_tags,
             ((of_what, addr.device, remote),) if (remote := old.git_remote) else (),
-            log.received,
+            log.received is not None,
         )
         for old in found
     ]
@@ -455,7 +459,9 @@ def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account:
         "live",
         (),
         sessions if not beside_a_log(addr.source) else (),
-        old_names=tuple(replace(names, received=log.received) for names in join_old_names(said, {ref}).values()),
+        old_names=tuple(
+            replace(names, received=log.received is not None) for names in join_old_names(said, {ref}).values()
+        ),
     )
 
 

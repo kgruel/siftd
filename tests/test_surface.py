@@ -1587,7 +1587,9 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     assert _siftd(*paths, "erase", "s_nosuch")[0] != 0 and listed() == {one, agent, two}
     rc, out, _err = _siftd(*paths, "erase", one, "--agents", "-r", "a key", "--json")
     assert rc == 0 and json.loads(out)["erased"] == [one, agent] and listed() == {two}
-    assert [e.reason for e in erased_logs(tmp_path / "vault", device_name())] == ["a key", "a key"]
+    (records,) = (tmp_path / "vault").glob("devices/*/erasures.jsonl")
+    said = erased_logs(tmp_path / "vault", [(device_name(), line) for line in records.read_bytes().splitlines()])
+    assert [(e.by, e.reason, e.part) for e in said] == [("cli", "a key", False)] * 2
     assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "") and listed() == {two}
 
     # It goes on: what is new is kept, and what was erased stays so

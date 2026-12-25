@@ -205,9 +205,9 @@ def _noted_in(vault_dir: Path | None) -> Iterator[tuple[Path, dict[tuple[str, st
 
 def received_logs(vault_dir: Path | None) -> dict[tuple[str, str], str]:
     """The logs, by device and source, that came here from a server that is sent some projects only, each with the name
-    of that server here; or with "" where another machine said so, which may call it otherwise. Whoever keeps such a
-    server can write into these what they like. So no server is sent more for what one says, and where another copy of a
-    conversation is here, the conversation is what that says."""
+    of that server here. Whoever keeps such a server can write into these what they like. So none is pushed as this
+    machine's own, no server is sent more for what one says, and where another copy of a conversation is here, the
+    conversation is what that says."""
     return {at: server for _, noted in _noted_in(vault_dir) for at, server in noted.items()}
 
 

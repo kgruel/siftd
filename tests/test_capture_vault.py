@@ -83,8 +83,10 @@ from siftd.capture.exchange import (
 )
 from siftd.capture.host import Git
 from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat, note_received, received_logs
+from siftd.capture.wire import parcel_to_json
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.surface.sync_desk import SyncDesk
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1916,6 +1918,59 @@ def test_exchange_joins_the_tags_of_a_machine_that_is_spelled_two_ways(tmp_path:
     for store in (mac, hub, new):
         assert {event.tag for event in read_annotations(store.annotations)} == {"a", "b"}
     assert pull(new, hub) == pull(mac, hub) == push(mac, hub) == Moved()
+
+
+def test_nobody_erases_what_a_machine_has_yet_to_capture_or_was_never_sent(tmp_path: Path) -> None:
+    """Not a server that gets everything either, nor a machine what is the server's own. One that gets some projects may
+    say that something is gone, but not what else a log said: that is what stands in for a text that is erased."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    work, log = _exchange_store(tmp_path, "work"), tmp_path / "laptop" / "s.jsonl"
+
+    def read(source: str) -> list[bytes | None]:
+        return [line.data for line in Reader(laptop.vault).lines(Address("laptop", source))]
+
+    push(laptop, hub)
+    push(laptop, work, Chosen(frozenset({("laptop", "claude_code/s")}), frozenset(), frozenset(), frozenset()))
+    all_of_it = {"lines": 99, "first_byte": 0, "bytes": 99}
+    made_up = [("s@2:1", all_of_it), ("s@1:1", all_of_it), ("s@1", {}), ("t@1:1", all_of_it), ("t@1", {})]
+    records = [
+        {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/claude_code/{at}", **lines, "reason": ""}
+        for at, lines in made_up
+    ]
+    lies = b"".join(json.dumps(record).encode() + b"\n" for record in records)
+    parcel = Parcel((Tail(ERASURES, Held.of(b""), lies),))
+    # Pushed to a server that captures too, none of that holds there either. Of a log of another machine, that may know
+    desk = SyncDesk(vault_dir=laptop.vault, annotations_dir=laptop.annotations, accounts_dir=tmp_path, device="laptop")
+    assert desk.receive(None, "bench", parcel_to_json(parcel)) == ({"lacking": []}, False)
+    assert laptop.erased_by() == [] and hub.without_lies(parcel) == parcel
+    for server, some, told in ((hub, None, 5), (work, "work", 3)):  # what work says of no log that is here is left
+        said = server.vault / "devices" / server.device / ERASURES
+        said.parent.mkdir()
+        said.write_bytes(lies)
+        took = pull(laptop, server, sent_some=some)
+        assert (took.not_erased, took.erased) == (told, ())
+    log.write_bytes(b"one\ntwo\nthree\n")
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture("claude_code/s", log, force=True)
+    vault.capture("claude_code/t", log, force=True)
+    assert read("claude_code/s") == read("claude_code/t") == [b"one\n", b"two\n", b"three\n"]
+
+    records, forged = work.vault / "devices" / "work" / ERASURES, tmp_path / "forged"
+    records.unlink()
+    erase_source(Vault(work.vault, "work"), Address("laptop", "claude_code/s", 1, 1), reason="mine", settle=False)
+    forged.write_bytes(b"\nFORGED\n")
+    Vault(work.vault, "bench").capture("claude_code/forged", forged, force=True)  # so the laptop has that text too
+    *others, stands_in = map(json.loads, records.read_bytes().splitlines())
+    stands_in |= {"replacement": hashlib.sha256(forged.read_bytes()).hexdigest()}
+    records.write_text("".join(json.dumps(record) + "\n" for record in [*others, stands_in]))
+    assert [json.loads(line)["reason"] for _, line in pull(laptop, work, sent_some="work").erased] == ["mine"]
+    assert read("claude_code/s") == [None, b"two\n", b"three\n"] and "replace" in stands_in
+    # Said once more, by another server, nothing more goes by it
+    (hub.vault / "devices" / "hub" / ERASURES).write_bytes(records.read_bytes().splitlines(keepends=True)[0])
+    assert pull(laptop, hub).erased == ()
+    log.write_bytes(b"four\n")
+    assert Vault(laptop.vault, "laptop").capture("claude_code/s", log, force=True).address.generation == 2
+    assert read("claude_code/s") == [b"four\n"]
 
 
 def test_exchange_leaves_nothing_of_one_that_was_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

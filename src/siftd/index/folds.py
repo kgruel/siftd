@@ -348,7 +348,7 @@ def fold_conversation(
     source_kind: str = "vault",
     source_device: str | None = None,
     source_ref: str | None = None,
-    received: bool = False,
+    received: str | None = None,
     cache_key: str | None = None,
     git_remote: str | None = None,
     repository: str | None = None,
@@ -360,7 +360,7 @@ def fold_conversation(
     """Fold one decoded :class:`Conversation` into all index tables + ftsvec inputs.
 
     ``account`` is whose copy it is, on a server that several people push to: a part of every id, and the ``owner``.
-    ``received`` is whether that copy came from a server that is sent some projects only.
+    ``received`` is the server that copy came from, if that is sent some projects only.
     """
     sid = canonical_sid(harness, conv.external_id, path_key=path_key)
     canon_ref = session_ref(harness, sid)
@@ -715,7 +715,7 @@ def fold_conversation(
         "source_kind": source_kind,
         "source_device": source_device,
         "source_ref": source_ref,
-        "received": int(received),
+        "received": received,
         "cache_key": cache_key,
         "workspace_id": ws_id,
         "workspace_path": ws_path,
