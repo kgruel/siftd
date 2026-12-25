@@ -21,14 +21,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harnesslog.decoders import HARNESSES, aider, pi_roam
+from ftsvec import VectorStore
+from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Span, Vault, VaultError
 from rawcask.address import disk_name
 from test_index_oracle import OPENS, assert_indexes_equal
-from verify.helpers import RoamSession, build_rich_v16_db
+from verify.helpers import ConceptStubEmbedder, RoamSession, build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
@@ -729,3 +730,40 @@ def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goe
     assert told() == set(ids)
     vault.put(imported_source(cref), rows)
     assert told() == set(ids)
+
+
+@pytest.mark.parametrize("anew", [False, True], ids=["updated in place", "made anew"])
+def test_nothing_on_the_disk_says_what_was_erased(tmp_path: Path, anew: bool) -> None:
+    """Neither a page of the index that is free again, nor its search tables, nor a vector, whoever made that."""
+    vault = Vault(tmp_path / "vault", "laptop")
+    logs = {name: tmp_path / f"{name}.jsonl" for name in ("gone", "kept", "agent")}
+
+    def says(name: str, nth: int) -> None:
+        said = " ".join(f"{name}{word}{nth}" for word in ("quokka", "xylophone", "zeppelin")) + " and more " * 300
+        with logs[name].open("a") as log:
+            log.write(json.dumps(_record("user", said) | {"sessionId": name, "uuid": f"{name}-{nth}"}) + "\n")
+            log.write(json.dumps(_record("assistant", said) | {"sessionId": name, "uuid": f"{name}-r{nth}"}) + "\n")
+        capture_source(vault, claude_code.HARNESS, logs[name], force=True)
+
+    index, vectors, texts = tmp_path / "index.db", tmp_path / "vectors", set[str]()
+    stores = {"index_path": index, "vault_dir": vault.root, "vectors_dir": vectors}
+    before, now = ConceptStubEmbedder("before"), ConceptStubEmbedder("now")
+    for nth in range(4):
+        for name in logs:
+            says(name, nth)
+        update_index(**stores, embedder=before if nth < 2 else now)
+        with contextlib.closing(open_index_ro(index)) as conn:
+            texts |= {text for (text,) in conn.execute("SELECT text FROM searchidx_chunks")}
+
+    def left_of(name: str) -> set[str]:
+        words = [f"{name}{word}{nth}".encode() for word in ("quokka", "xylophone", "zeppelin") for nth in range(4)]
+        read = {path.name for path in (index, *vectors.glob("*/*")) if any(w in path.read_bytes() for w in words)}
+        about = [text for text in texts if words[0][:-1].decode() in text]
+        made = {who.identity for who in (before, now) if len(VectorStore(vectors, who).missing(about)) < len(about)}
+        return read | made
+
+    assert left_of("gone") == left_of("kept") == {"index.db", "before", "now"}
+    erase_source(vault, Address("laptop", "claude_code/gone"))
+    (rebuild_index if anew else update_index)(**stores, embedder=now)
+    assert left_of("gone") == set()
+    assert left_of("kept") == {"index.db", "before", "now"}

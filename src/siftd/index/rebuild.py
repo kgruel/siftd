@@ -30,13 +30,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
-from ftsvec import Chunk, Embedder, EmbedderUnavailable, SchemaMismatch, Unit, VectorStore
+from ftsvec import Chunk, Embedder, EmbedderUnavailable, Role, SchemaMismatch, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
-from siftd.capture.vault import last_kept
+from siftd.capture.vault import erasures_told, last_kept
 from siftd.config import device_name
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
@@ -48,6 +48,7 @@ from siftd.index._db import (
     file_identity,
     is_sqlite_busy,
     leave_a_newer,
+    read_index_meta,
     ro_connection,
 )
 from siftd.index._query_stats import UnreadLog, unread_logs
@@ -200,6 +201,71 @@ def anew_when_overtaken[Make: Callable[..., RebuildResult]](make: Make) -> Make:
         raise IndexBusyError("the index was changed each time it had been made anew, and stands as it was left")
 
     return cast("Make", whole)
+
+
+#: The key of ``index_meta`` that says up to where (:func:`erasures_told`) nothing is left of what was erased.
+ERASED_UP_TO = "erased_up_to"
+
+
+def told_to_erase(vault_dir: Path | None, accounts_dir: Path | None) -> str:
+    """What :data:`ERASED_UP_TO` would say if nothing were left now."""
+    accounts = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
+    vaults = [vault_dir, *(account_dirs(accounts_dir, account)[0] for account in accounts if accounts_dir)]
+    return str(erasures_told(vault for vault in vaults if vault is not None))
+
+
+@dataclass(frozen=True)
+class _Named:
+    """Stands for whoever made the vectors of a space, of which the store wants to know nothing but the name."""
+
+    identity: str
+
+    def embed(self, texts: Sequence[str], role: Role) -> np.ndarray:
+        raise NotImplementedError
+
+
+def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> Make:
+    """Have nothing left, once ``make`` is done, of the texts that were erased before it began: not among the words
+    that the search tables strike out and keep, and no vector made of such a text, whoever made it.
+
+    The vectors are one store for this index and those before it, so what no text in this one has goes. Where that
+    cannot be had now, the next update sees to it, and until then ``siftd doctor`` says so.
+    """
+
+    @functools.wraps(make)
+    def whole(*, stands_at: Path | None = None, **inputs: Any) -> RebuildResult:
+        if stands_at is not None:  # A rebuild has it brought up to date, and comes by here itself.
+            return make(stands_at=stands_at, **inputs)
+        told = told_to_erase(inputs.get("vault_dir"), inputs.get("accounts_dir"))
+        result = make(**inputs)
+        with contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError):
+            _forget_what_was_erased(inputs["index_path"], inputs.get("vectors_dir"), told)
+        return result
+
+    return cast("Make", whole)
+
+
+def _forget_what_was_erased(index_path: Path, vectors_dir: Path | None, told: str) -> None:
+    with ro_connection(index_path) as conn:
+        meta = read_index_meta(conn)
+    if meta.get(ERASED_UP_TO, "0") == told:
+        return
+    with (
+        idx_schema.index_write_lock(index_path),
+        contextlib.closing(idx_schema.open_index_rw(index_path, ensure_schema=False)) as conn,
+    ):
+        index = SearchIndex(conn)
+        for space in sorted(vectors_dir.glob("*/space.sqlite")) if vectors_dir is not None else ():
+            with contextlib.closing(idx_schema.open_index_ro(space)) as named:
+                (identity,) = named.execute("SELECT value FROM meta WHERE key = 'identity'").fetchone()
+            store = VectorStore(space.parent.parent, _Named(identity))
+            for gone in store.holders() - {index.holder}:  # an index that was made anew since
+                store.forget(gone)
+            if store.compact(index) and store.space == meta.get("vectors_space"):
+                index.embed_missing(store, max_texts=0)  # says anew which are whose, and has none made
+        conn.execute("INSERT INTO searchidx_fts (searchidx_fts) VALUES ('optimize')")
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (ERASED_UP_TO, told))
+        conn.commit()
 
 
 def count_not_recognized(conn: sqlite3.Connection) -> int:
@@ -932,6 +998,7 @@ def _swap_once_told(
     return replace(told[-1], index_path=index_path, vectors_embedded=sum(done.vectors_embedded for done in told))
 
 
+@forgets_what_was_erased
 @anew_when_overtaken
 @without_unreadable_accounts
 def rebuild_index(

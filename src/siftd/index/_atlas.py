@@ -431,7 +431,7 @@ def build_atlas_cache(
 ) -> str:
     """Compute and store ``atlas_cache`` from ``ftsvec.doc_vectors`` + ``platmap`` (:func:`_draw`). Its status."""
     dv = doc_vectors(search_idx, store, kinds=("exchange",))
-    model, generation, dimension = store.identity, search_idx.generation, dv.vectors.shape[1]
+    model, generation, dimension = store.identity, search_idx.generation, dv.vectors.shape[1] if dv.ids else 0
     if dv.ids:
         vecs = platmap.Vectors(space=f"{model}@{dimension}", ids=dv.ids, matrix=dv.vectors)
         rows = _draw(conn, _Source(vecs, int(dv.chunks.sum()), generation, model, built_at), prior, survey=survey)

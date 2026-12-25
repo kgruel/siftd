@@ -724,6 +724,7 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(tmp_path: Path, mon
     assert [(f["kind"], f"cap:bench/{odd}@1" in f["note"]) for f in found] == [
         ("erasure-waits", True),
         ("not-an-account", False),
+        ("erased-in-index", False),
     ]
     ingest()
     told = json.loads(ask("--json"))
@@ -996,15 +997,15 @@ def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest
     assert render.resolve_ansi(stream=buf) is True
 
     # Verify explicit ANSI emission vs zero ANSI escapes through print_rendered
-    block = render.markdown_to_block("# Heading\n\nSome **bold** and `code` text.")
+    lines = render.markdown_lines("# Heading\n\nSome **bold** and `code` text.")
     plain_buf = io.StringIO()
-    render.print_rendered(block, stream=plain_buf, use_ansi=False)
+    render.print_rendered(lines, stream=plain_buf, use_ansi=False)
     plain_out = plain_buf.getvalue()
     assert "\x1b[" not in plain_out
     assert "Heading" in plain_out and "bold" in plain_out and "code" in plain_out
 
     ansi_buf = io.StringIO()
-    render.print_rendered(block, stream=ansi_buf, use_ansi=True)
+    render.print_rendered(lines, stream=ansi_buf, use_ansi=True)
     ansi_out = ansi_buf.getvalue()
     assert "\x1b[" in ansi_out
     assert "Heading" in ansi_out
@@ -1016,12 +1017,27 @@ def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest
         seen_calls.append({"use_ansi": use_ansi, "no_color": no_color})
 
     monkeypatch.setattr(render, "print_block", spy_print_block)
-    render.print_rendered(block, stream=plain_buf, use_ansi=False)
-    render.print_rendered(block, stream=plain_buf, use_ansi=True)
+    render.print_rendered(lines[:1], stream=plain_buf, use_ansi=False)
+    render.print_rendered(lines[:1], stream=plain_buf, use_ansi=True)
     assert seen_calls == [
         {"use_ansi": False, "no_color": True},
         {"use_ansi": True, "no_color": False},
     ]
+
+
+def test_one_long_line_does_not_make_the_others_long() -> None:
+    """What is printed takes the memory of its text. As one block it took so many cells a line as the longest has, and
+    a tool that gave back 100 kB in a line took all that the machine had."""
+    said = f"```\n{'x' * 20_000}\n" + "short\n" * 2_000 + "```"
+    out = io.StringIO()
+    tracemalloc.start()
+    try:
+        render.print_rendered(render.markdown_lines(said), stream=out, use_ansi=False)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out.getvalue().split() == ["x" * 20_000, *["short"] * 2_000]
+    assert peak < 1 << 24
 
 
 def _log_read(source: str = "claude_code/s1", *, lines: int = 0, held: int = 0) -> dict[str, Any]:
@@ -1177,7 +1193,7 @@ def test_render_markdown_terminal_json_and_mistune_elements() -> None:
         "---\n"
     )
     buf = io.StringIO()
-    render.print_rendered(render.markdown_to_block(md_text), stream=buf, use_ansi=False)
+    render.print_rendered(render.markdown_lines(md_text), stream=buf, use_ansi=False)
     out = buf.getvalue()
     for needle in (
         "# Title",
