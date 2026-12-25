@@ -45,6 +45,7 @@ from siftd.peek import (
     read_live_session,
 )
 from siftd.surface.backup import in_backup
+from siftd.surface.doctor import no_such_keys
 from siftd.surface.mcp_server import run_mcp_stdio
 from siftd.surface.ops import CallContext, build_faces, default_call_context
 from siftd.surface.outline import render_show
@@ -467,6 +468,8 @@ def _run_serve(
 
     if ui_dir is None:
         stderr.write(f"{NO_PAGE}\n")
+    for left in no_such_keys(ctx.config_path):  # its own ingests say nothing
+        stderr.write(f"{left.note}\n")
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
     if every:
         often = "every minute" if every == 1 else f"every {every:g} minutes"

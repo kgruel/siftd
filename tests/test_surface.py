@@ -3225,6 +3225,7 @@ def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
     reads = said if said is not None else (sign_in, stands) in READS_UNTOLD
     assert [desk is not None for desk in given] == [reads]
+    assert ("serve.allow_live_endpoints" in err.getvalue()) is ("allow" in live), "a key that siftd has not is said"
 
 
 @pytest.mark.serve
