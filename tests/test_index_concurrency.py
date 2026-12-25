@@ -8,6 +8,7 @@ import functools
 import json
 import os
 import re
+import resource
 import select
 import shutil
 import signal
@@ -651,6 +652,21 @@ def test_a_log_whose_reader_does_not_come_back_costs_only_itself(
     monkeypatch.undo()
     assert not rebuild_index(**where).unread
     assert len(listed()) == len(expected) + 1
+
+
+def test_a_large_run_does_not_start_a_reader_for_each_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Linux a process is said to have needed as much memory as the one that started it, once: a reader that went by
+    that gave way to a new one after every log, as soon as siftd itself had held more than a reader is to."""
+    vault_dir, _ann, _logs, idx, seeded = _seed_kill_corpus(tmp_path, count=5)
+    monkeypatch.setattr("siftd.index.reading.MEMORY_SHARE", (400 << 20) / reading.machine_memory())
+    large = bytearray(b"x") * (250 << 20)
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > len(large) >> (0 if sys.platform == "darwin" else 10)
+    del large
+    started: list[Any] = []
+    popen = subprocess.Popen
+    monkeypatch.setattr(reading.subprocess, "Popen", lambda *a, **k: started.append(a) or popen(*a, **k))
+    made = rebuild_index(index_path=idx, vault_dir=vault_dir, build_atlas=False)
+    assert made.logs_read >= len(seeded) and len(started) == 1
 
 
 class _Tomorrow(datetime):

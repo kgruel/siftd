@@ -20,7 +20,7 @@ import time
 import tracemalloc
 import types
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,14 +39,17 @@ from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Respons
 from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import ConceptStubEmbedder, EmbeddingServer, free_port
+from test_index_oracle import assert_indexes_equal
+from verify.helpers import ConceptStubEmbedder, EmbeddingServer, build_rich_v16_db, free_port
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import HostFacts
 from siftd.ids import (
+    OLD_NAMES,
     canonical_sid,
     folder_ref,
+    imported_source,
     project_ref,
     repository_ref,
     session_id,
@@ -88,12 +91,14 @@ from siftd.index.query import (
     resolve_session_id,
     search_index,
 )
+from siftd.index.reading import LogReader
 from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import open_index_rw
 from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.tags import TagFilter
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
+from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs
 
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
@@ -1899,6 +1904,53 @@ def test_an_update_that_would_hold_too_much_makes_the_index_anew(
         assert told == ([] if stays else ["many-logs"])
         assert (where["index_path"].stat().st_ino == stood) is stays
         assert len(search_index(where["index_path"], f"turn {count}", mode="fts")["results"]) >= count
+
+
+def test_what_an_old_database_called_conversations_is_put_to_them_and_no_log_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As ``siftd db import`` puts it beside the log of each, however many they are. Where it says something else than
+    before, only the log tells which tags are its own: so many logs are read again, and that may be too many."""
+    vault, index, whole = Vault(tmp_path / "vault", "d"), tmp_path / "index.db", tmp_path / "whole.db"
+    where: dict[str, Any] = {"vault_dir": vault.root, "build_atlas": False}
+    refs = {sid: session_ref("claude_code", sid) for sid in ("a", "b", "c", "d")}
+    for sid in refs:
+        log = _write_vault_cc_log(tmp_path / f"{sid}.jsonl", sid, workspace="/w", topic=sid, ts="2026-06-01T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    names = {imported_source(ref, OLD_NAMES) for ref in refs.values()}
+    rebuild_index(index_path=index, **where)
+    build_rich_v16_db(old_db := tmp_path / "siftd.db")
+    asked, read = list[str](), LogReader.read
+
+    def told_of(self: LogReader, logs: Iterable[Any], *given: Any, **named: Any) -> Any:
+        these = list(logs)
+        asked.extend(log.address.source for log in these)
+        return read(self, these, *given, **named)
+
+    monkeypatch.setattr(LogReader, "read", told_of)
+    for turn, limits in enumerate(({"MOST_IN_PLACE": 3, "MOST_HELD": 1}, {"MOST_IN_PLACE": 3}, {"MOST_HELD": 1})):
+        called = {sid: f"old-{turn}-{sid}" for sid in refs}
+        with contextlib.closing(sqlite3.connect(old_db)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?1, ?1, 'h_cc', ?2)",
+                [(old_id, "2026-06-01T10:00:00Z") for old_id in called.values()],
+            )
+        with open_old_database(old_db) as old:
+            for sid, old_id in called.items():
+                vault.put(imported_source(refs[sid], OLD_NAMES), old.rows_of([old_id], names_only=True))
+        asked.clear()
+        stood, why = index.stat().st_ino, []
+        with monkeypatch.context() as small:
+            for name, value in limits.items():
+                small.setattr(f"siftd.index.update.{name}", value)
+            update_index(index_path=index, **where, on_whole=why.append)
+        if turn == 0:
+            assert (set(asked), len(asked), why, index.stat().st_ino) == (names, 4, [], stood)
+        else:
+            assert why == ["many-logs"] and index.stat().st_ino != stood
+        rebuild_index(index_path=whole, **where)
+        assert_indexes_equal(index, whole)
+        assert {resolve_session_id(index, called[sid]) for sid in refs} == {session_id(ref) for ref in refs.values()}
 
 
 def test_two_people_s_copies_of_one_session_are_two_conversations(

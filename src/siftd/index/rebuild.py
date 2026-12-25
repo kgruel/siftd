@@ -98,6 +98,7 @@ from siftd.index.tags import (
 from siftd.legacy import reader as legacy_reader
 from siftd.paths import account_dirs, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
+from siftd.progress import Step, each, nobody
 
 if TYPE_CHECKING:
     from siftd.legacy.reader import LegacySession, LegacyVectors
@@ -434,7 +435,7 @@ def _read_vault(
     untold, went_on = scan.untold(), scan.went_on()
     erased_as_imported: set[str] = set()
     # What is known of a log goes once it is read: of all of them together it is more than what is kept.
-    reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name)
+    reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name, of=len(keys))
     for key, read in zip(keys, reads, strict=True):
         refs = [said.ref for said in read.old_names]
         account.old_names += read.old_names
@@ -576,12 +577,13 @@ def _put_old_names(conn: sqlite3.Connection, account: AccountBuild, *, device: s
     )
 
 
-def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex) -> None:
+def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex, step: Step) -> None:
+    (count,) = conn.execute("SELECT COUNT(*) FROM stage_scratch._stage_search").fetchone()
     cur = conn.execute(
         "SELECT session_id, units_json, chunks_json FROM stage_scratch._stage_search ORDER BY session_id"
     )
     try:
-        while (row := cur.fetchone()) is not None:
+        for row in each(cur, step, "making the search index", of=count):
             sid, units_raw, chunks_raw = str(row[0]), str(row[1]), str(row[2])
             units = [Unit(anchor=a, text=t) for a, t in json.loads(units_raw)]
             chunks = [Chunk(text=t, anchors=tuple(ancs), kind=k) for t, ancs, k in json.loads(chunks_raw)]
@@ -947,6 +949,7 @@ def rebuild_index(
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
     over_newer: bool = False,
+    step: Step = nobody,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically. Every log is read anew, also one
     that could not be before.
@@ -966,7 +969,7 @@ def rebuild_index(
     up to date before it takes its place (:func:`_swap_once_told`).
 
     An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
-    meanwhile; unless a person asked for this one, ``over_newer``.
+    meanwhile; unless a person asked for this one, ``over_newer``. ``step`` is told how far it is.
     """
     known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     pricing_entries = load_pricing_reference()
@@ -1015,7 +1018,7 @@ def rebuild_index(
 
         # Phase 1: stream every vault, then the legacy sessions, into staging.
         folders = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
-        with LogReader(folder) as reader:
+        with LogReader(folder, step) as reader:
             for name in (None, *(name for name in folders if name not in left_out)):
                 try:
                     scan = look_over(name, store_dirs(name, own=own, accounts_dir=accounts_dir), server=server)
@@ -1025,7 +1028,7 @@ def rebuild_index(
                     _read_vault(stage, account_of(name), scan, reader, pricing, server=server, today=today)
         inc_state_valid = True
         if legacy_db is not None:
-            for ls in legacy_reader.read_legacy_db(legacy_db):
+            for ls in each(legacy_reader.read_legacy_db(legacy_db), step, "reading siftd.db"):
                 # Whose a conversation is matters only to a server with accounts; one of nobody's is the server's own.
                 whose = sorted({owner for owner in ls.owners if owner}) if accounts_dir is not None else []
                 for name in (name for name in whose or [None] if name not in left_out):
@@ -1050,18 +1053,22 @@ def rebuild_index(
 
         # Phase 3: build FTS search index from scratch, then detach and unlink the scratch DB.
         search_idx = SearchIndex(staged_conn)
-        _populate_search_index(staged_conn, search_idx)
+        _populate_search_index(staged_conn, search_idx, step)
         stage.detach_scratch()
 
         # Phase 4: take over the old release's vectors, embed the rest, compute atlas cache, and write index_meta.
         making: Making | None = None
         if embed_new and vectors_dir is not None and embedder is not None:
-            making = Making(VectorStore(vectors_dir, embedder))
+            making = Making(VectorStore(vectors_dir, embedder), step=step)
             old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
             if old_release and legacy_vectors is not None:
                 take_over_vectors(staged_conn, making, legacy_vectors)
             for texts in _texts_of(staged_conn):
+                making.expect(texts)
+            for texts in _texts_of(staged_conn):
                 making.make(texts)
+        if build_atlas and embedder is not None:
+            step("drawing the atlas", 0, 0)
         sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status = finalize_meta_and_vectors(
             staged_conn,
             search_idx,

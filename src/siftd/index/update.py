@@ -51,6 +51,7 @@ from siftd.index.changes import (
     SessionRank,
     SourceEntry,
     Unsaid,
+    beside_a_log,
     count_unsaid,
     decode_source_entry,
     decode_unsaid,
@@ -126,10 +127,12 @@ from siftd.index.tags import (
 from siftd.legacy import reader as legacy_reader
 from siftd.paths import list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
+from siftd.progress import Step, each, nobody
 
-#: An update holds all it reads of the sources that changed until it writes, about 0.2 MB of a conversation of 130 KB.
-#: Where more than so many did, or they come to more than so many bytes, a rebuild makes the index, which holds one
-#: conversation at a time: after ``siftd db import`` of an old archive, or the first pull of one.
+#: An update holds all it reads until it writes, about 0.2 MB of a conversation of 130 KB: of the logs that changed, and
+#: of those that say something of the same conversations. Where that is more than so many logs, or so many bytes, a
+#: rebuild makes the index, which holds one conversation at a time: after the first pull of an archive, say. What
+#: ``siftd db import`` puts beside a log is a few names, and counts as nothing.
 MOST_IN_PLACE = 2000
 MOST_HELD = 1 << 28
 #: Times that an update begins, where others change the index before it can write what it planned.
@@ -145,8 +148,9 @@ class _IncPlan:
     #: Conversations with nothing in them and no person's tag on them, each with why: not in the index, or no longer.
     to_leave_out: tuple[tuple[str, str], ...]
     to_upsert: tuple[tuple[SessionRank, FoldedSession], ...]
+    to_name: tuple[str, ...]  # conversations that stay as they are, and siftd.db called them something
     ledger: tuple[Mapping[str, Any], ...]  # the rows of source_ledger of the changed sources
-    read_again: frozenset[str]  # the conversations of which every copy was read
+    read_again: frozenset[str]  # the conversations of which all was read that siftd.db called them
     old_names: Mapping[str, OldNames]  # what the vault has of siftd.db's, of those
     renamed: frozenset[str]  # those for which that may have changed
     named_before: frozenset[str]  # and those of which the vault had something of siftd.db's before
@@ -186,10 +190,10 @@ class _AccountUpdate:
         self.plan = _plan_incremental_vault(self, reader, pricing, today=today)
         return self.plan is not None
 
-    def to_read(self) -> int:
-        """How many sources are not as the record says."""
+    def to_read(self) -> list[str]:
+        """The sources that are not as the record says."""
         noted = source_fingerprints_from_state(self.state["sources"])
-        return sum(noted.get(key) != fingerprint for key, fingerprint in self.fps.items())
+        return [key for key, fingerprint in self.fps.items() if noted.get(key) != fingerprint]
 
     def stands(self) -> bool:
         """Whether every source, and which conversations with nothing in them are tagged, is as the record says."""
@@ -239,7 +243,6 @@ class _UpsertOp:
     old_ext: str | None
     old_sid_val: str | None
     old_ids: tuple[str, ...]  # those it had in siftd.db
-    old_remote: str | None  # and its git remote there
 
 
 def _read_index_meta_ro(
@@ -431,10 +434,20 @@ def _fast_noop_result(
     )
 
 
+class _TooMuch(Exception):
+    """An update would hold more than it may."""
+
+
+def _require_few(sources: Iterable[str]) -> None:
+    if sum(not beside_a_log(split_source_key(key)[1]) for key in sources) > MOST_IN_PLACE:
+        raise _TooMuch
+
+
 def _plan_incremental_vault(
     account: _AccountUpdate, reader: LogReader, pricing: PricingTable, *, today: str
 ) -> _IncPlan | None:
-    """What an account's changed sources come to, or None when only a full rebuild can tell."""
+    """What an account's changed sources come to, or None when only a full rebuild can tell; :class:`_TooMuch` where
+    that is more than an update may hold."""
     logs, current_fps = account.logs, account.fps
     prev_sources: Mapping[str, Any] = account.state["sources"]
     unsaid, tagged = account.unsaid, account.tagged
@@ -446,6 +459,7 @@ def _plan_incremental_vault(
         k: v for k, v in prev_sources.items() if k not in changed_keys and k not in removed_keys
     }
     affected_refs: set[str] = set()
+    named: set[str] = set()  # those that something new says only a name of
     unerased_src_names: set[str] = set()
     unerased_refs: set[str] = set()
     newly_erased_src_names: set[str] = set()
@@ -463,7 +477,7 @@ def _plan_incremental_vault(
             unerased_refs.update(prev_entry.refs)
 
     changed = [key for key in logs if key in changed_keys]
-    reads = reader.read((logs[key] for key in changed), pricing, account=account.name)
+    reads = reader.read((logs[key] for key in changed), pricing, account=account.name, of=len(changed))
     for key, read in zip(changed, reads, strict=True):
         source = logs[key].address.source
         prev_entry = prev_info.get(key)
@@ -472,7 +486,7 @@ def _plan_incremental_vault(
             affected_refs.update(prev_entry.refs)
         sessions = list(read.sessions)
         if reader.given > MOST_HELD:
-            return None
+            raise _TooMuch
         ledger.extend(read.ledger)
         old_names.extend(read.old_names)
         refs = read.refs_of(sessions)
@@ -486,7 +500,7 @@ def _plan_incremental_vault(
             unerased_src_names.add(source)
             unerased_refs.update(prev_entry.refs)
         if read.status == "live":
-            affected_refs.update(refs)
+            (named if prev_entry is None and beside_a_log(source) else affected_refs).update(refs)
             live_by_key[key] = sessions
 
     expansion = expand_erasures(
@@ -494,6 +508,14 @@ def _plan_incremental_vault(
     )
     affected_refs.update(expansion.newly_erased_peer_refs)
     affected_refs.update(refs_of_peers(expansion.decoded, unerased_src_names, unerased_refs))
+
+    # What siftd.db called a conversation is put to what the index has of it, and nothing it says is read again. Not
+    # where the index has nothing of it, or where the names hold only if another log does not, as those of a server that
+    # is sent some projects do.
+    said = (imported_ref(log.address.source) for log in logs.values() if log.received is not None)
+    received = {ref for ref in said if ref is not None}
+    affected_refs.update(named & (expansion.silent_refs | unsaid.keys() | received))
+    named -= affected_refs
 
     # A conversation with nothing in it comes in when a person's tag is put on it, and goes when the last one is taken
     # off. To go, it need not be read again: nothing else about it changed.
@@ -508,12 +530,17 @@ def _plan_incremental_vault(
         changed_keys=changed_keys,
         erased_sources=expansion.erased_sources,
         live_affected_refs=live_affected,
+        named_refs=named,
     )
-    for key, read in zip(peers, reader.read((logs[key] for key in peers), pricing, account=account.name), strict=True):
+    _require_few((*changed, *peers))
+    reads = reader.read((logs[key] for key in peers), pricing, account=account.name, of=len(peers))
+    for key, read in zip(peers, reads, strict=True):
         if read.status != "live":
             return None  # It was read before, and is as it was: whatever ails it now is not of this update.
         old_names.extend(read.old_names)
         live_by_key[key] = [f for f in read.sessions if f.canonical_ref in live_affected]
+        if reader.given > MOST_HELD:
+            raise _TooMuch
 
     winners = select_vault_winners(
         ordered_keys,
@@ -547,9 +574,15 @@ def _plan_incremental_vault(
         noted = (prev_info[key].fingerprint for key in modified if logs[key].received is not None)
         if any(before and not was_received(before) for before in noted):  # one that could not be read has no "before"
             return None  # A copy in siftd.db goes before it now.
+        spoke = [(was, split_source_key(key)[1]) for key, was in prev_info.items() if not received.isdisjoint(was.refs)]
+        for ref in (ref for ref in received & winners.keys() if not winners[ref][0].received):
+            before = [was_received(was.fingerprint) for was, src in spoke if ref in was.refs and not beside_a_log(src)]
+            if before and all(before):
+                return None  # What such a server alone called it holds no more, and nobody noted which ids these are.
         if _staying_there(account, expansion.decoded) != _staying_there(account, prev_info):
             return None
-        if any(imported_ref(log.address.source) in affected_refs for log in logs.values() if log.generation is None):
+        spoken_of = affected_refs | named
+        if any(imported_ref(log.address.source) in spoken_of for log in logs.values() if log.generation is None):
             return None  # Whether it is erased is told by how its conversation goes.
         if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
             return None  # It comes back with the ids siftd.db has for it.
@@ -561,8 +594,9 @@ def _plan_incremental_vault(
         tuple(to_delete),
         tuple(sorted(to_leave_out)),
         tuple(to_upsert),
+        tuple(sorted(named)),
         tuple(ledger),
-        frozenset(affected_refs),
+        frozenset(affected_refs | named),
         join_old_names(old_names, {ref for ref, (rank, _) in winners.items() if rank.received}),
         frozenset(renamed),
         frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
@@ -583,10 +617,10 @@ def _says_nothing_still(key: str, before: Mapping[str, SourceEntry], now: Erasur
 
 
 def _existing_row_is_stale(row: sqlite3.Row, ref: str, plan: _IncPlan) -> bool:
+    if str(row["source_kind"]) == "legacy":
+        return False  # Whatever comes from a vault goes before it by itself, or not at all.
     if ref in plan.renamed:
         return True
-    if str(row["source_kind"]) == "legacy":
-        return False
     existing_key = source_key(str(row["source_device"] or ""), str(row["source_ref"] or ""))
     return existing_key in plan.changed_keys or existing_key in plan.removed_keys
 
@@ -630,7 +664,9 @@ def _make_for_plan(index_path: Path, making: Making, plan: _IncPlan) -> None:
                 winning_folded.append(folded)
         finally:
             ro.close()
-    making.make(ch.text for folded in winning_folded for ch in folded.search_chunks)
+    texts = [ch.text for folded in winning_folded for ch in folded.search_chunks]
+    making.expect(texts)
+    making.make(texts)
 
 
 def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None) -> bool:
@@ -642,11 +678,17 @@ def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None)
         docs = docs_without_vectors(ro, making.store.space, making.refused)
         if docs and old_vectors is not None and old_vectors.is_file():
             take_over_vectors(ro, making, old_vectors)
-        for some in itertools.batched(docs, 64):  # each read whole, so that nobody waits for this to write
-            said = ro.execute(
-                "SELECT doc, text FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))",
-                (json.dumps(some),),
-            ).fetchall()
+
+        def texts_of(some: Sequence[int]) -> list[tuple[int, str]]:
+            """Read whole, so that nobody waits for this to write."""
+            ids = (json.dumps(some),)
+            rows = "SELECT doc, text FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))"
+            return [(doc, text) for doc, text in ro.execute(rows, ids).fetchall()]
+
+        for some in itertools.batched(docs, 64):
+            making.expect(text for _, text in texts_of(some))
+        for some in itertools.batched(docs, 64):
+            said = texts_of(some)
             making.make(text for _, text in said)
             lacks = set(making.store.missing(text for _, text in said))
             gained |= not {doc for doc, _ in said} <= {doc for doc, text in said if text in lacks}
@@ -672,14 +714,15 @@ def _old_remotes(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPl
     was imported."""
     remotes: dict[str, str | None] = {}
     here = normalize_device(account.server)
-    for ref in (folded.canonical_ref for _, folded in plan.to_upsert):
-        row = conn.execute("SELECT old_remote FROM sessions WHERE id = ?", (session_id(ref, account=account.name),))
-        had = next((remote for (remote,) in row), None)
+    for ref in (*(folded.canonical_ref for _, folded in plan.to_upsert), *plan.to_name):
+        at = (session_id(ref, account=account.name),)
+        row = conn.execute("SELECT old_remote FROM sessions WHERE id = ?", at).fetchone()
+        had = row[0] if row is not None else None
         now = plan.old_names[ref].remote(here) if ref in plan.old_names else None
-        if ref not in plan.read_again or (account.has_legacy and ref not in plan.renamed):
-            remotes[ref] = had
-        elif not account.has_legacy:
+        if row is None or not account.has_legacy:
             remotes[ref] = now
+        elif ref not in plan.renamed:
+            remotes[ref] = had
         elif ref in plan.named_before and had is not None and had != now:
             return None
         else:
@@ -688,7 +731,7 @@ def _old_remotes(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPl
 
 
 def _collect_phase2_ops(
-    conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, old_remotes: Mapping[str, str | None]
+    conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan
 ) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str]]:
     """What goes, what comes, and the folders that these were or are in."""
     deletes: list[_DeleteOp] = []
@@ -742,7 +785,6 @@ def _collect_phase2_ops(
                 old_ext=str(row["external_id"]) if row is not None else None,
                 old_sid_val=str(row["sid"]) if row is not None else None,
                 old_ids=_old_ids_of(conn, account, plan, folded.canonical_ref),
-                old_remote=old_remotes[folded.canonical_ref],
             )
         )
         if old_ws_id is not None:
@@ -889,14 +931,16 @@ def _resolve_affected_lineage(
         )
 
 
-def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate) -> bool | None:
+def _apply_account(
+    conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate, step: Step
+) -> bool | None:
     """Carry out an account's plan, all but its projects and tags; whether a session changed. None when only a full
     rebuild can say what git remote ``siftd.db`` had for one."""
     plan = account.plan
     assert plan is not None
     if (old_remotes := _old_remotes(conn, account, plan)) is None:
         return None
-    deletes, upserts, touched_ws = _collect_phase2_ops(conn, account, plan, old_remotes)
+    deletes, upserts, touched_ws = _collect_phase2_ops(conn, account, plan)
 
     conn.executemany(
         "DELETE FROM source_ledger WHERE owner IS ? AND device = ? AND source = ?",
@@ -906,28 +950,38 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
 
     unsaid = _unsaid_after(conn, account, plan, upserts)
     derived: dict[str, list[str]] = {str(k): [str(t) for t in v] for k, v in account.state["derived"].items()}
+
+    def call(ref: str, sid: str, *, ids: Iterable[str], own_tags: Iterable[str]) -> None:
+        """Have a conversation go by what ``siftd.db`` knew it by."""
+        if (remote := old_remotes[ref]) is not None:
+            conn.execute("UPDATE sessions SET old_remote = ? WHERE id = ?", (remote, sid))
+        if alias_rows := filter_aliases(((alias, sid) for alias in ids), {sid}):
+            conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
+        old = plan.old_names.get(ref)
+        if tags := {*own_tags, *(old.tags if old is not None else ())}:
+            derived[sid] = sorted(tags)
+        else:
+            derived.pop(sid, None)
+
     for d in deletes:
         conn.execute("DELETE FROM sessions WHERE id = ?", (d.sid,))
         search_idx.delete(d.sid)
         derived.pop(d.sid, None)
 
-    for u in upserts:
+    for u in each(upserts, step, "writing the index", of=len(upserts)):
         f = u.folded
         if (ws := f.workspace) is not None:
             insert_workspace(conn, ws)
         if u.existed:
             conn.execute("DELETE FROM sessions WHERE id = ?", (f.session_id,))
         insert_folded_session(conn, f)
-        if u.old_remote is not None:
-            conn.execute("UPDATE sessions SET old_remote = ? WHERE id = ?", (u.old_remote, f.session_id))
-        if alias_rows := filter_aliases(((a, f.session_id) for a in u.old_ids), {f.session_id}):
-            conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
-        old = plan.old_names.get(f.canonical_ref)
-        if tags := {*f.derived_tags, *(old.tags if old is not None else ())}:
-            derived[f.session_id] = sorted(tags)
-        else:
-            derived.pop(f.session_id, None)
+        call(f.canonical_ref, f.session_id, ids=u.old_ids, own_tags=f.derived_tags)
         search_idx.put(f.session_id, f.search_units, f.search_chunks)
+
+    for ref in plan.to_name:
+        sid = session_id(ref, account=account.name)
+        if conn.execute("SELECT 1 FROM sessions WHERE id = ?", (sid,)).fetchone() is not None:
+            call(ref, sid, ids=_old_ids_of(conn, account, plan, ref), own_tags=derived.get(sid, ()))
 
     refresh_workspaces(conn, account.name, touched_ws)
     _resolve_affected_lineage(conn, account.name, deletes, upserts)
@@ -978,13 +1032,14 @@ def _apply_phase2_incremental(
     db_id: str,
     expected_stamp: str,
     vault_as_of: int,
+    step: Step,
 ) -> RebuildResult | None:
     search_idx = SearchIndex(conn)
     sessions_changed = False
     for name in leaving:
         sessions_changed |= _take_out(conn, search_idx, name)
     for account in accounts:
-        changed = _apply_account(conn, search_idx, account)
+        changed = _apply_account(conn, search_idx, account, step)
         if changed is None:
             return None
         sessions_changed |= changed
@@ -1066,6 +1121,7 @@ def _commit_phase2_under_lock(
     db_id: str,
     expected_stamp: str,
     vault_as_of: int,
+    step: Step,
 ) -> RebuildResult | None:
     with idx_schema.index_write_lock(index_path):
         try:
@@ -1109,6 +1165,7 @@ def _commit_phase2_under_lock(
                 db_id=db_id,
                 expected_stamp=expected_stamp,
                 vault_as_of=vault_as_of,
+                step=step,
             )
             if result is None:
                 conn.rollback()
@@ -1186,6 +1243,7 @@ def update_index(
     stands_at: Path | None = None,
     anew: Callable[..., RebuildResult] | None = None,
     may_begin_anew: bool = False,
+    step: Step = nobody,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
@@ -1208,6 +1266,8 @@ def update_index(
     Several may run at once, and none waits for another. One that finds the index changed when it is to write begins
     anew (``may_begin_anew``, which is not the caller's to say), and makes the whole index only when others are faster
     each time.
+
+    ``step``: told how far it is.
     """
 
     def _fallback() -> RebuildResult:
@@ -1224,11 +1284,13 @@ def update_index(
             device=device,
             leave_out=left_out,
             build_atlas=build_atlas,
+            step=step,
         )
 
     def _with_due_survey(result: RebuildResult) -> RebuildResult:
         if not (survey and build_atlas) or vectors_dir is None or embedder is None:
             return result
+        step("drawing the atlas", 0, 0)
         return replace(result, atlas_status=make_due_survey(index_path) or result.atlas_status)
 
     left_out = dict(leave_out or {})
@@ -1306,7 +1368,7 @@ def update_index(
     leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     making: Making | None = None
     if embed_new and vectors_dir is not None and embedder is not None:
-        making = Making(VectorStore(vectors_dir, embedder), refused=refused_texts(meta0))
+        making = Making(VectorStore(vectors_dir, embedder), refused=refused_texts(meta0), step=step)
     stands = (
         meta0.get("db_id") == db_id
         and not leaving
@@ -1325,14 +1387,17 @@ def update_index(
         if noop is not None:
             return _with_due_survey(noop)
 
-    if (to_read := sum(account.to_read() for account in accounts)) > MOST_IN_PLACE:
-        if on_whole:
-            on_whole("many-logs")
-        return _fallback()
+    to_read = [key for account in accounts for key in account.to_read()]
     pricing = PricingTable(pricing_entries)
     del pricing_entries
-    with idx_schema.run_folder(index_path) as folder, LogReader(folder) as reader:
-        in_place = all(account.make_plan(reader, pricing, today=today) for account in accounts)
+    try:
+        _require_few(to_read)
+        with idx_schema.run_folder(index_path) as folder, LogReader(folder, step) as reader:
+            in_place = all(account.make_plan(reader, pricing, today=today) for account in accounts)
+    except _TooMuch:
+        in_place = False
+        if on_whole:
+            on_whole("many-logs")
     if not in_place:
         for account in accounts:
             account.plan = None  # A rebuild is not to hold what was read as well.
@@ -1359,6 +1424,7 @@ def update_index(
             db_id=db_id,
             expected_stamp=expected_stamp,
             vault_as_of=vault_as_of,
+            step=step,
         )
     except _MovedOn:
         if may_begin_anew:
@@ -1366,4 +1432,4 @@ def update_index(
         result = None
     if result is None:
         return and_before(_fallback(), making)
-    return _with_due_survey(replace(result, logs_read=to_read))
+    return _with_due_survey(replace(result, logs_read=len(to_read)))

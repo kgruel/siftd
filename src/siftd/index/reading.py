@@ -51,6 +51,7 @@ from siftd.index.fingerprints import (
 from siftd.index.folds import FoldedSession
 from siftd.index.schema import insert_folded_session, insert_workspace, open_staging_index
 from siftd.pricing import PricingTable
+from siftd.progress import Step, each, nobody
 
 #: The seconds a log may take, besides those for its size, which are a good twice what the slowest kinds take on a
 #: machine of 2024: a database or a file of short records only. Each log that the reader did not come back from halves
@@ -111,8 +112,8 @@ class LogReader:
     """Reads logs for one run, which gives it a ``folder`` of its own for as long. To be used as a context manager: the
     process ends with it, or shortly after."""
 
-    def __init__(self, folder: Path) -> None:
-        self._folder = folder
+    def __init__(self, folder: Path, step: Step = nobody) -> None:
+        self._folder, self._step = folder, step
         self._process: _Process | None = None
         self._lost: Counter[str | None] = Counter()  # logs that the reader did not come back from, by account
         self._left: dict[str | None, float] = {None: math.inf}  # seconds; behind one's own logs waits nobody else
@@ -138,10 +139,12 @@ class LogReader:
             said = "there was not the time or the memory to look for what was erased in every other copy of it"
             raise TimeoutError(errno.ETIMEDOUT, said, str(vault_dir)) from None
 
-    def read(self, logs: Iterable[Log], pricing: PricingTable, *, account: str | None) -> Iterator[DecodedVaultSource]:
+    def read(
+        self, logs: Iterable[Log], pricing: PricingTable, *, account: str | None, of: int = 0
+    ) -> Iterator[DecodedVaultSource]:
         """What each of ``logs`` of ``account`` comes to, in order. The sessions of one are to be taken before the next
-        is asked for; the process reads that one meanwhile."""
-        following = iter(logs)
+        is asked for; the process reads that one meanwhile. ``of``: how many there are, for whoever looks on."""
+        following = each(logs, self._step, "reading logs", of=of)
         ahead = self._begin(next(following, None), pricing, account)
         while ahead is not None:
             asked, told = ahead
@@ -339,10 +342,18 @@ def answer(handle: int, memory: int) -> None:
         signal.setitimer(signal.ITIMER_REAL, 0)
         pipe.send((said, time.process_time() - began))
         del asked, said
-        if resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024) > min(
-            _LEAN, memory // 2
-        ):
+        if _most_taken() > min(_LEAN, memory // 2):
             return
+
+
+def _most_taken() -> int:
+    """The most bytes of memory that this process has had. On Linux getrusage says at least what the process had that
+    started it, as that goes through fork and exec: started from a large one, a reader would be large from the start."""
+    with contextlib.suppress(OSError):
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) * 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
 def _confine(memory: int) -> None:
