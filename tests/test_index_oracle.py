@@ -60,7 +60,8 @@ from siftd.ids import (
     session_with_agents,
 )
 from siftd.index import StoresGoneError
-from siftd.index.changes import erased_refs_for
+from siftd.index.changes import erased_refs_for, parse_inc_state, source_fingerprints_from_state, source_key
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
@@ -73,6 +74,7 @@ from siftd.index.query import (
     list_conversations,
     list_tags,
     list_workspaces,
+    logs_not_in,
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
@@ -192,7 +194,8 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
 
 
 def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
-    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
+    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized. An ingest that finds
+    nothing to change does not note that it looked, as a rebuild does (``vault_as_of``)."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -201,8 +204,8 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
             out[tbl] = sorted(rows, key=_sort_key)
         out["index_meta"] = [
             (str(key), str(value))
-            for key, value in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
-            if not (ignore_inc_state and key.startswith("inc_state"))
+            for key, value in conn.execute("SELECT key, value FROM index_meta ORDER BY key")
+            if key not in ("db_id", "vault_as_of") and not (ignore_inc_state and key.startswith("inc_state"))
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
         out["searchidx_units"] = [
@@ -2765,6 +2768,23 @@ class NukeIndexMachine(RuleBasedStateMachine):
             repeats = {(owner, device, source, kind) for owner, device, source, kind in unread if kind == "repeats"}
             assert unread - repeats == self._unread_in_the_vaults() and self._echoes_but_two_are_out(repeats)
             self._oracle_checked = True
+
+    @invariant()
+    def nobody_is_told_that_the_index_has_what_it_lacks(self) -> None:
+        """Whoever finds nothing is told how many logs the index does not have as they are, whatever was written into
+        it since: a tag, or another rebuild. That goes by the times of files where it can, and comes to the same."""
+        if not self.index_path.is_file() or self._inc_state_dropped:
+            return
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            record = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
+        state, vault_dir = parse_inc_state(record[0]), self.stores[None].vault_dir
+        assert state is not None
+        noted = source_fingerprints_from_state(state["sources"])
+        unread = {source_key(device, source) for whose, device, source, _ in self._unread_in_the_index() if not whose}
+        there = scan_vault_fingerprints(vault_dir, device=SERVER).fingerprints
+        behind = {key for key in there.keys() - unread if noted.get(key) != there[key]}
+        assert logs_not_in(self.index_path, vault_dir, SERVER) == (len(behind), len(unread))
+        assert not (self.synced and behind)
 
 
 TestNukeIndexOracle = NukeIndexMachine.TestCase
