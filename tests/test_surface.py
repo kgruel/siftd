@@ -110,6 +110,7 @@ from siftd.paths import (
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.pricing import load_pricing_reference
+from siftd.progress import each
 from siftd.surface import journal, mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
@@ -1583,6 +1584,19 @@ def test_the_line_that_says_how_far_it_is_stands_alone_and_is_gone_at_the_end(
                     now = what, f"{what}: {count:,} of {of:,}" if of else f"{what}: {count:,}" if count else what
             assert screen.shows() == [*stay, now[1]]
     assert screen.shows() == [*stay, ""]
+
+
+@given(these=st.lists(st.integers()), taken=st.integers(0, 8), known=st.booleans())
+def test_no_more_is_said_to_be_done_than_is_done(these: list[int], taken: int, known: bool) -> None:
+    """Whoever goes through a stream with the count beside it gets all of it, in order, and nothing of it is asked for
+    before its turn. One counts as done when the next is asked for, so not the last of those that somebody stops at."""
+    asked, said = list[int](), list[tuple[str, int, int]]()
+    of = len(these) if known else 0
+    noted = (asked.append(one) or one for one in these)
+    stream = each(noted, lambda *step: said.append(step), "reading", of=of)
+    for nth in range(taken + 1):
+        assert next(stream, None) == (these[nth] if nth < len(these) else None)
+        assert asked == these[: nth + 1] and said == [("reading", n, of) for n in range(min(nth, len(these)) + 1)]
 
 
 def test_a_person_at_a_terminal_sees_how_far_an_import_is_and_nobody_else_is_told(
@@ -5848,7 +5862,7 @@ def a_log_of_each(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[
 
 def _written(logs: Iterable[dict[str, Path]], *, hours_ago: float) -> None:
     at = time.time() - hours_ago * 3600
-    for log in itertools.chain.from_iterable(each.values() for each in logs):
+    for log in itertools.chain.from_iterable(of_one.values() for of_one in logs):
         os.utime(log, (at, at))
 
 
