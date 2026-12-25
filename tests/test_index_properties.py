@@ -968,8 +968,8 @@ def pools(draw: st.DrawFn) -> Pool:
     old = []
     for n in draw(st.lists(st.sampled_from(range(len(CAST))), max_size=4, unique=True)):
         logs = [c.session for held in holdings.values() for c in held.captures if c.session.n == n]
-        s = draw(st.sampled_from(logs) | _copy(n) if logs else _copy(n))  # it says what a log does, or something else
-        s = replace(s, content_sid=None, remote=None, forked=None)
+        s = draw(st.sampled_from(logs) | _copy(n) if logs else _copy(n))  # what a log says, and may count more; or else
+        s = replace(s, content_sid=None, remote=None, forked=None, counted=s.counted or draw(st.booleans()))
         owners = draw(st.lists(st.sampled_from((*PEOPLE, OLD_PERSON)), max_size=3, unique=True))
         tags = draw(st.lists(st.sampled_from(OLD_TAGS), max_size=2, unique=True))
         old.append(replace(s, owners=tuple(owners), legacy_tags=tuple(tags)))

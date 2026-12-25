@@ -2358,31 +2358,29 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._live_tag(device, action, entity_id=sid, tags=[tag])
             return
 
-        listed = [t["name"] for t in list_tags(self.index_path)["tags"] if not t["auto"]]
-        if not listed:
-            return
-        old_name = listed[target_idx % len(listed)]
-        named: dict[str, str] = {"tag_name": old_name}
+        if listed := [t["name"] for t in list_tags(self.index_path)["tags"] if not t["auto"]]:
+            self._change_a_tag_everywhere(cut, device, action, listed[target_idx % len(listed)], tag)
+
+    def _change_a_tag_everywhere(self, cut: int | None, device: str, action: str, old: str, new: str) -> None:
+        """Rename ``old`` to ``new``, or to one that nothing has where something has that, or delete it. Those have the
+        new name in the end that had the old one, and nobody else. With ``cut``, kill it after so many lines, on any
+        machine, sync, and do it again here: nothing is without a name in between."""
+        what = {"tag_name": old}
         if action == "rename":
             with contextlib.closing(open_index_ro(self.index_path)) as conn:
                 in_use = conn.execute("SELECT tag FROM session_tags UNION SELECT tag FROM project_lines").fetchall()
-            new_name = f"ren-{self._bump_seq()}" if tag in {name for (name,) in in_use} else tag
-            named = {"old_name": old_name, "new_name": new_name}
-        if self.synced:
-            self._change_a_tag_everywhere(cut, device, action, old_name, **named)
-        else:
-            self._live_tag(device, action, **named)
-
-    def _change_a_tag_everywhere(self, cut: int | None, device: str, action: str, old: str, **what: str) -> None:
-        """Those have the new name in the end that had the old one, and nobody else. With ``cut``, kill it after so
-        many lines, on any machine, sync, and do it again here: nothing is without a name in between."""
+            new = f"ren-{self._bump_seq()}" if new in {name for (name,) in in_use} else new
+            what = {"old_name": old, "new_name": new}
+        if not self.synced:
+            self._live_tag(device, action, **what)
+            return
 
         def named() -> dict[str, set[str]]:
             rows = list_conversations(self.index_path, n=0, visible=LIST_VISIBLE)["conversations"]
-            return {row["id"]: {old, what.get("new_name", "")} & set(row["tags"]) for row in rows}
+            return {row["id"]: {old, new} & set(row["tags"]) for row in rows}
 
         def who(names: dict[str, set[str]]) -> set[str]:
-            return {sid for sid, tags in names.items() if tags}
+            return {sid for sid, tags in names.items() if tags - ({new} if action == "delete" else set())}
 
         had = who(named())
         if cut is not None:
@@ -2395,6 +2393,38 @@ class NukeIndexMachine(RuleBasedStateMachine):
         done = named()
         assert who(done) == (had & done.keys() if action == "rename" else set())
         assert not any(old in tags for tags in done.values())
+
+    @precondition(lambda self: self.index_path.is_file() and self.here.name not in self.broken)
+    @in_a_store(
+        pick=st.integers(0, 30),
+        tag=st.sampled_from(TAGS),
+        action=st.sampled_from(["rename", "rename", "delete"]),
+        new=st.sampled_from(TAGS),
+        cut=st.sampled_from([None, 0, 1, 2, 3]),
+        device=st.sampled_from(ANN_DEVICES),
+    )
+    def one_is_let_off_a_projects_tag_that_is_changed(
+        self, pick: int, tag: str, action: str, new: str, cut: int | None, device: str
+    ) -> None:
+        """It goes without the tag, whatever that is called next."""
+        rows = [row for row in list_conversations(self.index_path, n=0)["conversations"] if row["project"]]
+        if rows := [row for row in rows if row.get("owner") == self.here.name]:
+            row = rows[pick % len(rows)]
+            tag_project(**self._of_theirs(), project=row["project"], tags=[tag], action="apply")
+            self._after_live_tag("apply")
+            self._live_tag(device, "remove", entity_id=row["id"], tags=[tag])
+            self._change_a_tag_everywhere(cut, device, action, tag, new)
+
+    def _of_theirs(self) -> dict[str, Any]:
+        """Where whoever has the store at hand says something of a project, and as whom."""
+        return {
+            "index_path": self.index_path,
+            "annotations_dir": self.stores[None].ann_dir,
+            "accounts_dir": self.accounts_dir,
+            "device": SERVER,
+            "actor": "u-hub",
+            "only_of": self.here.name,
+        }
 
     def _import(self, *, dry_run: bool = False) -> OldImport:
         assert self.legacy_db is not None
@@ -2674,14 +2704,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         """Of conversations and places of theirs, or what a project is tagged: the index has it at once, whole."""
         rows = [row for row in list_conversations(self.index_path, n=0)["conversations"]]
         rows = [row for row in rows if row.get("owner") == self.here.name]
-        who = {
-            "index_path": self.index_path,
-            "annotations_dir": self.stores[None].ann_dir,
-            "accounts_dir": self.accounts_dir,
-            "device": SERVER,
-            "actor": "u-hub",
-            "only_of": self.here.name,
-        }
+        who = self._of_theirs()
         if tags and project is not None:
             told = tag_project(**who, project=project, tags=tags, action="remove" if off else "apply")
             assert [one["tag"] for one in told["results"]] == list(dict.fromkeys(tags)) and told["indexed"]
