@@ -55,6 +55,7 @@ from siftd.capture.vault import (
     Owing,
     beside,
     classify_vault_source,
+    conversation_named,
     drop_erased_beside,
     in_bytes,
     note_received,
@@ -211,9 +212,14 @@ class Moved:
         )
 
     @property
+    def said_in(self) -> frozenset[tuple[str, str]]:
+        """Those of the logs that a conversation is read from, each by its device and its source."""
+        return frozenset((device, source_of(log)) for device, log in self.logs if holds_conversation(log))
+
+    @property
     def sessions(self) -> int:
-        """How many conversations have their log among it."""
-        return sum(holds_conversation(log) for _, log in self.logs)
+        """How many conversations have a log among it, as far as the names of the logs say."""
+        return len({conversation_named(source) for _, source in self.said_in})
 
 
 class Side(Protocol):
@@ -1520,7 +1526,7 @@ def pull(ours: Store, theirs: Side, *, sent_some: str | None = None) -> Moved:
         moved,
         not_heard=len(of_them.not_heard),
         in_our_name=len(of_them.in_our_name),
-        not_theirs=len(of_them.not_theirs),
+        not_theirs=len({conversation_named(source) for _, source in of_them.not_theirs}),
         not_erased=len(of_them.not_erased),
         erased=tuple((on, line) for on, line in of_them.erased if (on, ERASURES) not in not_taken),
     )

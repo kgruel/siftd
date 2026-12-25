@@ -1971,6 +1971,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         sent = siftd("laptop", "db", "push", "hub")
         assert (sent["sessions"], sent["held_back"]) == (1, held_back)
         assert siftd("laptop", "db", "push", "hub")["bytes"] == 0
+        assert siftd("desk", "db", "pull", "hub")["sessions"] == 4  # it counts once, with its log and those rows
 
         anyio.run(updates.updated)
         gone = {session_id(session_ref("claude_code", sid)) for sid in ("alice-parent", "alice-parent.a101")}
@@ -1979,9 +1980,9 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         done = client.post(f"/api/v1/conversations/{theirs}/erase", json={"agents": True}, headers=headers).json()
         assert (len(done["erased"]), done["in_old_database"], done["indexed"]) == (2, [], True)
         told = siftd("laptop", "db", "pull", "hub")["erased"]
-        assert [(log["device"], log["source"], log["by"]) for log in told] == [
-            ("laptop", "claude_code/alice-parent", "ada"),
-            ("laptop", "claude_code/alice-parent.a101", "ada"),
+        assert [(log["devices"], log["source"], log["by"]) for log in told] == [
+            (["laptop"], "claude_code/alice-parent", "ada"),
+            (["laptop"], "claude_code/alice-parent.a101", "ada"),
         ]
         siftd("bench", "db", "pull", "hub")
         for machine in ("laptop", "bench"):
@@ -2209,7 +2210,7 @@ _SAID_OF_PROJECTS = {
 
 
 def test_each_conversation_erased_from_one_log_is_heard_of(tmp_path: Path) -> None:
-    """A session of Pi Roam and its agents are one log, and are erased from it one by one."""
+    """A session of Pi Roam and its agents are one log. Each counts as a conversation, and is erased by itself."""
     hub, ada = tmp_path / "hub", Store(tmp_path / "ada" / "vault", tmp_path / "ada" / "tags", "laptop")
     app, updates = _sync_server(hub, audience="siftd", updates=True)
     roam = RoamSession(tmp_path / "ada" / "workers", "roam")
@@ -2224,8 +2225,11 @@ def test_each_conversation_erased_from_one_log_is_heard_of(tmp_path: Path) -> No
 
     ctx = CallContext(tmp_path / "i.db", ada.vault, ada.annotations, tmp_path / "v", device="laptop")
     user = {"Authorization": f"Bearer {_mint_jwt('ada', scopes='siftd:read siftd:write')}"}
+    remote = Remote("hub", "", "everything", {}, "")
     with TestClient(app=app) as client:
         push(ada, _as(client, "ada"))
+        new = CallContext(*(tmp_path / "new" / at for at in ("i.db", "vault", "tags", "v")), device="bench")
+        assert pull_from(new, remote, _as(client, "ada")).sessions == len(agents)
         left = set(agents.values())
         for sid in reversed(agents.values()):
             anyio.run(updates.updated)
@@ -2233,7 +2237,7 @@ def test_each_conversation_erased_from_one_log_is_heard_of(tmp_path: Path) -> No
             assert client.post(f"/api/v1/conversations/{at}/erase", json={}, headers=user).json()["erased"] == [at]
             left.remove(sid)
             assert said(hub) == left
-            (told,) = pull_from(ctx, Remote("hub", "", "everything", {}, ""), _as(client, "ada")).erased
+            (told,) = pull_from(ctx, remote, _as(client, "ada")).erased
             assert (told.source, told.by, told.part) == ("pi_roam/roam", "ada", True)
             assert said(tmp_path / "ada") == left
 

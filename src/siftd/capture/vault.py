@@ -1427,6 +1427,12 @@ def _named_by_log(source: str) -> set[str]:
     return refs
 
 
+def conversation_named(source: str) -> str:
+    """The conversation that a log is about by its name alone, by reference, or that name where it makes none. Several
+    may be about one: its copies, and what was imported of it from ``siftd.db``."""
+    return imported_ref(source) or min(_named_by_log(source), key=lambda ref: len(ref), default=source)
+
+
 def has_erasures(vault_dir: Path) -> bool:
     """Whether a vault says that anything was erased; not opening the folder of a device says so too."""
     devices = vault_dir / "devices"

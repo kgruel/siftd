@@ -91,10 +91,11 @@ def _held(conn: sqlite3.Connection, account: str | None) -> set[_Line]:
     return {(row[0], row[1], row[2], row[3], row[4]) for row in rows}
 
 
-def _moved(conn: sqlite3.Connection, account: str | None, places: Mapping[str, Placed]) -> list[str]:
-    """The conversations that the index has in another project than ``places`` do, or by something else."""
+def _moved(conn: sqlite3.Connection, account: str | None, places: Mapping[str, Placed]) -> dict[str, str | None]:
+    """The conversations that the index has in another project than ``places`` do, or by something else; each with the
+    project that it has them in."""
     rows = conn.execute("SELECT id, project, project_by, project_at FROM sessions WHERE owner IS ?", (account,))
-    return [str(row[0]) for row in rows if places[str(row[0])] != Placed(row[1], row[2], row[3])]
+    return {str(row[0]): row[1] for row in rows if places[str(row[0])] != Placed(row[1], row[2], row[3])}
 
 
 def places_stand(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> bool:
@@ -104,8 +105,9 @@ def places_stand(conn: sqlite3.Connection, account: str | None, said: Said, *, d
     return not _moved(conn, account, places_of(conn, account, said, device=device))
 
 
-def place_sessions(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> list[str]:
-    """Put each of ``account``'s conversations where it is by the rule; which of them were elsewhere."""
+def place_sessions(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> dict[str, str | None]:
+    """Put each of ``account``'s conversations where it is by the rule; which of them were elsewhere, or there by
+    something else, each with the project it was in."""
     if _held(conn, account) != (lines := _in_effect(said)):
         conn.execute("DELETE FROM project_lines WHERE owner IS ?", (account,))
         conn.executemany(

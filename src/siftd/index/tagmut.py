@@ -139,7 +139,7 @@ def _tags_used_elsewhere(conn: sqlite3.Connection, tags: Sequence[str], *, exclu
     return {str(r[0]) for r in rows}
 
 
-_ROWS = "SELECT s.id, s.owner, s.canonical_ref, s.started_at FROM sessions s "
+_ROWS = "SELECT s.id, s.owner, s.canonical_ref, s.started_at, s.project FROM sessions s "
 
 
 def _reconcile(conn: sqlite3.Connection, touched: Iterable[sqlite3.Row], heard: _Heard) -> None:
@@ -352,9 +352,9 @@ def _in_projects(conn: sqlite3.Connection, projects: Iterable[tuple[str | None, 
         yield from conn.execute(f"{_ROWS}WHERE s.owner IS ? AND s.project = ?", (account, parse_target(ref)[1]))
 
 
-def _keep_lines(conn: sqlite3.Connection, logs: _Logs, heard: _Heard) -> dict[str | None, list[str]]:
+def _keep_lines(conn: sqlite3.Connection, logs: _Logs, heard: _Heard) -> dict[str | None, dict[str, str | None]]:
     """Have the index say what is now said of projects, and put each conversation where it is by that; which of each
-    account were elsewhere."""
+    account were elsewhere, or there by something else, each with the project it was in."""
     return {
         account: place_sessions(conn, account, Said.of(events), device=logs.device) for account, events in heard.items()
     }
@@ -362,11 +362,11 @@ def _keep_lines(conn: sqlite3.Connection, logs: _Logs, heard: _Heard) -> dict[st
 
 def _follow(conn: sqlite3.Connection, logs: _Logs, heard: _Heard, projects: Collection[str] = ()) -> int:
     """Put in the index what was just said of projects, with the tags of the conversations that moved, and of all that
-    are in ``projects``, by reference; how many moved."""
-    moved = [sid for sids in _keep_lines(conn, logs, heard).values() for sid in sids]
-    rows = conn.execute(f"{_ROWS}WHERE s.id IN (SELECT value FROM json_each(?))", (json.dumps(moved),)).fetchall()
+    are in ``projects``, by reference; how many are in another project than before."""
+    was = {sid: project for of in _keep_lines(conn, logs, heard).values() for sid, project in of.items()}
+    rows = conn.execute(f"{_ROWS}WHERE s.id IN (SELECT value FROM json_each(?))", (json.dumps([*was]),)).fetchall()
     _reconcile(conn, [*rows, *_in_projects(conn, ((account, ref) for account in heard for ref in projects))], heard)
-    return len(moved)
+    return sum(row["project"] != was[str(row["id"])] for row in rows)
 
 
 def apply_tag_mutation(
@@ -468,8 +468,8 @@ def say_project(
     that, of this machine's own.
 
     The answer: how many of them something was ``changed`` of, where each conversation is now, how many conversations
-    ``moved`` in all, and whether the index has it (``indexed``): it lacks one that it has not read yet, and one that
-    this siftd cannot read has nothing until the next ingest.
+    ``moved`` to another project in all, and whether the index has it (``indexed``): it lacks one that it has not read
+    yet, and one that this siftd cannot read has nothing until the next ingest.
     """
     if project is not None:
         project_ref(project)

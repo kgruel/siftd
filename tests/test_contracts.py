@@ -1057,20 +1057,29 @@ def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
     logs: list[CapturedLog], conversations: dict[str, OwnConversation], names: list[str]
 ) -> None:
     """And it is told of a conversation only what that has to do with: where it ran, and the names it was given. What
-    is not sent and is not plainly another project's is counted. A guess is said to be one, with its conversation."""
+    is not sent and is not plainly another project's is counted. A guess is said to be one, with its conversation: once
+    for all the logs that this has, and not where one of them goes."""
     choice = choose(logs, conversations, names, device="laptop", server="work")
-    silent = 0
+    goes, unread, mixed = list[CapturedLog](), 0, 0
+    guessed, in_none = set[str](), set[str]()
     for log in logs:
         projects = {place.project for place in log.places}
-        of_many = log.source.startswith("opencode/")  # which keeps the sessions of every project in one file
-        theirs = log.current and not of_many and bool(projects) and projects <= set(names)
-        known = all(place.by in KNOWN for place in log.places)
-        assert (("laptop", log.source) in choice.chosen.logs) is (theirs and known)
-        guessed = {session_id(ref) for ref, place in zip(log.refs, log.places, strict=True) if place.by not in KNOWN}
-        assert not theirs or guessed <= {guess.id for guess in choice.guesses}
-        plainly_not = projects.isdisjoint(names) and (of_many or (log.current and None not in projects))
-        silent += plainly_not or (theirs and not known)
-    assert len(choice.chosen.logs) + choice.unread + choice.mixed + choice.in_none + silent == len(logs)
+        if log.source.startswith("opencode/"):  # which keeps the sessions of every project in one file
+            mixed += bool(projects & set(names))
+        elif not log.current:
+            unread += 1
+        elif not projects & set(names):
+            in_none |= {ref for ref, place in zip(log.refs, log.places, strict=True) if place == Placed()}
+        elif projects - set(names):
+            mixed += 1
+        elif doubtful := {ref for ref, place in zip(log.refs, log.places, strict=True) if place.by not in KNOWN}:
+            guessed |= doubtful
+        else:
+            goes.append(log)
+    assert choice.chosen.logs == {("laptop", log.source) for log in goes}
+    assert (choice.unread, choice.mixed, choice.in_none) == (unread, mixed, len(in_none))
+    guessed -= {ref for log in goes for ref in log.refs}
+    assert sorted(guess.id for guess in choice.guesses) == sorted(map(session_id, guessed))
     assert all(guess.project in names and guess.project_by not in KNOWN for guess in choice.guesses)
 
     of_them = {r: c for r, c in conversations.items() if c.place.project in names and c.place.by in KNOWN}

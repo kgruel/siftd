@@ -1608,6 +1608,9 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     (records,) = (tmp_path / "vault").glob("devices/*/erasures.jsonl")
     said = erased_logs(tmp_path / "vault", [(device_name(), line) for line in records.read_bytes().splitlines()])
     assert [(e.by, e.reason, e.part) for e in said] == [("cli", "a key", False)] * 2
+    copies = ("laptop/claude_code/x", "desk/claude_code/x", "desk/siftd.db/claude_code%2Fx")  # of one conversation
+    told = erased_logs(tmp_path / "vault", [("hub", json.dumps({"erase": f"cap:{at}@1"}).encode()) for at in copies])
+    assert [(e.source, e.devices) for e in told] == [("claude_code/x", ("desk", "laptop"))]
     assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "") and listed() == {two}
 
     # It goes on: what is new is kept, and what was erased stays so
