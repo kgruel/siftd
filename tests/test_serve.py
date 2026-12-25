@@ -1627,6 +1627,52 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
 
 
+def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And what it is told brings back what the server has of it, with nothing twice."""
+    config, log = tmp_path / "config.toml", tmp_path / "s-1.jsonl"
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+
+    def siftd(*argv: str) -> tuple[int, str, str]:
+        out, err, root = io.StringIO(), io.StringIO(), tmp_path / "laptop"
+        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
+        paths = [
+            f"--{what}={root / name}" for what, name in {**named, "vectors": "vectors", "legacy-db": "old"}.items()
+        ]
+        args = [*paths, f"--config={config}", "--device=laptop", *argv]
+        return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+    def goes_on(turns: int) -> None:
+        said = {"type": "user", "cwd": "/code/api", "timestamp": "2026-12-20T10:00:00Z"}
+        asks = [{**said, "uuid": f"u{n}", "message": {"content": f"step {n}"}} for n in range(turns)]
+        log.write_text("".join(json.dumps(line) + "\n" for line in asks))
+        assert siftd("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        token = _mint_jwt("ada", scopes="siftd:write")
+        remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = "everything"\n[auth]\ntoken = "{token}"\n'
+        config.write_text(remote)
+        goes_on(1)
+        goes_on(2)
+        assert siftd("db", "push", "hub")[0] == 0
+        shutil.rmtree(tmp_path / "laptop")
+
+        goes_on(2)  # as `siftd serve` does by itself
+        rc, _out, err = siftd("db", "push", "hub")
+        assert rc == 1 and "Nothing was sent. `siftd db pull hub` brings" in err
+        rc, _out, err = siftd("db", "pull", "hub")
+        assert rc == 1 and f"move {tmp_path / 'laptop' / 'vault'} away and run `siftd rebuild`" in err
+        (tmp_path / "laptop" / "vault").rename(tmp_path / "moved")
+        for command in (["rebuild", "--no-atlas"], ["db", "pull", "hub"], ["ingest", "--skip-capture", "--no-atlas"]):
+            assert siftd(*command, "--quiet") == (0, "", "")
+        goes_on(3)
+        assert siftd("db", "push", "hub")[0] == 0
+        (row,) = json.loads(siftd("query", "--set-aside", "--json")[1])["conversations"]
+        assert row["prompts"] == 2
+
+
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -11,6 +11,7 @@ from typing import Any, TextIO
 from faceplate import Remainder
 from rawcask import VaultError
 
+from siftd.capture.exchange import Diverged
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
@@ -47,7 +48,9 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "and sign in again. To restore, copy vault/, annotations/, accounts/ and siftd.db, as many of them as the "
             "backup has, back to siftd's data folder and run `siftd rebuild`. If siftd has been used on that machine "
             "since, move away what it has there first: a copy laid over it would take the place of newer logs and "
-            "tags. To restore one account, copy its folder back into accounts/ and run `siftd ingest`."
+            "tags. If the machine pushes to a server, run `siftd db pull NAME` next, before `siftd ingest` or `siftd "
+            "serve` takes in logs: what it captures anew, the server has as something else. To restore one account, "
+            "copy its folder back into accounts/ and run `siftd ingest`."
         ),
         parents=[shared],
     )
@@ -125,6 +128,8 @@ def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: Tex
                 this.did(done.answer, (*done.warnings, *done.errors), whole=done.whole)
     except (RemoteError, VaultError, IndexUnavailableError, IndexBusyError, OSError, ValueError) as exc:
         stderr.write(f"error: {exc}\n")
+        if isinstance(exc, Diverged):
+            stderr.write(_how_to_go_on(ns, ctx) + "\n")
         return 2 if ns.db_command == "backup" and isinstance(exc, ValueError) else 1
     for kind, notes in (("warning", done.warnings), ("error", done.errors)):
         for note in notes:
@@ -134,6 +139,19 @@ def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: Tex
     elif not ns.quiet:
         stdout.write("\n".join(done.said) + "\n")
     return 0 if done.whole else 1
+
+
+def _how_to_go_on(ns: argparse.Namespace, ctx: CallContext) -> str:
+    """What a person can do whose machine and server do not have one history of it."""
+    if ns.db_command == "push":
+        return f"Nothing was sent. `siftd db pull {ns.remote}` brings what is missing here, or says why it cannot."
+    return (
+        f"{ns.remote} has other logs under the name of this machine than there are here. If another machine has that "
+        "name too, give one of them another: `name` under [device] in config.toml. If this one was set up again, or "
+        "put back from a backup, and took in logs before it pulled, "
+        f"move {ctx.vault_dir} away and run `siftd rebuild`, `siftd db pull {ns.remote}` and `siftd ingest`. "
+        "Keep what you moved until you see that nothing is missing."
+    )
 
 
 def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
