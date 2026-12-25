@@ -50,7 +50,7 @@ from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
 from harnesslog import Harness, discover
 from harnesslog.decoders import HARNESSES, claude_code
-from hypothesis import assume, given, settings
+from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from test_capture_vault import LOG_FOLDERS, log_of_each_harness
@@ -1626,6 +1626,142 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     (tmp_path / "index.db").unlink()
     assert _siftd(*paths, "erase", f"cap:{device_name()}/claude_code/s-one", "--quiet") == (0, "", "")
     assert not (tmp_path / "index.db").exists()
+
+
+class _ClaudeSession:
+    """A session of Claude Code in a home, with a log for each of its agents, by the names of :class:`RoamSession`."""
+
+    def __init__(self, home: Path, sid: str) -> None:
+        self._log, self._sid, self._agents = home / ".claude/projects/p" / f"{sid}.jsonl", sid, 1
+
+    def send_agent(self, _by: int) -> int:
+        self._agents += 1
+        return self._agents
+
+    def ask(self, conversation: int, text: str) -> None:
+        log, said = self._log, {"type": "user", "uuid": text, "sessionId": self._sid}
+        if conversation != 1:
+            log = log.with_suffix("") / "subagents" / f"agent-{conversation}.jsonl"
+            said |= {"agentId": str(conversation), "isSidechain": True}
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as file:
+            said |= {"timestamp": "2026-12-08T13:00:00Z", "message": {"role": "user", "content": text}}
+            file.write(json.dumps(said) + "\n")
+
+
+_SAID_SINCE = st.tuples(st.sampled_from(["ask", "send"]), st.integers(0, 9))
+
+
+@settings(max_examples=25, deadline=None)
+@given(
+    in_one_file=st.booleans(),
+    before=st.lists(st.integers(0, 9), max_size=2),
+    since=st.lists(_SAID_SINCE, max_size=6),
+    agents=st.sampled_from([None, "--agents", "--no-agents"]),
+)
+@example(in_one_file=False, before=[], since=[("ask", 0), ("send", 0), ("send", 1)], agents="--agents")
+@example(in_one_file=True, before=[], since=[("ask", 0), ("send", 0), ("send", 1)], agents="--agents")
+@example(in_one_file=False, before=[], since=[("send", 0)], agents=None)
+@example(in_one_file=True, before=[0], since=[("ask", 0), ("ask", 1)], agents="--no-agents")
+def test_an_erased_conversation_goes_with_what_was_said_in_it_just_now(
+    in_one_file: bool, before: list[int], since: list[tuple[str, int]], agents: str | None
+) -> None:
+    """Also what no ingest would take in yet, and the agents that started since the last one. They are asked for as
+    any others are, and then nothing changes. No other log is taken in for that, and what is said later is kept."""
+    with tempfile.TemporaryDirectory(prefix="siftd_erase_") as tmp, pytest.MonkeyPatch.context() as env:
+        for name, place in own_home(Path(tmp)).items():
+            env.setenv(name, place)
+        home, harness = Path(tmp, "home"), "pi_roam" if in_one_file else "claude_code"
+
+        def session(sid: str) -> RoamSession | _ClaudeSession:
+            return RoamSession(home / "DATA/pi/pis/default/workers", sid) if in_one_file else _ClaudeSession(home, sid)
+
+        def id_of(conversation: int, sid: str = "s-one") -> str:
+            return session_id(session_ref(harness, sid if conversation == 1 else f"{sid}.{conversation}"))
+
+        def kept() -> bytes:
+            return b"".join(rawcask_zstd.decompress(path.read_bytes()) for path in sorted(home.rglob("*.zst")))
+
+        def listed() -> set[str]:
+            assert _siftd("ingest", "--force", "--no-atlas", "--quiet") == (0, "", "")
+            return {row["id"] for row in json.loads(_siftd("query", "--set-aside", "--json")[1])["conversations"]}
+
+        one, other, there = session("s-one"), session("s-two"), [1]
+        for by in before:
+            there.append(one.send_agent(there[by % len(there)]))
+        for conversation in there:
+            one.ask(conversation, "SAID early.")
+        other.ask(1, "OTHER early.")
+        assert listed() == {*map(id_of, there), id_of(1, "s-two")}
+
+        other.ask(1, "OTHER just now.")
+        session("s-three").ask(1, "OTHER just now.")
+        for n, (what, which) in enumerate(since):
+            conversation = there[which % len(there)]
+            if what == "send":
+                there.append(conversation := one.send_agent(conversation))
+            one.ask(conversation, f"SAID just now, {n}.")
+        had, going = kept(), there[:1] if agents == "--no-agents" else there
+        rc, out, err = _siftd("erase", id_of(1), *([agents] if agents else []), "--json")
+        if agents is None and there[1:]:
+            known = len(before) or len(there) - 1  # those since the last ingest are looked for where it knows of none
+            assert rc == 2 and f"it sent {known} agent" in err and kept() == had
+            return
+        assert rc == 0 and json.loads(out)["erased"][0] == id_of(1)
+        assert {*json.loads(out)["erased"]} == {*map(id_of, going)}
+        assert b"OTHER early." in kept() and b"OTHER just now." not in kept()
+        assert listed() & {*map(id_of, there)} == {id_of(one) for one in there if one not in going}
+        assert there != going or b"SAID" not in kept()
+
+        one.ask(1, "A new day.")
+        assert id_of(1) in listed()
+        shown = _siftd("show", id_of(1), "--md")[1]
+        assert "A new day." in shown and "SAID" not in shown
+
+
+def test_an_erasure_says_what_of_a_conversation_it_could_not_know() -> None:
+    """Whatever keeps siftd from the log, what it has of the conversation goes; and what the log says besides comes in
+    once it can be read."""
+    home, main = Path(os.environ["HOME"]), session_id(session_ref("claude_code", "s-one"))
+    session, log = _ClaudeSession(home, "s-one"), home / ".claude/projects/p/s-one.jsonl"
+    not_erased = "what it says and siftd has not taken in yet is not erased, and comes in as new"
+
+    def ingest() -> set[str]:
+        assert _siftd("ingest", "--force", "--no-atlas", "--quiet")[0] == 0
+        return {row["id"] for row in json.loads(_siftd("query", "--set-aside", "--json")[1])["conversations"]}
+
+    def erase(conversation: str = main) -> str:
+        rc, out, err = _siftd("erase", conversation)
+        assert rc == 0 and out.startswith("Erased "), err
+        return out
+
+    def lock(yes: bool) -> None:
+        log.chmod(0 if yes else 0o600)
+
+    def misspell(yes: bool) -> None:
+        config_file().write_text("[adapters.claude_code]\nenabled = 3\n" if yes else "")
+
+    config_file().parent.mkdir(parents=True, exist_ok=True)
+    for keep_away, why in ((lock, f"{log} could not be read (EACCES)"), (misspell, "adapters.claude_code.enabled")):
+        session.ask(1, f"Early, {why}.")
+        assert ingest() == {main}
+        session.ask(1, f"Just now, {why}.")
+        keep_away(True)
+        said = erase()
+        assert why in said and not_erased in said
+        keep_away(False)
+        assert ingest() == {main}
+        shown = _siftd("show", main, "--md")[1]
+        assert f"Just now, {why}." in shown and "Early" not in shown
+    assert not_erased not in erase() and ingest() == set()
+
+    # Of another machine's, siftd has what was captured there
+    _ClaudeSession(home, "s-two").ask(1, "On the bench.")
+    theirs = log.with_name("s-two.jsonl")
+    capture_vault.capture_source(Vault(vault_dir(), "bench"), claude_code.HARNESS, theirs, force=True)
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet")[0] == 0
+    said = erase(session_id(session_ref("claude_code", "s-two")))
+    assert f"a log of it is on bench: {not_erased}" in said
 
 
 def test_nothing_more_is_taken_in_of_an_erased_chat_that_its_harness_writes_anew(

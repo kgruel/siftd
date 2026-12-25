@@ -3,8 +3,9 @@
 A conversation is erased with every copy of its log that the store holds. Where a harness keeps several in one file, a
 log is erased whole or not at all, but for a journal (:mod:`siftd.capture.journal`), which can lose one of them. The
 record stays, in the erasure log of the machine or server it was erased on: that is how the other machines hear of it,
-and how a copy that arrives later is erased as well. What is captured of the conversation after that is new, and is kept
-as anything else is.
+and how a copy that arrives later is erased as well. What is said in the conversation after that is new, and is kept as
+anything else is. What was said before and is in no vault yet is taken in first, where its log is on this machine: the
+next capture would bring it in as a conversation of its own.
 """
 
 from __future__ import annotations
@@ -12,17 +13,28 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from harnesslog import Harness, assemble, open_file
+from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Address, Reader, Vault, VaultError, normalize_device
 
-from siftd.capture.vault import classify_vault_source, encode_segment, erase_sources
-from siftd.ids import imported_ref, parse_session_ref
+from siftd.capture.vault import (
+    NotCaptured,
+    capture_these,
+    captured_from,
+    classify_vault_source,
+    encode_segment,
+    erase_sources,
+    never_captured,
+)
+from siftd.ids import canonical_sid, imported_ref, parse_session_ref, session_id, session_ref
 from siftd.index.query import Logged, logs_of_conversation, require_none_newer
 from siftd.legacy.rows import still_in_old_database
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, local_tz
+from siftd.surface.backup import in_backup
 from siftd.surface.render import counted, on_one_line
 
 _BY = re.compile(r'by ("(?:[^"\\]|\\.)*")(?:: (.*))?\Z', re.DOTALL)
@@ -48,6 +60,8 @@ class Erasure:
     agents: int  # how many it sent, and they sent, whether or not they are to be erased
     refused: CannotErase | None
     in_old_database: tuple[str, ...] = ()  # those of them whose text siftd.db still holds, which nothing changes
+    not_read: tuple[str, ...] = ()  # why what their logs on this machine say by now is not all erased, each a line
+    elsewhere: tuple[str, ...] = ()  # the other machines that have a log of one, and know alone what it says by now
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -92,6 +106,10 @@ def plan_erasure(
         raise FileNotFoundError("conversation not found")
     if only_of is not None and family[0].owner != only_of:
         raise PermissionError("only its owner or an admin may erase a conversation")
+    return _planned(family, legacy_db=legacy_db, agents=agents)
+
+
+def _planned(family: tuple[Logged, ...], *, legacy_db: Path | None, agents: bool | None) -> Erasure:
     erasing, count = family if agents else family[:1], len(family) - 1
     refused = _why_not(erasing)
     if count and agents is None and not (refused and _why_not(family)):
@@ -118,8 +136,10 @@ def erase_conversation(
     by: str | None = None,
     reason: str = "",
     only_of: str | None = None,
+    own_harnesses: Callable[[], Iterable[Harness]] = tuple,
 ) -> Erasure:
-    """Erase a conversation, and with ``agents`` those of the agents it sent, all of them or none.
+    """Erase a conversation, and with ``agents`` those of the agents it sent, all of them or none; and all that their
+    logs say by now, as far as ``own_harnesses`` keep them on this machine (:func:`siftd.config.harnesses`).
 
     Raises what :func:`plan_erasure` raises, and :class:`CannotErase` where that refuses. The index is not touched: it
     follows at its next update. Where a newer siftd made it, no update of this one's would, so that is raised first.
@@ -134,9 +154,60 @@ def erase_conversation(
     vault = Vault(
         account_dirs(accounts_dir, owner)[0] if owner and accounts_dir else vault_dir, normalize_device(device)
     )
-    logs = [Address(*log) for one in plan.erasing for log in one.logs]
-    erase_sources(vault, logs, refs={one.ref for one in plan.erasing}, reason=_said(by, reason))
-    return plan
+    logs, not_read, failed = {log for one in plan.erasing for log in one.logs}, list[str](), list[NotCaptured]()
+    if owner is None and not in_backup(vault_dir):  # which nothing is captured into
+        try:
+            there = own_harnesses()
+        except ValueError as exc:  # config.toml says of them what it cannot
+            there, not_read = (), [str(exc)]
+        by_now, paths = _by_now(vault, there, plan.erasing, agents=agents is not False)
+        plan = replace(_planned(by_now, legacy_db=legacy_db, agents=agents), agents=max(plan.agents, len(by_now) - 1))
+        if plan.refused:
+            raise plan.refused
+        for harness, of_it in paths:
+            taken = capture_these(vault, harness, of_it, failed=failed)
+            logs |= {(vault.device, one.source) for one in taken}
+        not_read += [f"{log.path} could not be read ({log.kind})" for log in failed]
+    refs = {one.ref for one in plan.erasing}
+    erase_sources(vault, [Address(at, source) for at, source in sorted(logs)], refs=refs, reason=_said(by, reason))
+    elsewhere = sorted({device for device, _ in logs} - {vault.device})
+    return replace(plan, not_read=tuple(not_read), elsewhere=tuple(elsewhere))
+
+
+def _by_now(
+    vault: Vault, harnesses: Iterable[Harness], family: Sequence[Logged], *, agents: bool
+) -> tuple[tuple[Logged, ...], list[tuple[Harness, set[Path]]]]:
+    """``family`` as its logs on this machine have it by now, and those logs. With ``agents``, it has also those that
+    the index does not know yet, by the logs that nothing was captured of. And where a file holds several conversations
+    and is erased whole, what else is in it by now is said of the first."""
+    known, paths = {one.ref: one for one in family}, list[tuple[Harness, set[Path]]]()
+    for harness in harnesses:
+        sources = {s for one in family for at, s in one.logs if at == vault.device and s.startswith(f"{harness.name}/")}
+        here = {path for source in sources if (path := captured_from(vault, source)) is not None}
+        if not here:
+            continue
+        several = {path for path in here if harness.journal or harness.key(path) is None}
+        looked_in = several | (set(never_captured(vault, harness)) if agents else set())
+        held = [(path, ref, by) for path in looked_in for ref, by in _conversations_in(harness, path)]
+        while agents and (sent := [one for one in held if one[2] in known and one[1] not in known]):
+            for path, ref, _ in sent:
+                known[ref] = Logged(session_id(ref), ref, None, (), frozenset(), False, (), frozenset())
+                here.add(path)
+        if harness.journal is None and (others := {ref for path, ref, _ in held if path in several} - known.keys()):
+            known[family[0].ref] = replace(family[0], shares=family[0].shares | others)
+        paths.append((harness, here))
+    return tuple(known.values()), paths
+
+
+def _conversations_in(harness: Harness, path: Path) -> Iterator[tuple[str, str | None]]:
+    """The conversations in a log, each with the one that sent it, if it is an agent's. None of one that cannot be
+    read: whoever captures it says so."""
+    with contextlib.suppress(Exception):
+        bundle = open_file(harness, path, tz=local_tz() if harness.local_time else None)
+        for one in assemble(bundle).conversations:
+            sent_by = next((link.parent for link in one.lineage if link.kind in CONTAINMENT_KINDS), None)
+            ref = session_ref(harness.name, canonical_sid(harness.name, one.external_id, bundle.key))
+            yield ref, sent_by and session_ref(harness.name, canonical_sid(harness.name, sent_by))
 
 
 def _why_not(erasing: Sequence[Logged]) -> CannotErase | None:

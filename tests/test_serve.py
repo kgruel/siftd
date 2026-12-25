@@ -17,7 +17,7 @@ import sys
 import time
 import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import unquote
@@ -2081,7 +2081,13 @@ def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_o
         done = erase(main, by("bob", user + " siftd:admin"), agents=True, reason="a  key: leaked")
         assert (done.status_code, done.json()) == (
             200,
-            {"erased": [main, agent], "in_old_database": [], "also_kept_by": ["bob"], "indexed": True},
+            {
+                "erased": [main, agent],
+                "in_old_database": [],
+                "also_kept_by": ["bob"],
+                "not_captured": ["laptop"],
+                "indexed": True,
+            },
         )
         assert [row["id"] for row in idx_query.list_conversations(hub / "index.db", n=0)["conversations"]] == [other]
         assert not zanzibar(hub / "accounts" / "ada") and zanzibar(hub / "accounts" / "bob")
@@ -2281,18 +2287,50 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     # Aider keeps every conversation of a folder in one file
     log = tmp_path / "repo" / ".aider.chat.history.md"
     log.parent.mkdir()
-    log.write_text(
-        "".join(f"\n# aider chat started at 2026-12-20 1{n}:00:00\n\n#### ask {n}\n\nanswer {n}\n" for n in range(3))
-    )
     vault = Vault(tmp_path / "vault", "laptop")
-    capture_source(vault, aider.HARNESS, log, force=True)
-    idx_rebuild.rebuild_index(index_path=idx, vault_dir=vault.root, build_atlas=False)
-    rows = idx_query.list_conversations(idx, n=0)["conversations"]
-    before = _files(vault.root)
-    assert len(rows) == 3
-    with pytest.raises(CannotErase) as refused:
-        erase_conversation(rows[0]["id"], index_path=idx, vault_dir=vault.root, accounts_dir=None, device="laptop")
-    assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
+    here = replace(aider.HARNESS, discover=lambda _roots: iter([log]))
+    chats = [f"\n# aider chat started at 2026-12-20 1{n}:00:00\n\n#### ask {n}\n\nanswer {n}\n" for n in range(3)]
+    for there, captured in ((1, True), (3, False), (3, True)):  # also what no ingest has met yet
+        log.write_text("".join(chats[:there]))
+        if captured:
+            capture_source(vault, aider.HARNESS, log, force=True)
+            idx_rebuild.rebuild_index(index_path=idx, vault_dir=vault.root, build_atlas=False)
+        rows = idx_query.list_conversations(idx, n=0)["conversations"]
+        assert len(rows) == (there if captured else 1)
+        if there == 1:
+            continue
+        before = _files(vault.root)
+        with pytest.raises(CannotErase) as refused:
+            erase_conversation(
+                rows[0]["id"],
+                index_path=idx,
+                vault_dir=vault.root,
+                accounts_dir=None,
+                device="laptop",
+                own_harnesses=lambda: [here],
+            )
+        assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
+
+
+def test_what_was_said_just_now_is_erased_by_a_server_on_that_machine_too(tmp_path: Path) -> None:
+    laptop, idx, config = _machine(tmp_path, "laptop", "one"), tmp_path / "index.db", tmp_path / "config.toml"
+    config.write_text(f'[adapters.claude_code]\nlocations = ["{tmp_path / "logs"}"]\n')
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=laptop.vault, build_atlas=False)
+    with (tmp_path / "logs" / "both.jsonl").open("a") as log:
+        log.write('{"type": "user", "uuid": "now", "message": {"content": "just now"}}\n')
+    app = create_app(
+        index_path=idx,
+        vault_dir=laptop.vault,
+        accounts_dir=tmp_path / "accounts",
+        device="laptop",
+        config_path=config,
+    )
+    with TestClient(app=app) as client:
+        (row,) = idx_query.list_conversations(idx, n=0)["conversations"]
+        done = client.post(f"/api/v1/conversations/{row['id']}/erase", json={}).json()
+        assert (done["erased"], done["not_captured"]) == ([row["id"]], [])
+    capture_source(Vault(laptop.vault, "laptop"), claude_code.HARNESS, tmp_path / "logs" / "both.jsonl", force=True)
+    assert [line.data for line in Reader(laptop.vault).lines(Address("laptop", "claude_code/both"))] == [None, None]
 
 
 def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
