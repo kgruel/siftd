@@ -52,7 +52,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 - **A push sends nothing on a guess:** without `push` in the config, or for a session whose project is not known (`KNOWN`), it says so.
 - **A server for some projects hears the name of no other,** not in a rule, nor in a line that takes back, nor of a conversation that moved (`Chosen.may_hear`). So who says a project first takes back, in a line that names none, what was said before.
 - **Nor has it a say in what it is sent** (`test_a_server_never_widens_what_it_is_sent`): what it says of projects is not taken in, nor anything in this machine's name once this machine has a log of its own, nor more of a log that is here from elsewhere.
-- **Whose word a log is, is noted, and what is noted is pushed to nobody** (`vault/devices/<device>/received.jsonl`, `received_logs`). What a server for some projects gave is no witness, comes after every other copy, and does not count with one. It erases only what it was sent, and nobody erases what a machine has yet to capture.
+- **Whose word a log is, is noted, and what is noted is pushed to nobody** (`vault/devices/<device>/received.jsonl`, `received_logs`). What a server for some projects gave is no witness, comes after every other copy, and does not count with one. It erases only what it was sent, and nobody erases what a machine has yet to capture. Its words are kept by the name that config.toml gives it (`words_of`), never by what it calls itself.
 - **Take nothing on trust that comes in.** What a store takes in, it can read afterwards, or it refuses (`test_no_parcel_leaves_a_store_that_cannot_be_read`).
 
 ## Erasing
