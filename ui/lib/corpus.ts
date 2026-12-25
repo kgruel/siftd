@@ -1,7 +1,7 @@
 import type { Result } from '../app.contract.d.ts';
 import { ASIDE, asksAside, parseFilter, passes, taggedAside, tokensOf, type FilterSpec, type Tokens } from './filter';
 import { askAtlas, atlasAnswer } from './atlas/filter';
-import { latestAtlas } from './atlas/data';
+import { atlasMayBeOld, latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './board';
 import { Refusal, refused, send } from './http';
 import { ofFile, touching } from './touched';
@@ -112,10 +112,10 @@ function askList(): Promise<void> {
  */
 export function askEarly(): void { askList().catch(() => {}); }
 
-/** Show the newest edition read, if it is no later than `seq`. What was searched in the one before is asked again. */
+/** Show the newest edition read, if it is no later than `seq`. What was searched in the one before is asked again, and so is the map. */
 export function takeEdition(seq: number): void {
   if (waiting === null || waiting.seq > seq) return;
-  if (shown !== null) forgetAnswers();
+  if (shown !== null) { forgetAnswers(); atlasMayBeOld(); }
   shown = waiting;
   waiting = null;
 }

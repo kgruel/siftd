@@ -2280,6 +2280,7 @@ def test_only_its_owner_says_which_project_a_conversation_is_in(tmp_path: Path) 
             (403, say("conversations", "bob", f"{user} siftd:admin", conversations=[ids["ada"]], project="mine")),
             *((403, say(*asked, "eve", "siftd:read", **body)) for asked, body in _SAID_OF_PROJECTS.items()),
             *((403, say(*asked, "eve", "siftd:write", **body)) for asked, body in _SAID_OF_PROJECTS.items()),
+            (403, say("places", "eve", "siftd:read", folder="/w", project="mine", dry_run=True)),
             (404, say("conversations", conversations=[ids["ada"], "s_nosuch"], project="mine")),
             (400, say("conversations", conversations=[ids["ada"]])),
             (400, say("conversations", conversations=[], project="mine")),
@@ -2289,15 +2290,28 @@ def test_only_its_owner_says_which_project_a_conversation_is_in(tmp_path: Path) 
             (400, say("places", folder="w", project="mine")),
             (400, say("places", folder="/w", repository="example.com", project="mine")),
             (400, say("places", repository="/srv/x", project="mine")),
+            (400, say("places", folder="/w", project="mine", dry_run="yes")),
+            (400, say("places", folder="/w", dry_run=True)),
             (400, say("tags", project=None, tags=["a"])),
             (400, say("tags", project="api", tags=["a"], action="rename")),
             (400, client.post("/api/v1/projects/tags", content=b"[]", **by("ada"))),
             (400, client.post("/api/v1/projects/tags", content=b"{", **by("ada"))),
         ):
             assert answer.status_code == status, answer.text
-        assert _files(hub / "accounts") == before
+        told = updates.count
+        for place in ({"folder": "/w"}, {"repository": "https://example.com/me"}):
+            ahead = say("places", **place, project="work", dry_run=True).json()
+            assert ahead == {
+                "project": "work",
+                "changed": 1,
+                "moved": 1,
+                "from": [{"project": "api", "conversations": 1}],
+                "ran": 1,
+                "dry_run": True,
+            }
+        assert _files(hub / "accounts") == before and updates.count == told and there() == {"ada": api, "bob": api}
 
-        told, pushed = updates.count, say("conversations", conversations=[ids["ada"]], project="mine").json()
+        pushed = say("conversations", conversations=[ids["ada"]], project="mine").json()
         assert pushed == {
             "project": "mine",
             "changed": 1,

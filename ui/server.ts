@@ -74,19 +74,21 @@ const ownerOf = (c: Fixture) => (!people || c.id.endsWith('E') ? {} : { owner: c
  */
 let spokenFor = false;
 const OFF = new Set<string>();
-/** Portal's git remote then, which is said to be nowhere else. */
 /** With them, 01C is a copy that only the server `work` has given. */
 const cameOf = (c: Fixture): object => (spokenFor && c.id === '01C' ? { came_from: { server: 'work', device: 'laptop' } } : {});
+/** Portal's git remote then, which is said to be nowhere else. */
 const remoteOf = (c: Fixture): string | null => (spokenFor && c.workspace.endsWith('/portal') ? 'git@github.com:ada/portal.git' : null);
+const ranIn = (c: Fixture) => ({ folder: c.workspace, repository: remoteOf(c) === null ? null : 'github.com/ada/portal' });
 /** What was said of projects since (`POST /api/v1/projects/…`), of conversations by id, and of folders and repositories' addresses. `/__fixture` forgets it. */
 const SAID = new Map<string, string>(), RULES = new Map<string, string>();
 const senderOf = (c: Fixture): Fixture | undefined => CORPUS.find((x) => x.id === c.parent);
 function saidOf(c: Fixture) {
   for (let one: Fixture | undefined = c; one; one = senderOf(one)) {
-    if (SAID.has(one.id)) return { project: SAID.get(one.id)!, project_by: 'said', ...(one === c ? {} : { project_from: { conversation: one.id } }), project_tags: [] };
+    const project = SAID.get(one.id) ?? (spokenFor && one.id === '01D' ? 'lamp' : undefined);
+    if (project !== undefined) return { project, project_by: 'said', ...(one === c ? {} : { project_from: { conversation: one.id } }), project_tags: [] };
   }
-  for (const [kind, top] of [['folder', c.workspace], ['repository', remoteOf(c) === null ? '' : 'github.com/ada/portal']] as const) {
-    for (let at = top; at !== ''; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) {
+  for (const [kind, top] of Object.entries(ranIn(c))) {
+    for (let at = top ?? ''; at !== ''; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) {
       if (RULES.has(at)) return { project: RULES.get(at)!, project_by: 'place', project_from: { [kind]: at }, project_tags: [] };
     }
   }
@@ -96,7 +98,6 @@ function placeOf(c: Fixture) {
   const said = saidOf(c);
   if (said) return said;
   if (!spokenFor) return placedIn(c.workspace);
-  if (c.id === '01D') return { project: 'lamp', project_by: 'said', project_tags: [] };
   if (c.id === '01E') return { project: null, project_by: null, project_tags: [] };
   if (projectOf(c.workspace) !== 'siftd') return placedIn(c.workspace);
   return { ...placedIn(c.workspace), ...(c.id === '01B' ? { project_by: 'sender', project_from: { conversation: '01A' } } : {}), project_tags: OFF.has(`${c.id} client`) ? [] : ['client'] };
@@ -256,7 +257,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), ...cameOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), ran_in: ranIn(c), ...cameOf(c), ...ownerOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -355,7 +356,16 @@ async function sayProject(req: Request, of: string) {
     for (const c of told) changed += say(SAID, c.id);
   } else {
     if ((typeof body.folder === 'string') === (typeof body.repository === 'string')) return send({ error: 'name a folder or a repository, one of them' }, 400);
-    changed = say(RULES, body.folder ?? body.repository);
+    const place: string = body.folder ?? body.repository, was = RULES.get(place);
+    changed = say(RULES, place);
+    if (body.dry_run) {
+      const mine = (c: Fixture) => CALLER.project !== 'own' || (ownerOf(c) as { owner?: string }).owner === CALLER.name, from = new Map<string | null, number>();
+      all.forEach((c, i) => { if (mine(c) && placeOf(c).project !== before[i]) from.set(before[i]!, (from.get(before[i]!) ?? 0) + 1); });
+      if (was === undefined) RULES.delete(place); else RULES.set(place, was);
+      const ran = all.filter((c) => mine(c) && Object.values(ranIn(c)).some((at) => at === place || at?.startsWith(`${place}/`))).length;
+      if (way === 'slow') await released();
+      return send({ project, changed, moved: [...from.values()].reduce((a, b) => a + b, 0), from: [...from].map(([project, conversations]) => ({ project, conversations })), ran, dry_run: true });
+    }
   }
   return send({ project, changed, moved: all.filter((c, i) => placeOf(c).project !== before[i]).length, conversations: told.map((c) => ({ id: c.id, ...placeOf(c) })), indexed: true });
 }
@@ -364,7 +374,7 @@ const FAULTS = { list: '', search: '', file: '' };
 const HELD: (() => void)[] = [];
 const released = () => new Promise<void>((go) => { HELD.push(go); });
 
-const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, stamp, send });
+const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, saidOf: (c) => saidOf(c as Fixture), stamp, send });
 
 // An answer held back (`/__fault`) stays held: Bun drops one after 10 s by default, less than a journey takes on a busy machine.
 Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {

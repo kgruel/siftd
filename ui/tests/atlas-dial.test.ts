@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { atlasAt, atlasFor, dialIsLaid, latestAtlas, layDial, seedAtlas, toAtlas } from '../lib/atlas/data';
-import { atlasDial, atlasLaid, sheetView } from '../lib/atlas/sources';
+import { atlasAt, atlasFor, atlasMayBeOld, dialIsLaid, latestAtlas, layDial, loadAtlas, seedAtlas, toAtlas } from '../lib/atlas/data';
+import { atlasDial, atlasLaid, atlasNews, sheetView } from '../lib/atlas/sources';
 import { drawAtlas } from '../lib/atlas';
 import { claimsIn } from '../lib/atlas/draw';
 import { dialOf, keptAt, pullAt, settingSaid, turnOf } from '../lib/atlas/dial';
 import { askAtlas, atlasAsks, claimToken, foundIn, readAtlasToken } from '../lib/atlas/filter';
-import { seedCorpus, sifted } from '../lib/corpus';
+import { pourNews, seedCorpus, sifted } from '../lib/corpus';
 import { configure } from '../lib/http';
-import { ATLAS_WIRE, conv } from './fixtures';
+import { encodeRows } from '../tools/columns';
+import { ATLAS_WIRE, conv, wireRow } from './fixtures';
 
 // Six conversations in two places: at a pull of 8 each stands on where its place's name does; at 0.4 they lie further out.
 const spot = { x: [-0.8, -0.8, -0.8, 0.6, 0.6, 0.6], y: [-0.4, -0.4, -0.4, 0.3, 0.3, 0.3] }, centres = [[-0.8, -0.4], [0.6, 0.3]];
@@ -119,4 +120,66 @@ test('while it turns the grains are on their way and nothing else is drawn; ther
   expect([way.dots > 0, way.lines < rest.lines]).toEqual([true, true]);
   const knots = atlasAt(8)!, settled = draw(1, 1500, knots.seq, 1);
   expect([settled.wakes, settled.lines > way.lines]).toEqual([false, true]);
+});
+
+test('a map that may be old is asked for again: another takes its place with its dial, and the same, or none, leaves all as it is', async () => {
+  const news = async () => { asked = []; return [(await atlasNews([0] as never, none, none, none)).came - before, asked] as const; };
+  const before = (await atlasNews([0] as never, none, none, none)).came, first = latestAtlas(), name = () => latestAtlas().clusters[0]!.name;
+  expect(await news()).toEqual([0, []]);
+  // The same is kept as it is; one that differs in nothing but how many are not on it is another.
+  atlasMayBeOld(); answer = WIRE;
+  expect([await news(), await news(), latestAtlas() === first]).toEqual([[0, ['/api/v1/atlas']], [0, []], true]);
+  atlasMayBeOld(); answer = { ...WIRE, index: { ...WIRE.index, conversations_total: 99 } };
+  expect([await news(), latestAtlas().total, latestAtlas().seq > first.seq, atlasFor(first.seq)]).toEqual([[1, ['/api/v1/atlas']], 99, true, undefined]);
+  // Its places have other names: the survey is the one it was, so a filter by a place stands.
+  atlasMayBeOld(); answer = { ...WIRE, clusters: WIRE.clusters.map((c, i) => (i === 0 ? { ...c, name: 'renamed / words' } : c)) };
+  const [a, b] = [atlasNews([0] as never, none, none, none), atlasNews([0] as never, none, none, none)]; asked = [];
+  expect([(await a).came - before, (await b).came - before, asked, name(), latestAtlas().survey]).toEqual([2, 2, ['/api/v1/atlas'], 'renamed / words', first.survey]);
+  // Nothing but where one stands is another map as well.
+  atlasMayBeOld(); answer = { ...answer as typeof WIRE, points: { ...WIRE.points, x: WIRE.points.x.map((v, i) => (i === 0 ? v / 2 : v)) } };
+  expect(await news()).toEqual([3, ['/api/v1/atlas']]);
+  // One that fails, or is no map at all, is asked for again the next time.
+  atlasMayBeOld();
+  for (const bad of [null, '<html>']) { answer = bad; expect([await news(), name()]).toEqual([[3, ['/api/v1/atlas']], 'renamed / words']); }
+  // Where the dial was turned, the other comes with where everything is at its stops, and the setting is still there.
+  answer = LAID; expect(await news()).toEqual([4, ['/api/v1/atlas']]);
+  await layDial(); expect(atlasAt(8)).not.toBeNull();
+  atlasMayBeOld(); answer = { ...LAID, clusters: LAID.clusters.map((c, i) => (i === 0 ? { ...c, name: 'turned / words' } : c)) };
+  expect([await news(), name(), dialIsLaid(), atlasAt(8)!.clusters[0]!.name]).toEqual([[5, ['/api/v1/atlas?dial=1']], 'turned / words', true, 'turned / words']);
+  // One siftd is making for the first time is asked for until it is there, as when the page opens.
+  atlasMayBeOld(); answer = { status: 'building', points: {}, clusters: [] };
+  expect([await news(), latestAtlas().status]).toEqual([[6, ['/api/v1/atlas?dial=1']], 'building']);
+  answer = WIRE; asked = [];
+  expect([(await loadAtlas()).status, asked]).toEqual(['ready', ['/api/v1/atlas']]);
+});
+
+test('the index can change while the map is on its way, and then it is asked for once more', async () => {
+  const gate = Promise.withResolvers<void>(), at = globalThis.fetch;
+  globalThis.fetch = (async (r: Request) => { await gate.promise; return await at(r); }) as typeof fetch;
+  atlasMayBeOld(); answer = WIRE;
+  const first = atlasNews([0] as never, none, none, none);
+  await Bun.sleep(0); atlasMayBeOld(); gate.resolve(); await first;
+  await atlasNews([0] as never, none, none, none);
+  expect(asked).toEqual(['/api/v1/atlas', '/api/v1/atlas']);
+  await atlasNews([0] as never, none, none, none);
+  expect(asked.length).toBe(2);
+});
+
+test('a turn of the dial that brings another map while one is asked for is not undone by that', async () => {
+  const gate = Promise.withResolvers<void>(), at = globalThis.fetch, turned = { ...LAID, layout: { ...LAID.layout, survey: 'deadbeef' } };
+  globalThis.fetch = (async (r: Request) => { if (r.url.endsWith('dial=1')) return Response.json(turned); await gate.promise; return await at(r); }) as typeof fetch;
+  atlasMayBeOld(); answer = { ...WIRE, layout: { ...WIRE.layout, survey: '0ldbeef0' } };
+  const late = atlasNews([0] as never, none, none, none);
+  expect(await layDial()).toBe(true); gate.resolve(); await late;
+  expect([latestAtlas().survey, dialIsLaid()]).toEqual(['deadbeef', true]);
+});
+
+test('the list of a later index is what says that the map may be old, and the first list says nothing of it', async () => {
+  let version = 1;
+  const list = () => new Response(encodeRows([wireRow({ project: `v${version}` })]), { headers: { etag: `"${version}"` } });
+  globalThis.fetch = (async (r: Request) => { const { pathname } = new URL(r.url); if (pathname !== '/api/v1/atlas') return list(); asked.push(pathname); return Response.json(WIRE); }) as typeof fetch;
+  const news = async () => { const { newest } = await pourNews(); asked = []; await atlasNews([newest] as never, none, none, none); return asked; };
+  expect([await news(), await news()]).toEqual([[], []]);
+  version++;
+  expect([await news(), await news()]).toEqual([['/api/v1/atlas'], []]);
 });

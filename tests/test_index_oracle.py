@@ -20,6 +20,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -83,7 +84,7 @@ from siftd.index.query import (
 )
 from siftd.index.rebuild import ERASED_UP_TO, rebuild_index, told_to_erase
 from siftd.index.schema import open_index_ro, open_index_rw
-from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
+from siftd.index.tagmut import apply_tag_mutation, if_said_of, say_project, tag_project
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.paths import account_dirs, list_accounts
@@ -2709,6 +2710,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
             told = tag_project(**who, project=project, tags=tags, action="remove" if off else "apply")
             assert [one["tag"] for one in told["results"]] == list(dict.fromkeys(tags)) and told["indexed"]
         ids = [rows[pick % len(rows)]["id"] for pick in picks if rows]
+        # What would come of it is what comes of it, to the last conversation.
+        where = {row["id"]: row["project"] for row in rows}
+        ahead = if_said_of(places[0], **who, project=project) if len(places) == 1 and not ids and not tags else None
         if ids or places:
             told = say_project(**who, project=project, conversations=ids, places=places)
             assert {one["id"] for one in told["conversations"]} == set(ids) and told["indexed"]
@@ -2718,6 +2722,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
             assert not told["changed"] or {(line.target, line.at) for line in lines} == taken_back
             if project is not None:
                 assert {(one["project"], one["project_by"]) for one in told["conversations"]} <= {(project, "said")}
+            if ahead is not None:
+                now = {row["id"]: row for row in list_conversations(self.index_path, n=0)["conversations"]}
+                moved = Counter(was for sid, was in where.items() if now[sid]["project"] != was)
+                assert {one["project"]: one["conversations"] for one in ahead["from"]} == moved
+                assert (ahead["changed"], ahead["moved"]) == (told["changed"], told["moved"])
             again = say_project(**who, project=project, conversations=ids, places=places)
             assert (again["changed"], again["moved"]) == (0, 0)
         self._after_live_tag("apply")

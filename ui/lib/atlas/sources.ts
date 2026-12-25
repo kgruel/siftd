@@ -1,11 +1,11 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { agentsSent, calledOf, corpusNow, loadCorpus, type Conversation } from '../corpus';
+import { agentsSent, calledOf, corpusNow, loadCorpus, takeEdition, type Conversation } from '../corpus';
 import { dateSaid, dollars, group } from '../format';
 import { ATLAS_FACT_PX, CARD, factsOf, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey } from '../table';
-import { atlasAt, atlasFor, dialIsLaid, latestAtlas, layDial, loadAtlas, pointsOf, showAtlas, squareOf, tallyOf, type AtlasData } from './data';
+import { atlasAt, atlasFor, dialIsLaid, latestAtlas, layDial, loadAtlas, pointsOf, renewAtlas, showAtlas, squareOf, tallyOf, type AtlasData } from './data';
 import { keptAt, nameOf, pullAt, settingSaid, turnOf } from './dial';
 import { placeToken, readAtlasToken } from './filter';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
@@ -450,6 +450,12 @@ export const atlasView: Sources['atlasView'] = (args) => {
   return loadAtlas().then(() => view(corpusNow()));
 };
 
+
+/** Another map, where siftd has drawn one since: the list of `edition` is of a later index, so the one on show may be old. How many have come so. */
+export const atlasNews: Sources['atlasNews'] = async ([edition]) => {
+  takeEdition(edition);
+  return { came: await renewAtlas() };
+};
 
 const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 

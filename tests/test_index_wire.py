@@ -94,7 +94,7 @@ from siftd.index.query import (
 from siftd.index.reading import LogReader
 from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import open_index_rw
-from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
+from siftd.index.tagmut import apply_tag_mutation, if_said_of, say_project, tag_project
 from siftd.index.tags import TagFilter
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
@@ -2139,6 +2139,15 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
     def line(target: str, project: str | None, second: int) -> AnnotationEvent:
         return AnnotationEvent.placing(target, project, at=f"2026-05-01T10:00:{second:02d}Z", by="ada")
 
+    told()
+    where = {
+        name: (get_conversation_detail(index, session_id(ref)) or {})["conversation"] for name, ref in refs.items()
+    }
+    assert {name: tuple(conversation["ran_in"].values()) for name, conversation in where.items()} == {
+        "boss": ("/w/api", "github.com/org/api"),
+        "agent": (None, None),
+        "lone": ("/notes/x", None),
+    }
     api = {"repository": "github.com/org/api"}
     boss = {"conversation": session_id(refs["boss"])}
     assert told() == {
@@ -2168,6 +2177,61 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
         "agent": ("org", "sender", boss, [], []),
         "lone": ("x", "repository", {"folder": "/notes/x"}, [], []),  # its log names a branch
     }
+
+
+def test_one_folder_of_two_repositories_and_what_would_go_with_a_rule(tmp_path: Path) -> None:
+    """A folder that was the checkout of one repository, and then of another. Each conversation says which it ran in,
+    and not which another one did; and what would move by a rule for that is told before, and moves."""
+    index, vault, said_in = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop"), tmp_path / "tags"
+    remotes = {"first": "one", "second": "two", "third": "two", "beside": None, "apart": "two", "inner": "three"}
+    remotes["silent"] = None  # its own log names no repository, and another's says which that folder is of
+    folders = {"apart": "/elsewhere/two", "inner": "/w/api/sub", "beside": "/w/api-notes", "silent": "/elsewhere/two"}
+    for hour, (name, remote) in enumerate(remotes.items()):
+        log = tmp_path / f"{name}.jsonl"
+        line = {"type": "user", "uuid": name, "cwd": folders.get(name, "/w/api"), "message": {"content": f"Ask {name}"}}
+        log.write_text(json.dumps(line | {"timestamp": f"2026-04-02T1{hour}:00:00Z"}) + "\n")
+        host = HostFacts(git_remote=f"git@git.test:me/{remote}.git") if remote else HostFacts()
+        capture_source(vault, claude_code.HARNESS, log, host_facts=host, force=True)
+    update_index(index_path=index, vault_dir=tmp_path / "vault", annotations_dir=said_in, build_atlas=False)
+    ids = {name: session_id(session_ref("claude_code", name)) for name in remotes}
+    to: dict[str, Any] = {"index_path": index, "annotations_dir": said_in, "device": "laptop", "actor": "me"}
+
+    def ran_in(name: str) -> dict[str, str | None]:
+        return (get_conversation_detail(index, ids[name]) or {})["conversation"]["ran_in"]
+
+    def projects() -> dict[str, str | None]:
+        rows = {row["id"]: row["project"] for row in list_conversations(index, n=0)["conversations"]}
+        return {name: rows[one] for name, one in ids.items()}
+
+    one, two = ({"folder": "/w/api", "repository": f"git.test/me/{name}"} for name in ("one", "two"))
+    assert {name: ran_in(name) for name in remotes} == {
+        "first": one,
+        "second": two,
+        "third": two,
+        "beside": {"folder": "/w/api-notes", "repository": None},
+        "apart": two | {"folder": "/elsewhere/two"},
+        "inner": {"folder": "/w/api/sub", "repository": "git.test/me/three"},
+        "silent": {"folder": "/elsewhere/two", "repository": None},
+    }
+    say_project(**to, project="mine", conversations=[ids["third"]])
+    places = {
+        repository_ref("git.test/me/two"): (4, {"second", "apart", "silent"}),
+        folder_ref("/w/api"): (4, {"first", "second", "inner"}),
+    }
+    for place, (ran, go) in places.items():
+        before, lines = projects(), read_annotations(said_in)
+        told = if_said_of(place, **to, project="team")
+        assert (told["changed"], told["moved"], told["ran"]) == (1, len(go), ran)
+        assert {row["project"]: row["conversations"] for row in told["from"]} == Counter(before[name] for name in go)
+        assert projects() == before and read_annotations(said_in) == lines
+        assert say_project(**to, project="team", places=[place])["moved"] == len(go)
+        after = projects()
+        assert {name for name in ids if after[name] != before[name]} == go and {after[name] for name in go} == {"team"}
+        again = if_said_of(place, **to, project="team")
+        assert (again["changed"], again["moved"], again["ran"]) == (0, 0, ran)
+        back = if_said_of(place, **to, project=None)
+        assert (back["changed"], back["moved"]) == (1, len(go))
+        assert say_project(**to, project=None, places=[place])["moved"] == len(go) and projects() == before
 
 
 @pytest.mark.parametrize("action", ["rename", "delete"])

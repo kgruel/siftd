@@ -1,4 +1,4 @@
-use ProjectAt from "./shapes.contract"
+use ProjectAt, ProjectGoes from "./shapes.contract"
 use Fact, Key, KeyButton, Display, plural, grouped from "./parts.contract"
 
 // Saying which project a conversation is in (lib/project.ts): where it is now and by what that is known, a box for the
@@ -11,17 +11,20 @@ fn whereItIs(at: ProjectAt): string = at.project == "" ? at.known : `It is in ${
 fn placeSaid(place: string): string = place.startsWith("/") ? `in ${place} or below it` : `in a repository at ${place}`
 
 // What a word about the whole place would take with it, said before the press that does it.
-fn ranThere(at: ProjectAt): string =
-  `${grouped(at.ran)} ${at.ran == 1 ? "conversation" : "conversations"} ran ${placeSaid(at.place)}${at.away == 0 ? "" : at.away == 1 ? `, one of them in ${at.others} now` : `, ${grouped(at.away)} of them in ${at.others} now`}.`
+fn awayNow(go: ProjectGoes): string = go.away == 0 ? "" : go.go == 1 ? `, which is in ${go.others} now` : go.away == 1 ? `, one of them in ${go.others} now` : `, ${grouped(go.away)} of them in ${go.others} now`
+fn ranThere(go: ProjectGoes): string =
+  `${plural(go.ran, "conversation", "conversations")} ran ${placeSaid(go.place)}${go.go == go.ran ? "" : go.go == 0 ? ". None would go" : go.go == 1 ? ". One would go" : `. ${grouped(go.go)} would go`}${awayNow(go)}.`
 
-// How many "all" are is on the key itself.
-fn allOf(at: ProjectAt): string = at.ran == 1 ? "all from there" : `all ${grouped(at.ran)}`
+// How many "all" are is on the key itself, once that is known.
+fn allOf(go: ProjectGoes, counted: bool): string = counted and go.go > 1 ? `all ${grouped(go.go)}` : "all from there"
 
 component ProjectAsk
   props
     at: ProjectAt
-    // `at` answers this asking.
+    // `at` answers this asking, and `go` the place it says.
     answered: bool
+    go: ProjectGoes
+    counted: bool
     draft: string
     busy: bool
     error: string
@@ -46,7 +49,7 @@ component ProjectAsk
           if at.agents > 0
             text (at.agents == 1 ? "The sub-agent it sent goes with it." : `The ${grouped(at.agents)} sub-agents it sent go with it.`) testId="project-agents"
           if at.place != ""
-            text ranThere(at) testId="project-place"
+            text (not counted ? `Counting what ran ${placeSaid(at.place)}.` : go.known ? ranThere(go) : `siftd did not say how many ran ${placeSaid(at.place)}.`) testId="project-place"
       if busy
         text "saying so" class=Fact font-size=12 height=24 line-height="24px" color="ink" role="status" testId="project-busy"
       else
@@ -67,7 +70,7 @@ component ProjectAsk
           KeyButton(label="leave it", said="Leave it as it is", tip="Leave it (esc)", tid="project-leave", still=still, press=leave)
           SayKey(label="put this one in", said="Put this conversation in that project", tip="Return, in the box", tid="project-it", off=(not named), still=still, press=say("it"))
           if answered and at.place != ""
-            SayKey(label=`put ${allOf(at)} in`, said=`Put all that ran ${placeSaid(at.place)} in that project, and what runs there later`, tip="And what runs there later", tid="project-all", off=(not named), still=still, press=say("place"))
+            SayKey(label=`put ${allOf(go, counted)} in`, said=`Put all that ran ${placeSaid(at.place)} in that project, and what runs there later`, tip="And what runs there later", tid="project-all", off=(not named), still=still, press=say("place"))
           if answered and at.back != ""
             KeyButton(label=(at.back == "it" ? "take back what was said" : "take back the rule"), said=(at.back == "it" ? "Take back what was said of it" : `Take back the rule for ${at.place}`), tip="", tid="project-back", still=still, press=back(at.back))
       if error != ""

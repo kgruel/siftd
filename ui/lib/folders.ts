@@ -23,23 +23,6 @@ export function folderSaid(path: string): string {
   return `…/${end}`;
 }
 
-/** What a git remote may be written as before its host: a scheme. A path has none, and neither has `git@host:me/x`. */
-const SCHEME = /^([a-z][a-z0-9+.-]*):\/\//i, HOST = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
-/**
- * A git remote in the one form siftd compares them in (`repository_address`, src/siftd/ids.py): `github.com/ada/siftd`,
- * whichever way it is written; '' for one that names no host, such as a path.
- */
-export function addressOf(remote: string): string {
-  const given = remote.trim(), scheme = SCHEME.exec(given)?.[1] ?? '', rest = scheme === '' ? given : given.slice(scheme.length + 3);
-  if (scheme.toLowerCase() === 'file' || /^[./~]/.test(rest)) return '';
-  const [first = '', ...after] = rest.split('/'), named = first.slice(first.lastIndexOf('@') + 1), colon = named.indexOf(':');
-  // What follows the colon is a port after a scheme, and the first of the path without one.
-  if (colon >= 0 && scheme === '') after.unshift(named.slice(colon + 1));
-  const host = (colon < 0 ? named : named.slice(0, colon)).toLowerCase(), path = after.join('/').toLowerCase().split('/').filter((part) => part !== '');
-  path.push(...path.splice(-1).map((last) => last.replace(/\.git$/, '')));
-  return HOST.test(host) && !path.some((part) => part === '' || part === '.' || part === '..') ? [host, ...path].join('/') : '';
-}
-
 const lastOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 /** What the folder at `workspace` goes by, one of the project called `project`, with its git remote ('': none). */

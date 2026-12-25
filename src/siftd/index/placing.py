@@ -7,19 +7,41 @@ conversations are placed anew in one pass over their rows, and no log is read ag
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent
-from siftd.ids import parse_target, project_ref, session_id
-from siftd.index.projects import Facts, Placed, Said, Touched, place_all, where_it_ran
+from siftd.ids import parse_target, project_ref, repository_address, session_id
+from siftd.index.projects import Facts, Placed, Said, Touched, place_all, places_over, where_it_ran
 
 _OLD_KINDS = ("legacy", "imported")
 _Line = tuple[str, str | None, str | None, str, str]  # the target, the tag or the project, when, and by whom
+
+
+def _where(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
+    """What is known of where the conversation of a row ran."""
+    return where_it_ran(
+        row["workspace_path"],
+        # Of a row that was imported from siftd.db, what that said last.
+        remote=(row["old_remote"] if row["source_kind"] in _OLD_KINDS else None)
+        or row["git_remote"]
+        or row["old_remote"],
+        branch=row["branch"],
+        repository=row["repository"],
+    )
+
+
+def ran_in(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, str | None]:
+    """Where the conversation of a row ran, as something can be said of that place: the folder, and the address of its
+    repository. It is what this conversation's own log says; another one may have run there in another repository."""
+    where = _where(row)
+    return {"folder": where["folder"] or where["repository"], "repository": repository_address(where["remote"])}
 
 
 def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> dict[str, Facts]:
@@ -40,15 +62,7 @@ def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> d
             external_id=str(row["external_id"]),
             sid=str(row["sid"]),
             device=str(row["source_device"] or here),
-            **where_it_ran(
-                row["workspace_path"],
-                # Of a row that was imported from siftd.db, what that said last.
-                remote=(row["old_remote"] if row["source_kind"] in _OLD_KINDS else None)
-                or row["git_remote"]
-                or row["old_remote"],
-                branch=row["branch"],
-                repository=row["repository"],
-            ),
+            **_where(row),
             old=row["source_kind"] in _OLD_KINDS,
             elsewhere=row["received"] is not None,
             sent_by=row["sent_by"],
@@ -96,6 +110,21 @@ def _moved(conn: sqlite3.Connection, account: str | None, places: Mapping[str, P
     project that it has them in."""
     rows = conn.execute("SELECT id, project, project_by, project_at FROM sessions WHERE owner IS ?", (account,))
     return {str(row[0]): row[1] for row in rows if places[str(row[0])] != Placed(row[1], row[2], row[3])}
+
+
+def would_place(
+    conn: sqlite3.Connection, account: str | None, said: Said, place: str, *, device: str
+) -> tuple[Counter[str | None], int]:
+    """What :func:`place_sessions` would do with what is ``said``, and nothing is done: how many would be in another
+    project, by the one each is in now; and how many of ``account``'s ran in ``place``, a folder or a repository's
+    address. Not all of those need go, for more may be said of one, and others may go with them."""
+    facts = facts_of(conn, account, device=device)
+    places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
+    now = conn.execute("SELECT id, project FROM sessions WHERE owner IS ?", (account,))
+    moved = Counter(project for sid, project in now if places[str(sid)].project != project)
+    over = functools.cache(lambda *at: place in places_over(*at))
+    ran = sum(places[sid].at == place or over(one.folder, one.repository, one.remote) for sid, one in facts.items())
+    return moved, ran
 
 
 def places_stand(conn: sqlite3.Connection, account: str | None, said: Said, *, device: str) -> bool:

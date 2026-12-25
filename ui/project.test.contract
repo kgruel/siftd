@@ -89,9 +89,16 @@ test "all that ran where one did is put in a project, though it was in none, and
   clock data
   clock settle
   expect tree missing "reader-workspace"
+  // The question is open before siftd has gone over all there is, and says so.
+  request POST "/__erase" {"way": "slow"}
   tap "project"
-  clock data
+  clock settle
   expect text "project-is" == "In no project that siftd knows of."
+  expect text "project-place" == "Counting what ran in /home/ada/code/archive or below it."
+  expect tree has "project-all"
+  request POST "/__fault" {}
+  request POST "/__erase" {}
+  clock data
   expect text "project-place" == "11 conversations ran in /home/ada/code/archive or below it, 10 of them in archive now."
   type "project-name" "attic"
   tap "project-all"
@@ -135,7 +142,7 @@ test "a guess stands in the box, so one press makes it known; a repository is th
   expect text "reader-came" == "from work, which says it is laptop’s"
   tap "project"
   clock data
-  expect text "project-place" == "2 conversations ran in a repository at github.com/ada/portal, one of them in lamp now."
+  expect text "project-place" == "2 conversations ran in a repository at github.com/ada/portal. One would go."
   request POST "/__fixture" {"n": 0}
 
 test "where people sign in one says it of their own, and an admin of nobody else's; a refusal is told where it was asked"
@@ -175,4 +182,31 @@ test "a narrow window has the same question under its head"
   clock data
   clock settle
   expect text "project-said" == "It is in lamp now."
+  request POST "/__fixture" {"n": 0}
+
+test "the map calls a place by the project that was said since it was opened, and the filter by that place stands"
+  at "/atlas"
+  clock data
+  clock +1500
+  expect text "gaz-term-2" == "archive"
+  type "gaz-2" key "Shift"
+  clock data
+  tap "atlas-card-ex-01E"
+  clock data
+  clock settle
+  tap "project"
+  clock data
+  type "project-name" "attic"
+  tap "project-it"
+  clock data
+  clock settle
+  expect text "project-said" == "It is in attic now."
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  clock data
+  clock +1500
+  expect text "gaz-term-2" == "attic"
+  expect state mapsSeen == 1
   request POST "/__fixture" {"n": 0}

@@ -1,4 +1,4 @@
-use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen, Fits, May, Erasure, Erased, ProjectAt, ProjectSaid from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen, Fits, May, Erasure, Erased, ProjectAt, ProjectGoes, ProjectSaid from "./shapes.contract"
 use EraseAsk, EraseDone from "./erase.contract"
 use ProjectAsk from "./project.contract"
 use LiveFoot from "./live.contract"
@@ -138,6 +138,7 @@ component Reader
     // Which project it is in: what may be said of that while it is asked for, and what came of saying it.
     projectAsking: bool
     projectIs: ProjectAt
+    projectGo: ProjectGoes
     projectAsks: number
     projectDraft: string
     projectRuns: bool
@@ -419,7 +420,7 @@ component Reader
                     font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
               if projectAsking
-                ProjectAsk(at=projectIs, answered=(projectIs.id == id and projectIs.ask == projectAsks), draft=projectDraft, busy=projectRuns, error=(projectSays ? projectTold.error : ""), still=still, wide=wide, write=editProject, writing=projectOn, written=projectOff, pick=pickProject, say=sayProjectOf, back=takeProjectBack, leave=leaveProject)
+                ProjectAsk(at=projectIs, answered=(projectIs.id == id and projectIs.ask == projectAsks), go=projectGo, counted=(projectGo.id == id and projectGo.ask == projectAsks and projectGo.place == projectIs.place), draft=projectDraft, busy=projectRuns, error=(projectSays ? projectTold.error : ""), still=still, wide=wide, write=editProject, writing=projectOn, written=projectOff, pick=pickProject, say=sayProjectOf, back=takeProjectBack, leave=leaveProject)
               else if projectSays and projectTold.said != ""
                 text projectTold.said font-size=13 line-height="18px" color="ink" margin="10px 0 0" overflow-wrap="anywhere" role="status" testId="project-said"
               if asking

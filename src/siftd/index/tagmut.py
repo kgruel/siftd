@@ -36,7 +36,7 @@ from siftd.ids import parse_target, project_ref
 from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row, ro_connection
 from siftd.index._rules import to_utc
 from siftd.index.changes import inc_state_key, parse_inc_state
-from siftd.index.placing import place_sessions, project_fields, tags_of_projects
+from siftd.index.placing import place_sessions, project_fields, tags_of_projects, would_place
 from siftd.index.projects import Placed, Said
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
@@ -100,8 +100,9 @@ class _Logs:
             device_log_path(folder, self.device)
         return {account: tag_events(account, folder, (), server=self.device) for account, folder in folders.items()}
 
-    def write(self, words: Iterable[_Word], *, what_can_be: bool = False) -> _Heard:
-        """Write each in its account's log, or refuse before any is written; what is said in those accounts then.
+    def write(self, words: Iterable[_Word], *, what_can_be: bool = False, dry_run: bool = False) -> _Heard:
+        """Write each in its account's log, or refuse before any is written; what is said in those accounts then. For a
+        ``dry_run`` nothing is written: that is what would be said.
 
         Nothing is heard after what somebody dated with the last instant there is. To say something of that is refused
         as well, or with ``what_can_be`` left out."""
@@ -120,7 +121,7 @@ class _Logs:
                     continue
                 raise ValueError(f"what is said of {word.target} is dated {_LAST}: nothing comes after that") from None
             new[word.account] += word.events(at=format_utc_instant(at), by=self.actor)
-        for account, events in new.items():
+        for account, events in new.items() if not dry_run else ():
             append_annotations(self._folder(account), self.device, events)
         return {account: [*heard[account], *events] for account, events in new.items()}
 
@@ -540,6 +541,40 @@ def say_project(
         ]
     indexed = conn is not None and len(told) == len(about) - len(places)
     return {"project": project, "changed": len(words), "moved": moved, "conversations": told, "indexed": indexed}
+
+
+def if_said_of(
+    place: str,
+    *,
+    index_path: Path,
+    annotations_dir: Path,
+    device: str,
+    actor: str,
+    project: str | None,
+    accounts_dir: Path | None = None,
+    only_of: str | None = None,
+) -> dict[str, Any]:
+    """What :func:`say_project` would do of one ``place``, by the rule it goes by, and nothing is said.
+
+    The answer has its ``changed`` and ``moved``, ``from`` which projects these would come, and how many of theirs
+    ``ran`` in the place or below it."""
+    if project is not None:
+        project_ref(project)
+    logs = _Logs(annotations_dir, accounts_dir, device, actor)
+    with ro_connection(index_path) as conn:
+        heard = logs.heard([only_of])
+        word = _placing(heard, only_of, place, project)
+        if word is not None:
+            heard = logs.write([word], dry_run=True)
+        moved, ran = would_place(conn, only_of, Said.of(heard[only_of]), place, device=device)
+    return {
+        "project": project,
+        "changed": int(word is not None),
+        "moved": moved.total(),
+        "from": [{"project": was, "conversations": count} for was, count in moved.most_common()],
+        "ran": ran,
+        "dry_run": True,
+    }
 
 
 def tag_project(
