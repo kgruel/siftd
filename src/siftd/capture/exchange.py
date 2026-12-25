@@ -90,6 +90,10 @@ class Unexplained(ExchangeError):
     """A log names a chunk that the sender no longer has, and nothing here says that its text was erased."""
 
 
+class Damaged(Unexplained):
+    """A chunk that arrived is not what its name says: its file is damaged where it was, or was on the way."""
+
+
 class TooLarge(ExchangeError):
     """A log says that it holds more than siftd reads, or more than can come of the chunks it names."""
 
@@ -390,13 +394,13 @@ class Arriving:
         self._file.flush()  # by the size of the file, others see how much room is left
 
     def keep(self) -> None:
-        """Put it where it is to be, now that all of it is here. Raises :class:`ExchangeError` if it is not what its
-        name says."""
+        """Put it where it is to be, now that all of it is here. Raises :class:`Damaged` if it is not what its name
+        says."""
         self._file.seek(0)
         is_whole = _measured(self._sha256, self._file) is not None
         self._still_there()
         if not is_whole:
-            raise ExchangeError(f"chunk {self._sha256} arrived damaged")
+            raise Damaged(f"chunk {self._sha256} arrived damaged")
         try:
             os.replace(self._name, self._staged)
         except FileNotFoundError:
@@ -1017,7 +1021,9 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
         raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
     except (Unexplained, TooLarge) as exc:
         if len(parcel.tails) == 1:
-            return Moved(left_out=(LeftOut(device, parcel.tails[0].log, exc),))
+            log = parcel.tails[0].log
+            why = Damaged(f"{device}: a part of {log} is damaged: {exc}") if isinstance(exc, Damaged) else exc
+            return Moved(left_out=(LeftOut(device, log, why),))
         return _deliver_all(((device, Parcel((tail,))) for tail in parcel.tails), of, to)
 
 

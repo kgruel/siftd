@@ -47,6 +47,7 @@ from siftd.capture.exchange import (
     ANNOTATIONS,
     ERASURES,
     Chosen,
+    Damaged,
     Diverged,
     ExchangeError,
     Held,
@@ -123,7 +124,7 @@ def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[st
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
     assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
-    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c")):
+    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d")):
         back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
         assert (type(back), str(back)) == (type(refusal), str(refusal))
 
