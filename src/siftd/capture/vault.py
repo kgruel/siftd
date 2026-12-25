@@ -105,6 +105,16 @@ def too_large(what: str, size: int, lines: int = 0) -> str | None:
     )
 
 
+#: Those that keep one conversation in a file and write all of it anew when it goes on. Nobody can tell in there what
+#: was erased of it before, so nothing more is captured of one that was.
+_WRITTEN_ANEW = {h.name for h in HARNESSES if not (h.lines or h.journal) and h.key(PurePath("session.json"))}
+
+
+def written_anew(source: str) -> bool:
+    """Whether the harness of the source in the vault is one of :data:`_WRITTEN_ANEW`."""
+    return source.partition("/")[0] in _WRITTEN_ANEW
+
+
 def _up_to(limit: int, blocks: Iterable[bytes], what: Address) -> Iterator[bytes]:
     """``blocks``, which raise :class:`LogTooLarge` once they come to more than ``limit``."""
     size = 0
@@ -483,15 +493,26 @@ def _resolve_source_name(vault: Vault, harness: Harness, path: Path, *, force_su
     base = primary_source_name(harness, path)
     hashed = _name_by_place(base, where)
     base_bound = _bound_path(vault, base)
-    if base_bound == "" and journaled(base) and _bound_path(vault, hashed) is None:
-        # Nobody can say any more which file this journal is of. If it is this one's, all that was erased from it would
-        # be captured again under another name.
+    if base_bound == "" and (journaled(base) or written_anew(base)) and _bound_path(vault, hashed) is None:
+        # Nobody can say any more which file this is of. If it is this one's, all that was erased from it would be
+        # captured again under another name.
         return base
     if base_bound is not None:
         return base if _matches_path(base_bound, where, path) else hashed
     if force_suffix or _bound_path(vault, hashed) is not None:
         return hashed
     return base
+
+
+def _is_erased(vault: Reader, at: Address) -> bool:
+    """Whether nothing is left of what was captured last of the source ``at``."""
+    try:
+        gen = vault.generation(at)
+    except VaultError as exc:
+        if exc.code != "source-unknown":
+            raise
+        return False
+    return gen.shape == "blob" and bool(gen.erased)
 
 
 def _capture_named(
@@ -507,7 +528,9 @@ def _capture_named(
     idle_after: float,
     force: bool,
 ) -> CaptureResult:
-    if harness.journal:
+    if written_anew(source) and _is_erased(vault, at := Address(vault.device, source)):
+        primary_pass = Pass(at, "unchanged", 0, 0, 0, ())
+    elif harness.journal:
         primary_pass = capture_journal(vault, harness, source, path, target=target, idle_after=idle_after, force=force)
     elif harness.lines:
         primary_pass = vault.capture(source, path, target=target, idle_after=idle_after, force=force)
@@ -646,14 +669,18 @@ def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: st
     for harness in harnesses:
         for path in discover(harness):
             base = primary_source_name(harness, path)
-            manifests = [kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))]
+            named = {n: kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))}
             try:
                 log = path.stat()
-                captured = max((m.stat().st_mtime for m in manifests if m.is_file()), default=0.0)
+                captured = {n: m.stat().st_mtime for n, m in named.items() if m.is_file()}
             except OSError:  # it went away meanwhile
                 continue
-            if not log.st_size or log.st_mtime + IDLE_AFTER <= captured:
+            if not log.st_size or log.st_mtime + IDLE_AFTER <= max(captured.values(), default=0.0):
                 continue
+            if captured and written_anew(base):
+                with contextlib.suppress(VaultError, OSError):  # an ingest meets that and says so
+                    if all(_is_erased(Reader(vault_dir), Address(device, name)) for name in captured):
+                        continue
             if now - log.st_mtime < IDLE_AFTER:
                 running += 1
             else:

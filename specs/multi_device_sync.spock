@@ -15,6 +15,8 @@
 //                                 -> FAILS no_lost_tag
 //   - bug_shared_tag_file:        one tag file an account, which every push replaces -> FAILS no_lost_tag
 //   - bug_ignore_remote_erasure:  an index honors only what its own device erased -> FAILS erased_copy_never_shown
+//   - bug_server_put_back:        a server that was put back from an older backup is not told what it erased since
+//                                 -> FAILS erased_copy_never_shown
 //
 // The index is a function of the folders (`shown`, `tag_on`), so it has no state here: that a stale or crashed one
 // catches up is specs/index_inplace.spock and specs/index_swap.spock.
@@ -33,6 +35,7 @@ const ACCOUNT_FOLDERS: Bool;    // true: the server keeps one folder an account
 const PER_DEVICE_LOGS: Bool;    // true: a tag log a device; false: one tag file, replaced by every push
 const FOLD_ALL_ERASURES: Bool;  // true: an index honors the erasures of every device of the account
 const TAG_WITH_ITS_COPY: Bool;  // true: a tag set on the server is logged with the account that holds the copy
+const SAID_AGAIN: Bool;         // true: a push says what the server erased itself and has no record of any more
 
 // Tag states: 0 = never tagged, 1 = absent (untagged), 2 = present (tagged)
 type TagState = 0..=2;
@@ -178,16 +181,36 @@ impl State {
         }
     }
 
-    // A machine's own logs go up, into its account's folder: they replace what was there under their name.
+    // An account's folder on the server is put back from a backup with nothing in it, or lost. Tags that were set there
+    // are lost with it, so there are none here; an erasure is too, unless a machine had heard of it.
+    action put_back(self, a: Account) -> State {
+        let into = folder_of(a);
+        let f = self.server[into];
+        require self.events < MAX_EVENTS;
+        require f.tags[SERVER] == {};
+        require f.erased[SERVER] ==> any m: Machine { OWNER[m] == a && self.machine[m].erased[SERVER] };
+        Self {
+            ..self,
+            events: self.events + 1,
+            server: self.server.update(into, empty_folder()),
+            pushed: { m -> self.pushed[m] && OWNER[m] != a for m: Machine },
+            pulled: self.stale(a),
+        }
+    }
+
+    // A machine's own tags go up, into its account's folder: they replace what was there under their name. And so does
+    // every erasure it knows of, whoever's it is; one of the server's own that the server has no record of goes under
+    // the machine's name.
     action push(self, m: Machine) -> State {
         require !self.pushed[m];
         let n = NAME[m];
         let into = folder_of(OWNER[m]);
         let mine = self.machine[m];
         let f = self.server[into];
+        let again = SAID_AGAIN && mine.erased[SERVER] && !f.erased[SERVER];
         let next = Folder {
             tags: f.tags.update(log_of(n), mine.tags[log_of(n)]),
-            erased: f.erased.update(n, mine.erased[n]),
+            erased: { o -> f.erased[o] || (o != SERVER && mine.erased[o]) || (o == n && again) for o: Name },
         };
         Self {
             ..self,
@@ -198,14 +221,15 @@ impl State {
         }
     }
 
-    // Everything the server holds of the account comes down, but for the machine's own logs, which only it writes.
+    // Everything the server holds of the account comes down, but for the machine's own logs, which only it writes. No
+    // erasure that is here already goes.
     action pull(self, m: Machine) -> State {
         require !self.pulled[m];
         let mine = self.machine[m];
         let f = self.server[folder_of(OWNER[m])];
         let next = Folder {
             tags: { n -> if n == log_of(NAME[m]) { mine.tags[n] } else { f.tags[n] } for n: Name },
-            erased: { n -> if n == NAME[m] { mine.erased[n] } else { f.erased[n] } for n: Name },
+            erased: { n -> mine.erased[n] || f.erased[n] for n: Name },
         };
         Self {
             ..self,
@@ -232,6 +256,7 @@ impl State {
                     any who: Account { self.tag_on_server(who, whose, 1) },
                     any who: Account { self.tag_on_server(who, whose, 2) },
                     self.erase_on_server(whose),
+                    self.put_back(whose),
                 }
             },
         }
@@ -296,6 +321,7 @@ model safe_accounts {
     const PER_DEVICE_LOGS = true;
     const FOLD_ALL_ERASURES = true;
     const TAG_WITH_ITS_COPY = true;
+    const SAID_AGAIN = true;
     init = State::init;
     next = State::next;
     invariants = [
@@ -339,6 +365,13 @@ model bug_shared_tag_file {
 model bug_ignore_remote_erasure {
     ..safe_accounts;
     const FOLD_ALL_ERASURES = false;
+    invariants = [State::erased_copy_never_shown];
+    expect = invariant(State::erased_copy_never_shown);
+}
+
+model bug_server_put_back {
+    ..safe_accounts;
+    const SAID_AGAIN = false;
     invariants = [State::erased_copy_never_shown];
     expect = invariant(State::erased_copy_never_shown);
 }

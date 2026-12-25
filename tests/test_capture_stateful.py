@@ -960,8 +960,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self.cc_meta_erased = True
 
     @rule(text=st.sampled_from(["alpha", "beta", "gamma"]), with_ws=st.booleans())
-    @precondition(lambda self: not self.vs_whole_erased)
     def capture_vscode_snapshot(self, text: str, with_ws: bool) -> None:
+        """The harness writes all of a chat anew when it goes on. So once one is erased, nothing of it is captured, or
+        what was erased would be back."""
         patch = {
             "kind": 0,
             "v": {
@@ -993,8 +994,11 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
         # Snapshot direct assemble BEFORE capture/any later mutation
         self.vs_expected_convs = assemble(open_file(vscode.HARNESS, self.vs_path)).conversations
+        there = set(self.vault_root.rglob("*.*"))
         res = capture_source(self.vault, vscode.HARNESS, self.vs_path)
+        assert self.vs_source in (None, res.source)
         self.vs_source = res.source
+        assert not self.vs_whole_erased or (res.primary.bytes, set(self.vault_root.rglob("*.*"))) == (0, there)
 
     @rule()
     @precondition(lambda self: self.vs_source is not None and not self.vs_whole_erased)
@@ -1441,7 +1445,7 @@ TestCaptureEraseHeadlessOracle.settings = settings(max_examples=60, stateful_ste
 # Stateful exchange between two machines and the stores they share: one of everything, one of one project
 # ---------------------------------------------------------------------------
 
-_SPOKES = ("laptop", "bench")
+_SPOKES, _SERVERS = ("laptop", "bench"), ("hub", "work")
 _OPEN = (
     "claude_code/Both"  # the one session that the server called work is meant to hold; capitals are spelled out on disk
 )
@@ -1646,6 +1650,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.tagged: list[AnnotationEvent] = []
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
+        self.put_back: set[str] = set()  # the servers whose own logs may say less than the machines have of them
 
     _names = (*_SPOKES, "hub", "work")
 
@@ -1791,6 +1796,28 @@ class ExchangeMachine(RuleBasedStateMachine):
         told = {at for at in vault.sources() if any(text is not None for text in self._texts(vault, at))}
         self.indexed[name] = {(at.device, at.source) for at in told}
 
+    @rule(server=st.sampled_from(_SERVERS))
+    def back_up_a_server(self, server: str) -> None:
+        shutil.rmtree(self.root / "backup" / server, ignore_errors=True)
+        shutil.copytree(self.root / server, self.root / "backup" / server)
+
+    @rule(server=st.sampled_from(_SERVERS))
+    @precondition(lambda self: (self.root / "backup").exists())
+    def put_a_server_back(self, server: str) -> None:
+        """From a backup, or with nothing. What was erased there since, the machines say again, if one had heard of it;
+        of tags that were set there they do not, so there are none here."""
+        backup, there = self.root / "backup" / server, self.stores[server]
+        was = Store(backup / "vault", backup / "tags", server)
+        heard = {line for name in _SPOKES for line in self.stores[name].said(server, ERASURES)}
+        if there.said(server, ANNOTATIONS) == was.said(server, ANNOTATIONS) and heard >= {
+            *there.said(server, ERASURES)
+        }:
+            self.put_back.add(server)
+            shutil.rmtree(self.root / server)
+            if backup.exists():
+                shutil.copytree(backup, self.root / server)
+            Vault(there.vault, server)
+
     def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> None:
         self.stores[server].tidy()  # as a server does when it is asked for its devices
         there = cast(Store, _Unreliable(self.stores[server], last, step=step))
@@ -1827,6 +1854,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         copies = [{d: self.stores[name].held(d) for d in hub.devices()} for name in (*_SPOKES, "hub")]
         for copy in copies:
             copy.get("work", {}).pop(ANNOTATIONS, None)
+            if "hub" in self.put_back:
+                copy.get("hub", {}).pop(ERASURES, None)
         assert copies[0] == copies[1] == copies[2]
         reader = Reader(hub.vault)
         shared = [at for at in reader.sources() if at.source in _SHARED]

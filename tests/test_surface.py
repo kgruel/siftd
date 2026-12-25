@@ -1613,6 +1613,36 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     assert not (tmp_path / "index.db").exists()
 
 
+def test_nothing_more_is_taken_in_of_an_erased_chat_that_its_harness_writes_anew(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What was erased would be back with it. The command says so, and the log is none that waits to be taken in."""
+    for name, place in own_home(tmp_path).items():
+        monkeypatch.setenv(name, place)
+    chat = tmp_path / "home" / ".config/Code/User/workspaceStorage/w/chatSessions/a-chat.json"
+    chat.parent.mkdir(parents=True)
+
+    def goes_on(turns: int) -> None:
+        turn = {"timestamp": 1, "message": {"text": "Descale it"}, "response": [{"value": "Done"}]}
+        said = [{**turn, "requestId": f"r{n}"} for n in range(turns)]
+        chat.write_text(json.dumps({"version": 3, "sessionId": "a-chat", "creationDate": 1, "requests": said}))
+        os.utime(chat, (time.time() - 1000,) * 2)
+        for noted in (tmp_path / "home").rglob("sources/**/*.jsonl"):
+            os.utime(noted, (0, 0))
+
+    goes_on(1)
+    assert _siftd("ingest", "--no-atlas", "--quiet") == (0, "", "")
+    (row,) = json.loads(_siftd("query", "--json")[1])["conversations"]
+    rc, out, _err = _siftd("erase", row["id"])
+    assert rc == 0 and "siftd takes in nothing more of this one" in out
+    goes_on(2)
+    for command in ("query", "ingest", "query"):
+        said = json.loads(_siftd(command, "--json")[1])
+        if command == "query":
+            assert (said["conversations"], said["not_taken_in"]["logs"]) == ([], 0)
+    assert not list((tmp_path / "home").rglob("*.zst"))
+
+
 def test_siftd_erase_takes_one_conversation_out_of_a_session_kept_in_one_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

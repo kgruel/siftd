@@ -403,6 +403,7 @@ _IN_OLD_DATABASE = (
 )
 
 
+_WRITTEN_ANEW = "the harness writes all of a chat anew when it goes on, so siftd takes in nothing more of this one"
 _MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show the text until the next `siftd ingest`"
 
 
@@ -620,6 +621,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if done.also_kept_by:
                 others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
                 kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
+            if any(capture_vault.written_anew(source) for one in done.erasing for _, source in one.logs):
+                kept.append(Remainder(kind="no-more-of-it", note=_WRITTEN_ANEW))
             remainders = update_index_of(ctx)
             return Answer(
                 data={"erased": list(done.ids)},
