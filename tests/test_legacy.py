@@ -8,6 +8,7 @@ import functools
 import hashlib
 import json
 import os
+import random
 import sqlite3
 import stat
 import subprocess
@@ -37,7 +38,7 @@ from harnesslog.tree import (
     SessionModelUsage,
     Usage,
 )
-from hypothesis import event, given, settings
+from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 from verify.helpers import EmbeddingServer, build_rich_v16_db
 
@@ -1508,6 +1509,14 @@ def _old_tables(draw: st.DrawFn) -> OldTables:
     return tables
 
 
+def _without_tags(applied_at: Cell) -> OldTables:
+    """The rich database without its tags, of which it still says when each was given."""
+    tables = {name: held for name, held in _rich_tables().items() if name != "tags"}
+    columns, rows = tables["tag_assignments"]
+    assert columns[-1].startswith("applied_at ")
+    return {**tables, "tag_assignments": (columns, [(*row[:-1], applied_at) for row in rows])}
+
+
 def _write_old(path: Path, tables: OldTables, order: Any) -> Path:
     with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA synchronous = OFF")
@@ -1553,10 +1562,13 @@ def _kept_cells(data: bytes) -> dict[str, tuple[list[str], set[tuple[Any, ...]]]
 
 
 def _told(data: bytes) -> dict[str, list[dict[str, Any]]]:
-    """Of each row that was taken out, the cells that hold something."""
+    """Of each row that was taken out, the cells that hold something. That something was tagged says nothing in a file
+    that has no tags."""
+    tables = json.loads(data)["tables"]
     return {
         name: [{c: v for c, v in zip(table["columns"], row, strict=True) if v is not None} for row in table["rows"]]
-        for name, table in json.loads(data)["tables"].items()
+        for name, table in tables.items()
+        if name != "tag_assignments" or "tags" in tables
     }
 
 
@@ -1566,6 +1578,8 @@ def _which(row: dict[str, Any]) -> list[Any]:
 
 @settings(max_examples=80, deadline=None)
 @given(tables=_old_tables(), order=st.randoms(use_true_random=False))
+@example(tables=_without_tags(_BadText(b"caf\xe9")), order=random.Random(0))
+@example(tables=_without_tags(5), order=random.Random(0))
 def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order: Any) -> None:
     """Rows of a conversation are read as the file is, and hold every value that is about it, with the type it has
     there: whatever the values are, and whichever columns and tables an older file lacks. The same conversation gives
