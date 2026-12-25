@@ -1058,14 +1058,24 @@ def is_read(ask: Mapping[str, Any]) -> bool:
 
 class RoamSession:
     """A session of Pi Roam as its worker writes one: the database, and what harnesslog reads of it. A name it gives a
-    row is the row's in the journal. Agents are the numbers of their conversations; the main one is 1."""
+    row is the row's in the journal. Agents are the numbers of their conversations; the main one is 1. A row is a second
+    after the one before it, or made at ``now``."""
 
     TABLES = ("conversations", "entries", "tasks", "submissions")
 
-    def __init__(self, workers: Path, sid: str, *, folder: str = "/work/roam", machine: str = "shed") -> None:
+    def __init__(
+        self,
+        workers: Path,
+        sid: str,
+        *,
+        folder: str = "/work/roam",
+        machine: str = "shed",
+        now: Callable[[], float] | None = None,
+    ) -> None:
         self.path = workers / sid / "store.sqlite"
         self.path.parent.mkdir(parents=True)
         self.folder, self.machine, self._next = folder, machine, 1
+        self._now, self._made = now, dict[int, int]()
         with self._commit() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE chord_store_schema (singleton INTEGER PRIMARY KEY, version INTEGER)")
@@ -1095,7 +1105,8 @@ class RoamSession:
         return row
 
     def _at(self, row: int) -> int:
-        return 1796637600000 + 1000 * row
+        made = 1796637600000 + 1000 * row if self._now is None else int(1000 * self._now())
+        return self._made.setdefault(row, made)
 
     def send_agent(self, by: int | None) -> int:
         """Begin a conversation: the main one, or an agent's that ``by`` sent."""

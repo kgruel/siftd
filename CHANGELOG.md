@@ -47,7 +47,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 
 ### Changed
 
-- `siftd search` lists conversations, each with the turn that says it, what was replied, and the command that reads on. A search by words lists those that have all of them, if any do, and reads a `"phrase"` and `prefix*`. An agent's own searches of siftd are found too, and come last.
+- `siftd search` lists conversations, each with the turn that says it, what was replied, and the command that reads on. A search by words lists those where one question or one answer has all of them, if there are any, and reads a `"phrase"` and `prefix*`. An agent's own searches of siftd are found too, and come last.
 - `siftd query` lists what each conversation is called. Where it or `search` finds nothing, it says how many logs are not taken in yet.
 - `siftd show ID` prints a long conversation as an outline, and `--full` all of it. `--turns 4:9` works by itself, `--around` finds the turn that says it best, and the ID of an event shows the turn it is in.
 - `siftd tag --current NAME` needs no plugin, and tags the session it runs in also before siftd has seen it. Where it cannot tell which that is, it fails; 0.17 tagged the newest conversation it had.

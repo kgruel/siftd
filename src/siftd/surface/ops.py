@@ -812,8 +812,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         name: Annotated[str | None, Arg(positional=True, help="Only the project of this name")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """List the projects: how many conversations each has and by what they are known to be in it, its tags, and the
-        folders and repositories that are said to be in it."""
+        """List the projects, or say which one conversations, folders and repositories are in.
+
+        This lists them: how many conversations each has and by what they are known to be in it, its tags, and the
+        folders and repositories that are said to be in it. ``siftd project`` has ``say_project`` for the rest."""
         return projects(_ctx(caller), name)
 
     def show_op(

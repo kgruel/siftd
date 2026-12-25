@@ -66,10 +66,10 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         "push",
         help="Send a siftd server what it is to get and does not have",
         description=(
-            "Send a siftd server what this machine has captured, tagged and erased since the last push. What the "
-            'server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
-            "projects by name. Such a server is not sent a conversation whose project is a guess, nor told the name of "
-            "any other project. What was erased here is erased there too."
+            "Send a siftd server what this machine has captured, tagged and erased and the server does not have. What "
+            'the server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
+            "projects by name. A server with a list is not sent a conversation whose project is a guess or only an "
+            "agent's word, nor told the name of any other project. What was erased here is erased there too."
         ),
         parents=[shared],
     )
@@ -242,7 +242,7 @@ def _apart(done: Pushed, ctx: CallContext) -> list[Remainder]:
 
 def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
     left_out = (left for left in done.left_out if not isinstance(left.why, Diverged))
-    said = [Remainder("log-left-out", f"{left.why}: it was left out") for left in left_out]
+    said = [Remainder("log-left-out", f"{left.why}: left out") for left in left_out]
     for server, count in done.not_own.items() if isinstance(done, Pushed) else ():
         note = (
             f"{_conversations(count)} not sent, as only {server} says that {_it(count)} came from this machine: "
