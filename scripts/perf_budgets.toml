@@ -40,6 +40,19 @@ metric = "file_opens"
 max_k = 0.1
 known_failure = "an unchanged recapture re-reads every harness log and its vault source to find nothing new"
 
+# What `siftd db import` puts beside the logs is taken in without them: a few hundred bytes a session, and not the
+# session, which is several hundred times that.
+[[budget]]
+scenario = "ingest_old_names"
+metric = "peak_alloc"
+max_k = 0.3
+max_per_session = 8192
+
+[[budget]]
+scenario = "ingest_old_names"
+metric = "statements"
+max_k = 1.1
+
 # A rebuild's work and its index grow linearly with the corpus, never faster.
 [[budget]]
 scenario = "rebuild"

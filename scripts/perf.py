@@ -12,6 +12,7 @@ reported as information only; both include tracemalloc's own overhead.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -121,6 +122,27 @@ def write_logs(home: Path, seed: int, sessions: range | list[int]) -> None:
         os.utime(path, (mtime, mtime))
 
 
+def put_old_names(vault_dir: Path, sessions: range) -> None:
+    """Put beside each session's log what `siftd db import` puts there: another id, by which siftd.db knew it."""
+    from rawcask import Vault
+
+    from siftd.ids import OLD_NAMES, imported_source, session_ref
+    from siftd.legacy.rows import read_rows
+
+    vault, events = Vault(vault_dir, "perf"), ("id", "conversation_id", "kind", "timestamp", "external_id", "parent_id")
+    harness = {"id": "h", "name": "claude_code", "source": None, "log_format": None, "display_name": None}
+    for n in sessions:
+        at = EPOCH.strftime("%Y-%m-%dT%H:%M:%SZ")
+        said = {"id": f"old-{n}", "external_id": f"claude_code::{session_sid(n)}", "harness_id": "h", "started_at": at}
+        said |= {"ended_at": None, "workspace_id": None, "branch": None}
+        rows = {"harnesses": harness, "conversations": said, "events": dict.fromkeys(events)}
+        tables = {name: {"columns": [*row], "rows": [[*row.values()]]} for name, row in rows.items()}
+        tables["events"]["rows"] = []
+        data = json.dumps({"v": 1, "user_version": 16, "tables": tables}).encode()
+        assert [old.legacy_id for old in read_rows(data)] == [f"old-{n}"], "siftd reads what is put there"
+        vault.put(imported_source(session_ref("claude_code", session_sid(n)), OLD_NAMES), data)
+
+
 # --- child: one action in a fresh process -------------------------------------------------------------------
 
 LITERAL = re.compile(r"'(?:[^']|'')*'|\b\d+(?:\.\d+)?\b")
@@ -209,9 +231,18 @@ def base_table_scans(conn: Any, shapes: dict[str, str]) -> list[dict[str, str]]:
     return scans
 
 
+def most_memory() -> int:
+    """The most this process had, in bytes. On Linux ru_maxrss says at least what the process had that started it."""
+    import resource
+
+    with contextlib.suppress(OSError):
+        status = Path("/proc/self/status").read_text()
+        return int(status.partition("VmHWM:")[2].split()[0]) * 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
 def child(spec: dict[str, Any]) -> dict[str, Any]:
     """Run one surface op and measure it. siftd is imported only after every connection gets the tracer."""
-    import resource
     import sqlite3
     import tracemalloc
 
@@ -260,7 +291,7 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
         "peak_alloc": peak_alloc,
         "index_bytes": tree_bytes(ctx.index_path),
         "vault_growth": tree_bytes(ctx.vault_dir) - vault_before,
-        "max_rss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        "max_rss": most_memory(),
         "wall_s": round(wall_s, 3),
     }
     if spec["explain"]:
@@ -311,13 +342,19 @@ SCENARIOS = (
     Scenario("recapture_unchanged", "vault", "capture", writes=("vault_growth",)),
     Scenario("rebuild", "vault", "rebuild", writes=("index_bytes",)),
     Scenario("ingest_one_new", "index_and_new_log", "ingest", writes=("vault_growth", "index_bytes")),
+    Scenario("ingest_old_names", "index_and_old_names", "ingest", {"skip_capture": True}, writes=("index_bytes",)),
     Scenario("list", "index", "query", explain=True),
     Scenario("search", "index", "search", {"q": SEARCH_WORD}, explain=True),
     Scenario("detail", "index", "show", {"session_id": DETAIL_REF, "tools": True}, explain=True),
     Scenario("stats", "index", "stats", explain=True),
 )
-# Each stage is an earlier stage plus one step: a surface op run in a child, or the new session's log written.
-STAGES = {"vault": ("logs", "capture"), "index": ("vault", "rebuild"), "index_and_new_log": ("index", "new log")}
+# Each stage is an earlier stage plus one step: a surface op run in a child, or what is written here.
+STAGES = {
+    "vault": ("logs", "capture"),
+    "index": ("vault", "rebuild"),
+    "index_and_new_log": ("index", "new log"),
+    "index_and_old_names": ("index", "old names"),
+}
 COUNTS = ("statements", "nested_statements", "file_opens", "dir_scans")
 MEASURED = (*COUNTS, "peak_alloc", "max_rss", "wall_s")
 Pair = tuple[dict[str, Any], dict[str, Any]]  # one scenario's measurements at N1 and at N2
@@ -351,6 +388,8 @@ class Bench:
         work = self.restore(n, before)
         if step == "new log":
             write_logs(work / "home", self.seed, [NEW_SESSION])
+        elif step == "old names":
+            put_old_names(work / "vault", range(n))
         else:
             run_child(work, step, {})
         shutil.copytree(work, saved)
