@@ -75,6 +75,8 @@ const ownerOf = (c: Fixture) => (!people || c.id.endsWith('E') ? {} : { owner: c
 let spokenFor = false;
 const OFF = new Set<string>();
 /** Portal's git remote then, which is said to be nowhere else. */
+/** With them, 01C is a copy that only the server `work` has given. */
+const cameOf = (c: Fixture): object => (spokenFor && c.id === '01C' ? { came_from: { server: 'work', device: 'laptop' } } : {});
 const remoteOf = (c: Fixture): string | null => (spokenFor && c.workspace.endsWith('/portal') ? 'git@github.com:ada/portal.git' : null);
 /** What was said of projects since (`POST /api/v1/projects/…`), of conversations by id, and of folders and repositories' addresses. `/__fixture` forgets it. */
 const SAID = new Map<string, string>(), RULES = new Map<string, string>();
@@ -254,7 +256,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), ...cameOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),

@@ -559,6 +559,12 @@ function wornBy(c: any): { name: string; said: string; given: boolean; lead: str
   }));
 }
 
+/** That server and whose it says the copy is (`came_from`), as `siftd show` says it. */
+function cameOf(c: any): string {
+  const { server, device } = c?.came_from ?? {};
+  return server ? `from ${server}, which says it is ${device}’s` : '';
+}
+
 /** By what its project is known (`project_by`, src/siftd/index/projects.py), in words, and whether that is a guess. */
 export function knownBy(c: any): { known: string; guess: boolean } {
   const from = c?.project_from ?? {};
@@ -709,6 +715,7 @@ export function toTranscript(c: any, h: Helpers) {
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
     ...knownBy(c),
+    came: cameOf(c),
     tags: wornBy(c),
     turns,
     quiet,

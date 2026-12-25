@@ -118,6 +118,7 @@ test "a guess stands in the box, so one press makes it known; a repository is th
   tap "project"
   clock data
   expect text "project-is" == "It is in siftd. A guess: the conversation that sent it is in it."
+  expect tree missing "reader-came"
   expect state projectDraft == "siftd"
   tap "project-it"
   clock data
@@ -130,6 +131,8 @@ test "a guess stands in the box, so one press makes it known; a repository is th
   clock data
   clock settle
   expect tree missing "project-ask"
+  // Nobody but a server for some projects says that this one took place.
+  expect text "reader-came" == "from work, which says it is laptop’s"
   tap "project"
   clock data
   expect text "project-place" == "2 conversations ran in a repository at github.com/ada/portal, one of them in lamp now."

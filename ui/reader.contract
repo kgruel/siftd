@@ -313,6 +313,9 @@ component Reader
                     if head.folder != ""
                       HeadFact(dotted=wide)
                         text head.folder white-space="nowrap" max-width="100%" overflow="hidden" text-overflow="ellipsis" title=`In no project. ${head.path}` testId="reader-folder"
+                    if not arriving and script.came != ""
+                      HeadFact(dotted=wide)
+                        text script.came white-space="nowrap" max-width="100%" overflow="hidden" text-overflow="ellipsis" title="This machine never had its log. Nobody but that server says that it took place." testId="reader-came"
                     HeadFact(dotted=wide)
                       text `${head.tokens} tokens` white-space="nowrap"
                     if head.cost != ""

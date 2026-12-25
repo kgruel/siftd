@@ -583,6 +583,8 @@ shape Transcript
   // By what its project is known, in words, and whether that is a guess.
   known: string
   guess: bool
+  // Where a copy came from that nobody but a server for some projects vouches for, in words; '' of any other.
+  came: string
   model: string
   via: string
   viaName: string
