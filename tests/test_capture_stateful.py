@@ -53,6 +53,7 @@ from siftd.capture import (
 from siftd.capture.exchange import (
     ANNOTATIONS,
     ERASURES,
+    MAX_REFUSED,
     Chosen,
     Damaged,
     Diverged,
@@ -65,13 +66,17 @@ from siftd.capture.exchange import (
     Tail,
     TooLarge,
     Unexplained,
+    erasures_left_out,
     log_of,
+    offered,
     pull,
     push,
     source_of,
 )
 from siftd.capture.vault import LINE_COSTS, kept_of, note_received, received_logs
 from siftd.capture.wire import (
+    MAX_NAMED,
+    MAX_WORDS,
     held_from_json,
     held_to_json,
     parcel_from_json,
@@ -137,9 +142,14 @@ def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[st
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
     assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
-    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d"), Misplaced("e")):
+    lines = ["0" * 64, "f" * 64]
+    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d"), Misplaced("e", lines)):
         back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
         assert (type(back), str(back)) == (type(refusal), str(refusal))
+        assert not isinstance(back, Misplaced) or back.lines == {*lines}
+    many = Misplaced("e" * 1000, (f"{n:064x}" for n in range(2 * MAX_NAMED)))
+    assert len(said := json.dumps(refusal_to_json(many))) <= MAX_WORDS
+    assert isinstance(back := refusal_from_json(json.loads(said)), Misplaced) and len(back.lines) == MAX_NAMED
 
 
 @given(raw=_JSON | st.fixed_dictionaries({"tails": st.lists(_JSON, max_size=2)}))
@@ -2233,16 +2243,31 @@ _FALSE = ("longer", "earlier", "past the end", "of the next generation", "all th
     false=st.sampled_from(_FALSE),
     by=st.sampled_from([1, 50, 10**12]),
     target=st.sampled_from([1, 200, 1 << 22]),
+    place=st.none() | st.integers(0, 2),
+    twin=st.booleans(),
+    noted=st.booleans(),
 )
 def test_a_false_record_of_an_erasure_takes_the_lines_that_it_names_and_no_other(
-    journal: bool, named: int, erased: int | None, false: str, by: int, target: int
+    journal: bool,
+    named: int,
+    erased: int | None,
+    false: str,
+    by: int,
+    target: int,
+    place: int | None,
+    twin: bool,
+    noted: bool,
 ) -> None:
-    """One that is on a server already, in the name of anybody. Whatever it says of bytes and of lines to come, the
-    log goes on whole on its machine, and a new machine can have all of it. One of other bytes than its lines have goes
-    no further than to those that cannot tell, and one that has not come in does not."""
-    with tempfile.TemporaryDirectory(prefix="siftd_false_") as tmp:
-        stores = {n: Store(Path(tmp, n, "vault"), Path(tmp, n, "tags"), n) for n in ("laptop", "hub", "new", "eve")}
-        laptop, hub, new, eve = stores.values()
+    """One that is on a server already, in the name of a machine that has erased something itself. Whatever it says of
+    bytes and of lines to come, the log goes on whole on its machine, and a new machine can have all of it. One of other
+    bytes than its lines have goes no further than to those that cannot tell. It keeps nothing else back, were it a
+    record of the same lines with their bytes; and each exchange says so, and sends nothing else again if there is room
+    to note it."""
+    room = patch("siftd.capture.exchange.MAX_REFUSED", MAX_REFUSED if noted else 0)
+    with tempfile.TemporaryDirectory(prefix="siftd_false_") as tmp, room:
+        names = ("laptop", "hub", "new", "eve", "aaa", "clean")
+        stores = {n: Store(Path(tmp, n, "vault"), Path(tmp, n, "tags"), n) for n in names}
+        laptop, hub, new, eve, aaa, clean = stores.values()
         vault = Vault(laptop.vault, "laptop")
         Vault(hub.vault, "hub")
         roam = RoamSession(Path(tmp, "workers"), "roam")
@@ -2291,29 +2316,71 @@ def test_a_false_record_of_an_erasure_takes_the_lines_that_it_names_and_no_other
             record = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": str(at), "reason": "exchange"}
             n = 1
         taken = set(range(n - 1, min(n - 1 + count, len(was)))) if false != "of the next generation" else set()
+        misplaced = false in ("longer", "earlier")
+        # Of a line between two erased ones nobody can tell where it begins: what is said of that may be taken later.
+        is_plain = not (twin and gone)
+        (own := Path(tmp, "own.jsonl")).write_bytes(b"its first\nSECRET\nits last\n")
+        own_at = Vault(aaa.vault, "aaa").capture("claude_code/own", own, target=target, force=True).address
+        if place is not None:
+            erase_source(Vault(aaa.vault, "aaa"), replace(own_at, line=2))
+        assert not push(aaa, hub).left_out
+        said_by_aaa = hub.said("aaa", ERASURES)
+        # With bytes that JSON lets through and that are no text
+        lie = json.dumps(record).encode().replace(b"exchange", b"\xed\xa0\x80") + b"\n"
+        said_by_aaa.insert(place or 0, lie)
+        if twin and misplaced:
+            true = record | {"first_byte": line.offset, "bytes": len(line.data or b"")}
+            said_by_aaa.append(json.dumps(true).encode() + b"\n")
         for store in (hub, eve):
             erasures = store.vault / "devices" / "aaa" / ERASURES
-            erasures.parent.mkdir(parents=True)
-            erasures.write_bytes(json.dumps(record).encode() + b"\n")
+            erasures.parent.mkdir(parents=True, exist_ok=True)
+            erasures.write_bytes(b"".join(said_by_aaa))
 
-        misplaced = false in ("longer", "earlier")
-        clean = Store(Path(tmp, "clean", "vault"), Path(tmp, "clean", "tags"), "clean")
         assert not push(laptop, clean).left_out
         Vault(eve.vault, "eve")
-        for left in (push(eve, clean).left_out, pull(laptop, hub).left_out):
-            assert [(one.device, one.log, type(one.why)) for one in left] == (
-                [("aaa", ERASURES, Misplaced)] if misplaced else []
-            )
+        for again in (False, True):
+            for exchange, ours, theirs in ((push, eve, clean), (pull, laptop, hub)):
+                sent = list[Parcel]()
+                parcels = Store.parcels
+
+                def watched(store: Store, device: str, held: Any, *names: Any) -> Iterator[Parcel]:
+                    for parcel in parcels(store, device, dict(held), *names):  # as it crosses the wire
+                        sent.extend([parcel] if device == "aaa" else [])
+                        yield parcel
+
+                with patch.object(Store, "parcels", watched):
+                    done = exchange(ours, theirs)
+                if again and not is_plain:
+                    continue
+                assert [(one.device, one.log, type(one.why)) for one in done.left_out] == (
+                    [("aaa", ERASURES, Misplaced)] if misplaced else []
+                )
+                assert not again or not noted or (sent == [] and done.size == 0)
+                told = [str(one.why) for one in done.left_out if noted]
+                assert not is_plain or [str(one.why) for one in erasures_left_out(ours.vault)] == told
+        assert reads(laptop, own_at) == [b"its first\n", None if place is not None else b"SECRET\n", b"its last\n"]
+        offers = [tail.data for one in offered(eve, clean) if isinstance(one, tuple) for tail in one[1].tails]
+        assert not is_plain or offers == ([lie] if misplaced else [])
+        for store in (laptop, clean):
+            taken_in = {*store.said("aaa", ERASURES)}
+            assert taken_in == {*said_by_aaa} - ({lie} if misplaced and (is_plain or lie not in taken_in) else set())
 
         now = goes_on()
         texts = [one.data for one in was]
         texts += [one.data for one in list(vault.lines(now))[len(was) :]]
         assert len(texts) >= len(was) + 3 and None not in texts and not any(b"\0" in (text or b"") for text in texts)
-        here = gone if misplaced else gone | taken
+        here = gone if misplaced and not twin else gone | taken
         assert reads(laptop, now) == [None if i in here else text for i, text in enumerate(texts)]
         assert not push(laptop, hub).left_out and not pull(new, hub).left_out
         for store in (hub, new):
             assert reads(store, now) == [None if i in gone | taken else text for i, text in enumerate(texts)]
+
+        # What was held against another text than is there now is asked for, and offered, again.
+        shutil.rmtree(Path(tmp, "clean"))
+        laptop.forget("laptop", laptop.logs_of("laptop")[now.source])
+        for exchange, ours, theirs in ((push, eve, clean), (pull, laptop, hub)):
+            assert not exchange(ours, theirs).left_out and not [*erasures_left_out(ours.vault)]
+        assert {*clean.said("aaa", ERASURES)} == {*laptop.said("aaa", ERASURES)} == {*said_by_aaa}
 
 
 _FOREIGN_STEPS = st.one_of(

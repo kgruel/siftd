@@ -110,7 +110,12 @@ class TooLarge(ExchangeError):
 
 class Misplaced(ExchangeError):
     """An erasure gives other bytes for its lines than they have. It harms no vault that has the text; but one that is
-    sent what was left of it has nothing else to go by."""
+    sent what was left of it has nothing else to go by. It is left out by itself: ``lines`` names each that is one, by
+    its sha256."""
+
+    def __init__(self, said: str, lines: Iterable[str] = ()) -> None:
+        super().__init__(said)
+        self.lines = frozenset(lines)
 
 
 class Diverged(ExchangeError):
@@ -171,7 +176,7 @@ class Parcel:
 
 
 class LeftOut(NamedTuple):
-    """A log that could not be sent or taken in, while the others were."""
+    """A log that could not be sent or taken in, while the others were; or some lines of it (:class:`Misplaced`)."""
 
     device: str
     log: str
@@ -195,6 +200,7 @@ class Moved:
     not_erased: int = 0
     #: The erasures by which something went that was here, each with the device on which it was recorded.
     erased: tuple[tuple[str, bytes], ...] = ()
+    refused: tuple[tuple[str, bytes], ...] = ()  # erasures that the other side did not take: Misplaced
 
     @classmethod
     def of(cls, device: str, parcel: Parcel, size: int) -> Moved:
@@ -208,6 +214,7 @@ class Moved:
             left_out=self.left_out + other.left_out,
             logs=self.logs | other.logs,
             erasures=self.erasures + other.erasures,
+            refused=self.refused + other.refused,
         )
 
     @property
@@ -612,6 +619,11 @@ class Store:
         """The lines of a log about every session."""
         return _lines(self._read(device, log))
 
+    def heard(self, device: str, log: str) -> list[bytes]:
+        """The lines of such a log that are here, and those that were not taken in (:class:`Misplaced`)."""
+        refused = _refused_here(self.vault) if log == ERASURES else ()
+        return self.said(device, log) + [line for of, line in refused if of == device]
+
     def parcels(self, device: str, theirs: Mapping[str, Held], names: Iterable[str] | None = None) -> Iterator[Parcel]:
         """What a store that holds ``theirs`` of ``device`` lacks: of every log, or of those in ``names``.
 
@@ -744,7 +756,7 @@ class Store:
         for tail, (path, *_) in paths:
             if path.is_dir() or any(map(Path.is_file, path.parents)):
                 raise ExchangeError(f"{device}: {tail.log} cannot be kept beside the logs that are here")
-        self._check(parcel)
+        self._check(device, parcel)
         for tail, kept in paths:
             if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
                 raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
@@ -802,15 +814,15 @@ class Store:
         tails = []
         for tail in parcel.tails:
             if tail.log in _ABOUT_ALL:
-                here = set(self.said(device, tail.log))
+                here = set(self.heard(device, tail.log))
                 tail = replace(tail, data=b"".join(line for line in _lines(tail.data) if line not in here))
             if tail.data:
                 tails.append(tail)
         return Parcel(tuple(tails))
 
-    def _check(self, parcel: Parcel) -> None:
-        """Refuse a tag or an erasure that the readers of these logs would trip over, for they read them whole; and an
-        erasure that gives other bytes for its lines than they have here (:class:`Misplaced`)."""
+    def _check(self, device: str, parcel: Parcel) -> None:
+        """Refuse a tag or an erasure that the readers of these logs would trip over, for they read them whole; and
+        each erasure that gives other bytes for its lines than they have here (:class:`Misplaced`)."""
         for tail in parcel.tails:
             if tail.log not in _ABOUT_ALL:
                 continue
@@ -828,15 +840,11 @@ class Store:
                     (scratch.root / "devices" / "check" / ERASURES).write_bytes(tail.data)
                     scratch.settle()  # reads every record as a vault does
                     here = Reader(self.vault) if (self.vault / "vault.json").is_file() else scratch
-                    misplaced = here.misplaced(
-                        (Span(at, record["lines"]), record["first_byte"], record["bytes"])
-                        for record in records
-                        if "erase" in record and (at := _erased(record)).line is not None
-                    )
+                    misplaced = _misplaced_in(here, ((device, line) for line in _lines(tail.data)))
             except (*_MISSHAPEN, VaultError) as exc:
                 raise ExchangeError(f"{tail.log}: a record is not one siftd writes") from exc
             if misplaced:
-                raise Misplaced(f"{tail.log}: it gives other bytes for {misplaced[0].at} than are there")
+                raise _misplaced(device, [line for _, line in misplaced], self.device)
 
     def _told(self, device: str, parcel: Parcel, trial: Vault) -> list[_Told]:
         """What the sessions' logs in ``parcel`` say anew, generation by generation, and they in the vault for a
@@ -1086,12 +1094,14 @@ class _AsItStands(Mapping[str, Held]):
     def __getitem__(self, log: str) -> Held:
         if (told := self._instead(log)) is not None:
             return told
-        if data := self._store._read(self._device, log):
+        heard = self._store.heard(self._device, log) if log == ERASURES else [self._store._read(self._device, log)]
+        if data := b"".join(heard):
             return Held.of(data, log)
         raise KeyError(log)
 
     def __iter__(self) -> Iterator[str]:
-        return (log for log, _ in self._store._logs(self._device))
+        there = {log: None for log, _ in self._store._logs(self._device)}
+        return iter({ERASURES: None, **there} if self._store.heard(self._device, ERASURES) else there)
 
     def __len__(self) -> int:
         return sum(1 for _ in self)
@@ -1152,8 +1162,124 @@ def _append(tail: Tail, kept: list[Path]) -> bool:
         return bool(new)
 
 
+def _misplaced_in(here: Reader, erasures: Iterable[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """Those of ``erasures``, lines in the log of a device, that are :class:`Misplaced` by what is ``here``."""
+    said = ((one, json.loads(one[1])) for one in erasures)
+    spans = [
+        (one, Span(at, record["lines"]), record["first_byte"], record["bytes"])
+        for one, record in said
+        if "erase" in record and (at := _erased(record)).line is not None
+    ]
+    # The very ones that were given: another record may name the same lines, with their bytes.
+    found = {id(span) for span in here.misplaced((span, at, size) for _, span, at, size in spans)}
+    return [one for one, span, *_ in spans if id(span) in found]
+
+
+def _misplaced(device: str, lines: list[bytes], by: str) -> Misplaced:
+    """That these ``lines`` of an erasure log are left out, as they are misplaced on the side that writes as ``by``."""
+    first, there = _erased(json.loads(lines[0])), f"on {by}" if by else "here"
+    if len(lines) == 1:
+        said = f"an erasure in the name of {device} gives other bytes for {first} than are {there}"
+    else:
+        said = f"{len(lines):,} erasures in the name of {device} give other bytes than are {there}, one for {first}"
+    return Misplaced(said, map(_name_of, lines))
+
+
+def _name_of(line: bytes) -> str:
+    return hashlib.sha256(line).hexdigest()
+
+
+#: Beside a vault: the erasures that exchanges left out as :class:`Misplaced`, each with whose log it is in, by the name
+#: of the server that did not take them, or "" where this vault did not. An exchange reads there what it need not ask
+#: for again. Without the file it asks once more: so no backup holds it, and what does not fit is asked for each time.
+REFUSED = "refused.json"
+MAX_REFUSED = 1 << 24
+
+
+def _refused_by(vault: Path) -> dict[str, list[tuple[str, bytes]]]:
+    try:
+        noted = json.loads((beside(vault) / REFUSED).read_bytes())
+        return {by: [(of, line.encode("utf-8", "surrogateescape")) for of, line in noted[by]] for by in noted}
+    except (FileNotFoundError, *_MISSHAPEN):
+        return {}
+
+
+def _refused_here(vault: Path) -> list[tuple[str, bytes]]:
+    """Those that this vault did not take, and would not take now: another copy may have come in the place of the text
+    that they were held against (:meth:`_FromOne._give_way`), and they after it."""
+    if not (noted := _refused_by(vault).get("")):
+        return []
+    logs = {device: vault / "devices" / device / ERASURES for device, _ in noted}
+    said = {(of, line) for of, log in logs.items() if log.is_file() for line in _lines(whole_lines(log.read_bytes()))}
+    return _misplaced_in(Reader(vault), (one for one in noted if one not in said))
+
+
+def _note_refused(vault: Path, by: str, refused: Iterable[tuple[str, bytes]]) -> None:
+    """Have ``refused``, from now on, be all that ``by`` did not take."""
+    some, size = list[tuple[str, bytes]](), 0
+    for device, line in refused:
+        if (size := size + len(line)) <= MAX_REFUSED:
+            some.append((device, line))
+    if some == _refused_by(vault).get(by, []):
+        return
+    noted = {**_refused_by(vault), by: some}
+    said = {by: [(of, line.decode("utf-8", "surrogateescape")) for of, line in noted[by]] for by in noted}
+    (folder := beside(vault)).mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(dir=folder, prefix=".tmp-")
+    with os.fdopen(fd, "w") as file:
+        json.dump(said, file)
+    os.replace(name, folder / REFUSED)
+
+
+def erasures_left_out(vault: Path) -> Iterator[LeftOut]:
+    """The erasures that were not taken into ``vault``, or by a server that it was pushed to last, for ``siftd doctor``:
+    those in the name of a device in one."""
+    for by, refused in {**_refused_by(vault), "": _refused_here(vault)}.items():
+        yield from _left_out(by, refused)
+
+
+def _left_out(by: str, refused: Iterable[tuple[str, bytes]]) -> Iterator[LeftOut]:
+    lines: dict[str, list[bytes]] = {}
+    for device, line in refused:
+        lines.setdefault(device, []).append(line)
+    return (LeftOut(device, ERASURES, _misplaced(device, said, by)) for device, said in lines.items())
+
+
+def _without(parcel: Parcel, lines: Container[str]) -> tuple[Parcel, list[bytes]]:
+    """``parcel`` without the erasures that these are the names of, and those."""
+    tails, out = [], list[bytes]()
+    for tail in parcel.tails:
+        if tail.log == ERASURES:
+            said = _lines(tail.data)
+            out += [line for line in said if _name_of(line) in lines]
+            tail = replace(tail, data=b"".join(line for line in said if _name_of(line) not in lines))
+        if tail.data:
+            tails.append(tail)
+    return Parcel(tuple(tails)), out
+
+
 def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
-    """Hand ``parcel`` over, chunks first. If a log in it cannot be taken in, the others still are."""
+    """Hand ``parcel`` over. If a log in it cannot be taken in, the others still are; and of the erasures in it all
+    those that are not :class:`Misplaced`."""
+    moved = Moved()
+    while parcel.tails:
+        try:
+            return moved + _hand_over(device, parcel, of, to)
+        except (Unexplained, TooLarge, Misplaced) as exc:
+            rest, refused = _without(parcel, exc.lines) if isinstance(exc, Misplaced) else (parcel, [])
+            if refused:
+                parcel, moved = rest, moved + Moved(refused=tuple((device, line) for line in refused))
+                continue
+            if len(parcel.tails) > 1:
+                return moved + _deliver_all(((device, Parcel((tail,))) for tail in parcel.tails), of, to)
+            log = parcel.tails[0].log
+            why = Damaged(f"{device}: a part of {log} is damaged: {exc}") if isinstance(exc, Damaged) else exc
+            return moved + Moved(left_out=(LeftOut(device, log, why),))
+    return moved
+
+
+def _hand_over(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
+    """Send ``parcel``, chunks first."""
     sent = sum(len(tail.data) for tail in parcel.tails)
 
     def counted(chunks: Iterable[tuple[str, bytes]]) -> Iterator[tuple[str, bytes]]:
@@ -1162,19 +1288,12 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
             sent += len(packed)
             yield sha, packed
 
-    try:
-        for _ in range(_STAGED_AGAIN + 1):
-            if not (lacking := to.receive(device, parcel)):
-                return Moved.of(device, parcel, sent)
-            for some in itertools.batched(lacking, _PARCEL_CHUNKS):
-                to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
-        raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
-    except (Unexplained, TooLarge, Misplaced) as exc:
-        if len(parcel.tails) == 1:
-            log = parcel.tails[0].log
-            why = Damaged(f"{device}: a part of {log} is damaged: {exc}") if isinstance(exc, Damaged) else exc
-            return Moved(left_out=(LeftOut(device, log, why),))
-        return _deliver_all(((device, Parcel((tail,))) for tail in parcel.tails), of, to)
+    for _ in range(_STAGED_AGAIN + 1):
+        if not (lacking := to.receive(device, parcel)):
+            return Moved.of(device, parcel, sent)
+        for some in itertools.batched(lacking, _PARCEL_CHUNKS):
+            to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
+    raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
 
 
 def _deliver_all(parcels: Iterable[tuple[str, Parcel] | LeftOut], of: Side, to: Side) -> Moved:
@@ -1194,7 +1313,9 @@ def _deliver_all(parcels: Iterable[tuple[str, Parcel] | LeftOut], of: Side, to: 
 def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
     """Send what ``theirs`` lacks of this machine's own captures and tags, all of them or the ``chosen`` ones, and of
     every erasure that this machine knows of (:func:`offered`)."""
-    return _deliver_all(offered(ours, theirs, chosen), ours, theirs)
+    moved = _deliver_all(offered(ours, theirs, chosen), ours, theirs)
+    _note_refused(ours.vault, by := normalize_device(theirs.device), moved.refused)
+    return replace(moved, left_out=(*moved.left_out, *_left_out(by, moved.refused)))
 
 
 def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator[tuple[str, Parcel] | LeftOut]:
@@ -1218,6 +1339,7 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     named = {me, *theirs.devices()}
     held = cache(lambda device: theirs.held(device) if device in named else {})
     noted = {source for device, source in received_logs(ours.vault) if device == me}
+    refused = {*_refused_by(ours.vault).get(normalize_device(theirs.device), ())}
 
     def own(logs: Mapping[str, Held]) -> dict[str, Held]:
         """Those of ``logs`` that are the sessions of this machine, and here as it captured them."""
@@ -1272,11 +1394,14 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     def unsaid(device: str, log: str, is_for_them: Callable[[bytes], bool]) -> Iterator[tuple[str, Parcel]]:
         """The lines of a log about every session that are for the other side and that it lacks. Of what it wrote itself
         it lacks some when it was put back from an older backup: this machine says that again, under its own name. But
-        what is here as the word of a server for some projects, that may have in anybody's name (:class:`_FromOne`)."""
-        lines = [line for line in ours.said(device, log) if is_for_them(line)]
-        if lines and Held.of(b"".join(lines), log) != held(device).get(log):
+        what is here as the word of a server for some projects, that may have in anybody's name (:class:`_FromOne`).
+        It is offered again what it did not take, and only that where it holds the rest."""
+        lines, there = [line for line in ours.said(device, log) if is_for_them(line)], held(device).get(log, _NOTHING)
+        if lines and Held.of(b"".join(lines), log) != there:
             says, asked = (me, named) if device == theirs.device else (device, {device})
-            known = {line for name in asked if log in held(name) for line in said_there(name).get(log, ())}
+            known = {line for line in lines if (says, line) not in refused}
+            if Held.of(b"".join(known), log) != there:
+                known = {line for name in asked if log in held(name) for line in said_there(name).get(log, ())}
             for tail in _cut(log, b"".join(line for line in lines if line not in known)):
                 yield says, Parcel((tail,))
 
@@ -1424,7 +1549,7 @@ class _FromOne:
         """The lines of a log about every session that are here of ``device``, or as the words of a server that is not
         to speak for it."""
         whose = {device} if self._some is None else {device, self._them}
-        return {line for at in whose for line in self._ours.said(at, log)}
+        return {line for at in whose for line in self._ours.heard(at, log)}
 
     def _say_what_goes(self, device: str, line: bytes, at: Address, record: dict) -> None:
         """Keep an erasure of what is here, and is not erased by another record already."""
@@ -1497,11 +1622,14 @@ def pull(ours: Store, theirs: Side, *, sent_some: str | None = None) -> Moved:
     if any(isinstance(left.why, Unexplained) for left in moved.left_out):
         moved = replace(moved, left_out=()) + _deliver_all(of_them.parcels(), theirs, ours)
     not_taken = {(left.device, left.log) for left in moved.left_out}
+    refused = dict.fromkeys((*_refused_here(ours.vault), *moved.refused))
+    _note_refused(ours.vault, "", refused)
     return replace(
         moved,
+        left_out=(*moved.left_out, *_left_out("", refused)),
         not_heard=len(of_them.not_heard),
         in_our_name=len(of_them.in_our_name),
         not_theirs=len(of_them.not_theirs),
         not_erased=len(of_them.not_erased),
-        erased=tuple((on, line) for on, line in of_them.erased if (on, ERASURES) not in not_taken),
+        erased=tuple(one for one in of_them.erased if (one[0], ERASURES) not in not_taken and one not in refused),
     )
