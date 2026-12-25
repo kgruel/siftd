@@ -1447,11 +1447,10 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     @rule(name=st.sampled_from([*_SPOKES, "hub"]), project=st.sampled_from(["open", "secret", None]))
     def an_agent_says_a_project(self, name: str, project: str | None) -> None:
-        """Of the session that both have. Whatever it says, work is sent no more than it was."""
-        at, was = self._now(), self._is_open(name)
+        """Of the session that all have. Every machine hears of it, and work does not."""
+        at = self._now()
         for word in (None, project)[: 1 + bool(project)]:
             self._say(name, AnnotationEvent.placing(f"session:{_OPEN}", word, at=at, by=name, by_agent=True))
-        assert was or not self._is_open(name) or project is None
 
     def _now(self) -> str:
         self.clock += 1
@@ -1569,10 +1568,10 @@ class ExchangeMachine(RuleBasedStateMachine):
         said = [line for by, line in self.lines if by in _SPOKES]
         for_it = {project_ref("open"), *([f"session:{_OPEN}"] if open_ else [])}
         assert {line for line in said if line.tag is not None and line.target in for_it} <= at_work
-        for by_agents in (False, True):
-            now = fold_annotations(said, by_agents=by_agents)
-            for key, line in fold_annotations(at_work, by_agents=by_agents).items():
-                assert line.project is None or now[key] == line
+        assert not any(line.by_agent for line in at_work)
+        now = fold_annotations(said)
+        for key, line in fold_annotations(at_work).items():
+            assert line.project is None or now[key] == line
 
     def _rows_go_with_the_conversation(self, hub: Reader, unsure: set[Address]) -> None:
         """Where all that a machine has of it is erased, no machine keeps any rows of it; where it is erased in part, or
@@ -1697,10 +1696,10 @@ def _moved(target: str) -> list[tuple[Any, ...]]:
 @settings(max_examples=200, deadline=None)
 def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(steps: list[tuple[Any, ...]]) -> None:
     """Two machines hold three conversations and say of them, and of what they ran in, which project they are in, or an
-    agent does of a conversation; they
-    exchange that with a hub, and push to a server that is sent the project called open. Every line there is about a
-    conversation that was known to be of that project when it came, or about what that ran in, and names no other. All
-    such lines of a machine are there once it has pushed, and none is in effect there that it has taken back."""
+    agent does of a conversation; they exchange that with a hub, and push to a server that is sent the project called
+    open. Every line there is about a conversation that was known to be of that project when it came, or about what that
+    ran in, and names no other. All such lines of a machine are there once it has pushed, and none is in effect there
+    that it has taken back. What agents say is not there, and nothing is there for it."""
     ran = {
         session_id(ref): Facts(
             **{"ref": ref, "harness": "claude_code", "external_id": sid, "sid": sid, "device": "laptop"},
@@ -1740,7 +1739,7 @@ def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(ste
                 placed = place_all(ran, Said.of(events), lambda _sids: {})
                 conversations = {
                     one.ref: OwnConversation(
-                        placed[sid], one.folder, one.remote, frozenset(places_over(one.folder, None, one.remote))
+                        placed[sid], "", one.folder, one.remote, frozenset(places_over(one.folder, None, one.remote))
                     )
                     for sid, one in ran.items()
                 }
@@ -1755,12 +1754,13 @@ def test_a_server_for_one_project_hears_no_other_name_and_what_is_taken_back(ste
                 assert {line.project for line in there} <= {"open", None}
                 assert {line.target for line in there} <= may_hear
                 own = {line for line in events if line.by == name}
-                assert {line for line in own if line.target in hears and line.project in (None, "open")} <= {*there}
-                for by_agents in (False, True):
-                    now = fold_annotations(events, by_agents=by_agents)
-                    for key, line in fold_annotations(there, by_agents=by_agents).items():
-                        if line.project is not None and line in events and now[key] in own:
-                            assert now[key].project == "open", "it goes on by what was taken back"
+                for_it = {line for line in own if line.target in hears and line.project in (None, "open")}
+                assert {line for line in for_it if not line.by_agent} <= {*there}
+                assert not any(line.by_agent for line in there)
+                now = fold_annotations(events)
+                for key, line in fold_annotations(there).items():
+                    if line.project is not None and line in events and now[key] in own:
+                        assert now[key].project == "open", "it goes on by what was taken back"
 
 
 @pytest.mark.parametrize("lines", [0, 2], ids=["names alone", "a log that goes on"])

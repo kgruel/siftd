@@ -71,6 +71,12 @@ def _normalize(data: Any) -> Any:
     return data
 
 
+def on_one_line(text: str, most: int) -> str:
+    """At most so much of what somebody wrote, elsewhere too, as it can stand in a line on a terminal."""
+    line = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+    return line if len(line) <= most else f"{line[: most - 1]}…"
+
+
 def render_json(data: Any, *, indent: int | None = 2) -> str:
     """Render an op answer or payload as formatted UTF-8 JSON."""
     return json.dumps(_normalize(data), indent=indent, ensure_ascii=False, allow_nan=False)

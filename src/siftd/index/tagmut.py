@@ -36,7 +36,7 @@ from siftd.ids import parse_target, project_ref
 from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.placing import place_sessions, tags_of_projects, told_of
-from siftd.index.projects import Placed, Said
+from siftd.index.projects import BY_A_PERSON, KNOWN, Placed, Said
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
     EntityTagOp,
@@ -400,6 +400,11 @@ def _placing(heard: _Heard, account: str | None, target: str, project: str | Non
     return _Word(account, target, projects=(None,) if project is None else (None, project), by_agent=by_agent)
 
 
+def _is_settled(row: sqlite3.Row, project: str) -> bool:
+    """Whether an agent has nothing to say of a conversation: a person has put it somewhere, or all know it already."""
+    return row["project_by"] in BY_A_PERSON or (row["project"] == project and row["project_by"] in KNOWN)
+
+
 def _found(conn: sqlite3.Connection, ids: Iterable[str], only_of: str | None) -> list[sqlite3.Row]:
     """The conversations that ``ids`` name, each once, or a refusal of them all."""
     rows: dict[str, sqlite3.Row] = {}
@@ -430,7 +435,8 @@ def say_project(
     of each before holds no more, and it is where it is without that.
 
     ``by_agent``: an agent says so, which it may of conversations alone. Where a person has put one of them, by itself
-    or with others, nothing is said of it; and what an agent takes back is what agents said.
+    or with others, or where it is known to be there already, nothing is said of it; and what an agent takes back is
+    what agents said.
 
     A conversation is found in the index by its id; ``own_ref`` is the whole reference of one of this machine's own
     instead, which need not be in there. A place is the reference of a folder or of a repository's address, with all
@@ -453,12 +459,11 @@ def say_project(
         about = [(row["owner"], str(row["canonical_ref"])) for row in rows]
         about += [(only_of, ref) for ref in (*([own_ref] if own_ref else ()), *places)]
         heard = logs.heard(dict.fromkeys(account for account, _ in about))
-        by_people = {str(row["canonical_ref"]) for row in rows if row["project_by"] in ("said", "place")}
+        settled = {str(row["canonical_ref"]) for row in rows if by_agent and project and _is_settled(row, project)}
         words = [
             word
             for account, ref in about
-            if not (by_agent and project is not None and ref in by_people)
-            and (word := _placing(heard, account, ref, project, by_agent=by_agent)) is not None
+            if ref not in settled and (word := _placing(heard, account, ref, project, by_agent=by_agent)) is not None
         ]
         moved = 0
         if words:

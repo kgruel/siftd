@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+import itertools
 from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
@@ -18,9 +18,10 @@ from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
-from siftd.surface.render import counted, render_json, sized
+from siftd.surface.render import counted, on_one_line, render_json, sized
 from siftd.surface.sync import Choice, Guess, Pulled, Pushed, pull_from, push_to
 
+_MOST_NAMED, _MOST_OF_A_TITLE = 20, 80  # conversations of a folder that are named, and characters of each
 _OWN = "what this machine itself captured and tagged"
 
 
@@ -278,15 +279,25 @@ def _said_of_erased(done: Pulled) -> list[str]:
 
 
 def _said_of_guesses(choice: Choice) -> list[str]:
+    """Each by its title, for a person to say yes to: an agent may have been talked into what it says of one."""
     if not choice.guesses:
         return []
     lines = ["Not to be sent, as it is a guess that they are of these projects:"]
     for (project, by), found in sorted(_together(choice.guesses).items()):
         lines.append(f"  {project}: {_conversations(len(found))}, {KNOWN_BY[by]}")
-        folders = Counter(guess.folder for guess in found if guess.folder)
-        lines += [f"    {count:,} in {folder}" for folder, count in sorted(folders.items())]
-    lines.append("`siftd project NAME --folder PATH` says it of all in a folder, and `siftd project NAME ID` of one")
+        for folder, there in itertools.groupby(sorted(found, key=_folder_and_title), key=lambda guess: guess.folder):
+            named = [f"      {guess.id}  {on_one_line(guess.title, _MOST_OF_A_TITLE)}" for guess in there]
+            lines += [f"    {folder or 'in no folder'}", *named[:_MOST_NAMED]]
+            if (more := len(named) - _MOST_NAMED) > 0:
+                lines.append(f"      and {more:,} more: --json names them all")
+    lines.append(
+        "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
+    )
     return lines
+
+
+def _folder_and_title(guess: Guess) -> tuple[str, str]:
+    return guess.folder or "", guess.title
 
 
 def _together(guesses: Iterable[Guess]) -> dict[tuple[str, str], list[Guess]]:

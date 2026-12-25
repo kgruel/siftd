@@ -81,6 +81,7 @@ from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
 from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
+from siftd.surface.projects import say_project_by_agent
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -2293,6 +2294,58 @@ def test_siftd_project_lists_the_projects_and_says_what_is_in_them(
         code, out, err = _siftd(*argv, *data)
         assert (code, out) == (status, "") and says in err and err.count("\n") == 1, (argv, err)
     assert {path: path.read_bytes() for path in logged} == logged
+
+
+def test_an_agent_says_where_a_conversation_is_and_a_person_has_the_last_word(tmp_path: Path) -> None:
+    """What an agent says over MCP stands wherever the project is shown, as a guess. It writes nothing that changes
+    nothing, puts nothing where a person has put something else, and a person takes it back with their own word."""
+    paths = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    data = [f"{flag}={tmp_path / name}" for flag, name in (paths | {"--legacy-db": "old.db"}).items()]
+    ctx = replace(_ctx(tmp_path), annotations_dir=tmp_path / "tags", legacy_db=None)
+
+    def person(*argv: str) -> None:
+        assert _siftd("project", *argv, "--json", *data)[0] == 0
+
+    def agent(sid: str, project: str | None) -> tuple[int, str | None, str | None, list[str]]:
+        told = say_project_by_agent(ctx, named[sid], project)
+        (one,) = told.data["conversations"]
+        return told.data["changed"], one["project"], one["project_by"], [note.kind for note in told.remainder]
+
+    def lines() -> list[dict[str, Any]]:
+        return [json.loads(line) for log in (tmp_path / "tags").glob("*.jsonl") for line in log.open()]
+
+    named = {sid: session_id(session_ref("claude_code", sid)) for sid in ("kit", "lone")}
+    for sid, folder in (("kit", "/w/kit"), ("lone", "/notes/lone")):
+        log = tmp_path / f"{sid}.jsonl"
+        said = {"type": "user", "uuid": "u1", "timestamp": "2026-12-08T13:00:01Z", "cwd": folder}
+        said |= {"gitBranch": "main"} if sid == "kit" else {}
+        log.write_text(json.dumps(said | {"message": {"role": "user", "content": "Hold the lock"}}) + "\n")
+        assert _siftd("capture", "--path", str(log), "--force", *data)[0] == 0
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
+
+    assert agent("kit", "kit") == (0, "kit", "repository", []) and lines() == []  # it is known, and stays so
+    assert agent("lone", "kit") == (1, "kit", "agent", [])
+    assert agent("lone", "kit") == (0, "kit", "agent", []) and len(lines()) == 2
+    assert {line["edge"] for line in lines()} == {f"edge:placed-by-agent:{session_ref('claude_code', 'lone')}"}
+    shown = _siftd("show", named["lone"], *data)[1]
+    assert "Project: kit (an agent said it; not sent to a server for this project)" in shown
+    assert "1 said by an agent, and by no person" in _siftd("project", "kit", *data)[1]
+    assert agent("kit", "home") == (1, "home", "agent", [])
+    assert agent("kit", None) == (1, "kit", "repository", []) and agent("kit", None)[0] == 0
+
+    person("home", named["lone"])
+    person("work", "--folder", "/w")
+    said = lines()
+    for project in ("kit", None):
+        assert agent("lone", project) == (0, "home", "said", ["said-by-a-person"])
+        assert agent("kit", project) == (0, "work", "place", ["said-by-a-person"])
+    assert lines() == said
+    person("--forget", named["lone"], "--folder", "/w")
+    assert agent("lone", None) == (0, "lone", "folder", [])  # what it had said before is gone with that
+    with pytest.raises(FileNotFoundError):
+        say_project_by_agent(ctx, "s_nobody", "home")
+    with pytest.raises(ValueError, match="project"):
+        say_project_by_agent(ctx, named["kit"], "a\nb")
 
 
 def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(

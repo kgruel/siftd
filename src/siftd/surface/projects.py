@@ -14,7 +14,7 @@ from faceplate import Answer, BadInput, NotFound, Remainder
 
 from siftd.ids import folder_ref, repository_ref
 from siftd.index import tagmut
-from siftd.index.projects import KNOWN
+from siftd.index.projects import BY_A_PERSON, KNOWN
 from siftd.index.query import list_projects
 from siftd.surface.current import current_session
 
@@ -32,7 +32,6 @@ KNOWN_BY: Mapping[str, str] = {
     "folder": "guessed by their folder, of which no log says that it is a repository",
     "elsewhere": "by what another machine's copy or a server says",
 }
-_BY_A_PERSON = ("said", "place")
 _NOT_INDEXED = "it is not all in the index yet; the next 'siftd ingest' brings it there"
 
 
@@ -123,7 +122,7 @@ def say_project_by_agent(ctx: CallContext, conversation: str, project: str | Non
     )
     notes = [] if data["indexed"] else [Remainder(kind="not-indexed", note=_NOT_INDEXED)]
     for one in data["conversations"]:
-        if one["project_by"] in _BY_A_PERSON and one["project"] != project:
+        if one["project_by"] in BY_A_PERSON and one["project"] != project:
             note = f"it stays in {one['project']} ({why_there(one)}): a person said so, and only a person changes that"
             notes.append(Remainder(kind="said-by-a-person", note=note))
     return Answer(data={**data, "about": 1, "folders": 0, "repositories": 0}, remainder=tuple(notes))

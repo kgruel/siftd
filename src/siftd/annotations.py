@@ -128,11 +128,15 @@ class AnnotationEvent:
         edge = raw.get("edge")
         if edge is None and tag is None:
             raise ValueError("a line that says a project has an edge, which tells a person's word from an agent's")
-        by_agent = isinstance(edge, str) and edge.startswith("edge:placed-by-agent:")
-        ev = cls(target=target, tag=tag, state=lit_state, at=at, by=by, project=project, by_agent=by_agent)
+        ev = cls(target, tag, lit_state, at, by, project, by_agent=is_said_by_agent(raw))
         if edge is not None and edge != ev.edge:
             raise ValueError(f"annotation edge {edge!r} does not match {ev.edge!r}")
         return ev
+
+
+def is_said_by_agent(raw: Mapping[str, object]) -> bool:
+    """Whether a line says for an agent which project something is in."""
+    return isinstance(edge := raw.get("edge"), str) and edge.startswith("edge:placed-by-agent:")
 
 
 def of_another_kind(raw: Mapping[str, object]) -> str | None:

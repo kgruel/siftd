@@ -44,6 +44,7 @@ from siftd.index.lineage import SessionIdentity, build_identity_lookup, candidat
 By = Literal["said", "place", "agent", "repository", "sender", "files", "folder", "elsewhere"]
 #: By what a project is known. What is not known by one of these is held back from a server for named projects.
 KNOWN: frozenset[str] = frozenset({"said", "place", "repository"})
+BY_A_PERSON: frozenset[str] = frozenset({"said", "place"})
 
 # The places worktrees are kept: Claude Code's, inside the project; a `.worktrees` folder, a repository's own or one
 # beside the projects with a folder for each; subtask's, which spells the project's path with dashes; and Antigravity's.

@@ -23,7 +23,7 @@ from siftd.ids import imported_ref, parse_session_ref
 from siftd.index.query import Logged, logs_of_conversation
 from siftd.legacy.rows import still_in_old_database
 from siftd.paths import account_dirs
-from siftd.surface.render import counted
+from siftd.surface.render import counted, on_one_line
 
 _BY = re.compile(r'by ("(?:[^"\\]|\\.)*")(?:: (.*))?\Z', re.DOTALL)
 _MAX_REASON = 500
@@ -156,14 +156,9 @@ def _why_not(erasing: Sequence[Logged]) -> CannotErase | None:
     return None
 
 
-def _on_one_line(text: str) -> str:
-    """What somebody wrote, elsewhere too, as it can stand in a line on a terminal."""
-    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())[:_MAX_REASON]
-
-
 def _said(by: str | None, reason: str) -> str:
     """The reason as it is recorded. ``rawcask`` has no field for who erased, so it stands at the reason's head."""
-    reason = _on_one_line(reason)
+    reason = on_one_line(reason, _MAX_REASON)
     if by is None:
         return reason
     return f"by {json.dumps(by, ensure_ascii=False)}{f': {reason}' if reason else ''}"
@@ -173,8 +168,8 @@ def _who_and_why(reason: str) -> tuple[str | None, str]:
     """What :func:`_said` made one reason of. Another machine may have written anything there."""
     if said := _BY.match(reason):
         with contextlib.suppress(ValueError):
-            return _on_one_line(str(json.loads(said[1]))), _on_one_line(said[2] or "")
-    return None, _on_one_line(reason)
+            return on_one_line(str(json.loads(said[1])), _MAX_REASON), on_one_line(said[2] or "", _MAX_REASON)
+    return None, on_one_line(reason, _MAX_REASON)
 
 
 def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list[ErasedLog]:
@@ -203,7 +198,7 @@ def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list
             harness, sid = parse_session_ref(ref)
             source = f"{harness}/{encode_segment(sid)}"
         by, why = _who_and_why(reason)
-        one = ErasedLog(at.device, _on_one_line(source), on, by, why, part=is_left(at))
+        one = ErasedLog(at.device, on_one_line(source, _MAX_REASON), on, by, why, part=is_left(at))
         known = found.setdefault((at.device, source), one)
         if known.by is None and by is not None:
             found[at.device, source] = one
