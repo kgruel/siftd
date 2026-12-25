@@ -306,15 +306,12 @@ def annotation_edge_ref(target: str, tag: str) -> str:
     return f"edge:tagged:{target}:{tag}"
 
 
-def placement_edge_ref(target: str, *, by_agent: bool = False) -> str:
+def placement_edge_ref(target: str) -> str:
     """Canonical sln edge reference of the one project that a session, a folder or a repository is in:
-    ``edge:placed:<ref>``. What an agent says of a session is another edge: ``edge:placed-by-agent:<ref>``."""
-    kind, _ = parse_target(target)
-    if kind == "project":
+    ``edge:placed:<ref>``."""
+    if parse_target(target)[0] == "project":
         raise ValueError(f"a project is in no other: {target!r:.200}")
-    if by_agent and kind != "session":
-        raise ValueError(f"an agent says of a session which project it is in, and of nothing else: {target!r:.200}")
-    return f"edge:placed{'-by-agent' if by_agent else ''}:{target}"
+    return f"edge:placed:{target}"
 
 
 def capture_address_ref(device: str, source: str, generation: int, line: int) -> str:

@@ -556,7 +556,7 @@ def _said_lines(payload: Mapping[str, Any]) -> list[str]:
     else:
         lines = [f"In {project} now: {_about(payload)}" if changed else f"That was said to be in {project} already"]
     if changed and payload["indexed"]:
-        changes = "changes" if moved == 1 else "change"
+        changes = "change" if moved > 1 else "changes"
         lines.append(f"{_conversations(moved) if moved else 'No conversation'} {changes} project by that")
     for one in payload["conversations"]:
         lines.append(f"  {one['id'][:14]}: {_project_and_why(one) or 'in no project'}")

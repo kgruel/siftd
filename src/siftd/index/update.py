@@ -296,7 +296,7 @@ def require_stores(
             ).fetchall()
             of_projects = conn.execute(
                 "SELECT (SELECT COUNT(*) FROM project_lines WHERE owner IS NULL) + "
-                "(SELECT COUNT(*) FROM sessions WHERE owner IS NULL AND project_by IN ('said', 'agent') "
+                "(SELECT COUNT(*) FROM sessions WHERE owner IS NULL AND project_by = 'said' "
                 "AND project_at = canonical_ref)"
             ).fetchone()[0]
         made_from = json.loads(meta["build_stamp"])

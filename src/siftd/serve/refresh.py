@@ -11,9 +11,10 @@ So it is no part of an update, but a second process (:func:`siftd.index.update.m
 update comes next.
 
 This machine's logs are taken in by a clock: a third process captures them, and then an update is asked for, as for a
-push. So neither a push nor an erasure waits for the logs. The clock starts anew when that is done. While the machine
-sleeps it stands still: nothing piles up, and after it wakes the next run comes when the time that was left is over.
-Where somebody else runs an ingest too, at the same time, neither waits: whoever comes later finds little left to do.
+push. So no push waits for the logs, and an erasure for none but those of its conversation. The clock starts anew when
+that is done. While the machine sleeps it stands still: nothing piles up, and after it wakes the next run comes when the
+time that was left is over. Where somebody else runs an ingest too, at the same time, neither waits: whoever comes later
+finds little left to do.
 
 All of these are the siftd that is installed when they start. After an upgrade that is another one than runs here, and
 the index that it makes this one may be unable to read. So the server starts itself anew then (:class:`Replaced`).

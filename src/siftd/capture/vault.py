@@ -700,6 +700,34 @@ def capture_all(
     return results
 
 
+def capture_these(
+    vault: Vault, harness: Harness, paths: Iterable[Path], *, failed: list[NotCaptured]
+) -> list[CaptureResult]:
+    """:func:`capture_all` of these logs alone, with what was written to them just now."""
+    looked_for = [*paths]
+    these = replace(harness, discover=lambda _roots: iter(looked_for))
+    return capture_all(vault, harnesses=[these], force=True, failed=failed)
+
+
+def captured_from(vault: Vault, source: str) -> Path | None:
+    """The file that this machine captured ``source`` from, whether or not it is still there."""
+    return Path(bound) if (bound := _bound_path(vault, source)) else None
+
+
+def never_captured(vault: Vault, harness: Harness) -> Iterator[Path]:
+    """The logs of ``harness`` on this machine that the vault has nothing of."""
+    kept = vault.root / "devices" / vault.device / "sources"
+    for path in discover(harness):
+        if not any(noted.is_file() for noted in _may_be_kept_as(harness, path, kept).values()):
+            yield path
+
+
+def _may_be_kept_as(harness: Harness, path: Path, kept: Path) -> dict[str, Path]:
+    """Both names that the log at ``path`` may have in the vault, each with where that is noted among the ``kept``."""
+    base = primary_source_name(harness, path)
+    return {n: kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))}
+
+
 def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: str, *, now: float) -> tuple[int, int]:
     """How many logs of ``harnesses`` (:func:`siftd.config.harnesses`) say more than the vault has of them and wait
     only to be captured, and how many are being written still, whose end, or all if there is little yet, a capture
@@ -711,8 +739,7 @@ def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: st
     waiting = running = 0
     for harness in harnesses:
         for path in discover(harness):
-            base = primary_source_name(harness, path)
-            named = {n: kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))}
+            named = _may_be_kept_as(harness, path, kept)
             try:
                 log = path.stat()
                 captured = {n: m.stat().st_mtime for n, m in named.items() if m.is_file()}
@@ -720,7 +747,7 @@ def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: st
                 continue
             if not log.st_size or log.st_mtime + IDLE_AFTER <= max(captured.values(), default=0.0):
                 continue
-            if captured and written_anew(base):
+            if captured and written_anew(primary_source_name(harness, path)):
                 with contextlib.suppress(VaultError, OSError):  # an ingest meets that and says so
                     if all(_is_erased(Reader(vault_dir), Address(device, name)) for name in captured):
                         continue
@@ -1495,6 +1522,12 @@ def _named_by_log(source: str) -> set[str]:
         with contextlib.suppress(ValueError):
             refs.add(session_ref(harness, canonical_sid(harness, unquote(sid))))
     return refs
+
+
+def conversation_named(source: str) -> str:
+    """The conversation that a log is about by its name alone, by reference, or that name where it makes none. Several
+    may be about one: its copies, and what was imported of it from ``siftd.db``."""
+    return imported_ref(source) or min(_named_by_log(source), key=lambda ref: len(ref), default=source)
 
 
 def has_erasures(vault_dir: Path) -> bool:

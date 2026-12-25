@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Collection
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -23,7 +24,7 @@ from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
 from litestar.static_files import create_static_files_router
 
-from siftd.config import device_name
+from siftd.config import device_name, harnesses
 from siftd.index import IndexBusyError, IndexUnavailableError, NewerIndexError, SearchEmbedder
 from siftd.index.query import AmbiguousPrefixError
 from siftd.paths import accounts_dir as default_accounts_dir
@@ -361,6 +362,7 @@ def create_app(
             "turns": Provide(_const(Turns())),
             "incoming": Provide(_const(incoming)),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
+            "own_harnesses": Provide(_const(partial(harnesses, config_path))),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
             "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),
         },

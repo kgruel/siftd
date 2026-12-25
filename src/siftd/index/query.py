@@ -19,7 +19,7 @@ from rawcask import Reader
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
-from siftd.capture.vault import erased_from, last_kept, received_logs
+from siftd.capture.vault import conversation_named, erased_from, last_kept, received_logs
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
@@ -1262,6 +1262,28 @@ def _given_by(received: Mapping[tuple[str, str], str], sources: Mapping[str, Any
     return given_by
 
 
+def _noted(conn: sqlite3.Connection) -> dict[str, Any]:
+    """What the index noted of the logs of this machine's own store."""
+    record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
+    if (state := parse_inc_state(str(record[0]) if record else None)) is None:
+        raise IndexUnavailableError(_UNNOTED)
+    return state
+
+
+def conversations_in(index_path: Path, logs: Collection[tuple[str, str]]) -> frozenset[str]:
+    """The conversations that are in ``logs``, each of these by its device and its source: as the index has read it, and
+    of one that it has not read, the one that it is named after."""
+    sources: Mapping[str, Any] = {}
+    with contextlib.suppress(IndexUnavailableError, IndexBusyError), ro_connection(index_path) as conn:
+        sources = _noted(conn)["sources"]
+    found: set[str] = set()
+    for device, source in logs:
+        read = sources.get(source_key(device, source))
+        refs = decode_source_entry(source, read).refs if read is not None else ()
+        found.update(refs or (conversation_named(source),))
+    return frozenset(found)
+
+
 def captured_logs(
     index_path: Path, vault_dir: Path, annotations_dir: Path, device: str
 ) -> tuple[list[CapturedLog], dict[str, OwnConversation]]:
@@ -1273,9 +1295,7 @@ def captured_logs(
     """
     said, received = Said.of(tag_events(None, annotations_dir, (), server=device)), received_logs(vault_dir)
     with ro_connection(index_path) as conn:
-        record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
-        if (state := parse_inc_state(str(record[0]) if record else None)) is None:
-            raise IndexUnavailableError(_UNNOTED)
+        state = _noted(conn)
         facts = facts_of(conn, None, device=device)
         given_by = _given_by(received, state["sources"])
         places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))

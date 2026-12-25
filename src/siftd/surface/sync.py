@@ -7,11 +7,12 @@ back and counted. Its tags have no say in it, and neither has the server.
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
+from faceplate import Remainder
 from rawcask import normalize_device
 
 from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, holds_conversation, offered, pull, push
@@ -19,10 +20,10 @@ from siftd.capture.vault import received_logs
 from siftd.ids import session_id
 from siftd.index import require_stores
 from siftd.index.projects import KNOWN
-from siftd.index.query import CapturedLog, OwnConversation, captured_logs, damaged_logs
+from siftd.index.query import CapturedLog, OwnConversation, captured_logs, conversations_in, damaged_logs
 from siftd.keys import EVERYTHING
 from siftd.surface.erase import ErasedLog, erased_logs
-from siftd.surface.ops import CallContext
+from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.remote import Remote, RemoteError
 
 #: Harnesses that keep the sessions of every project in one file, a database.
@@ -60,13 +61,13 @@ class Choice:
     unread: int  # logs that hold something the index has not read
     mixed: int  # logs with sessions of these projects and of others
     guesses: tuple[Guess, ...]  # those that are kept from going by nothing else
-    in_none: int  # logs of a conversation that is in no project
+    in_none: int  # conversations that are in no project
 
 
 @dataclass(frozen=True)
 class Pushed:
     remote: str
-    sessions: int  # whose log grew on the server
+    sessions: int  # of which there is more on the server
     size: int  # bytes; of a dry run, those of the logs without the text they name
     left_out: tuple[LeftOut, ...]
     choice: Choice | None = None
@@ -78,7 +79,7 @@ class Pushed:
 @dataclass(frozen=True)
 class Pulled:
     remote: str
-    sessions: int
+    sessions: int  # of which there is more here
     size: int
     left_out: tuple[LeftOut, ...]
     erased: tuple[ErasedLog, ...] = ()  # conversations that were here, and went as they were erased elsewhere
@@ -89,6 +90,7 @@ class Pulled:
     not_theirs: int = 0  # sessions that it has more of
     # Nor does it erase what it was not sent.
     not_erased: int = 0
+    notes: tuple[Remainder, ...] = ()  # what there is to say of the index, which has it all now
 
 
 def choose(
@@ -107,8 +109,10 @@ def choose(
     still in it. The tags of a conversation go also where all that is here of it came from.
     """
     goes: set[tuple[str, str]] = set()
-    guesses: list[Guess] = []
-    unread = mixed = in_none = 0
+    going: set[str] = set()
+    guesses: dict[str, Guess] = {}  # each once, though what was imported from siftd.db is another log of it
+    in_none: set[str] = set()
+    unread = mixed = 0
     for log in logs:
         projects = {place.project for place in log.places}
         if log.source.partition("/")[0] in _EVERY_PROJECT_IN_ONE:
@@ -116,15 +120,17 @@ def choose(
         elif not log.current:
             unread += 1
         elif projects.isdisjoint(names):
-            in_none += None in projects
+            in_none |= {ref for ref, place in zip(log.refs, log.places) if place.project is None}
         elif not projects <= set(names):
             mixed += 1
         elif guessed := [(ref, place) for ref, place in zip(log.refs, log.places) if place.by not in KNOWN]:
             for ref, place in guessed:
                 one = conversations[ref]
-                guesses.append(Guess(session_id(ref), one.title, place.project or "", place.by or "", one.folder))
+                guess = Guess(session_id(ref), one.title, place.project or "", place.by or "", one.folder)
+                guesses.setdefault(ref, guess)
         else:
             goes.add((device, log.source))
+            going |= set(log.refs)
 
     of: dict[str, list[OwnConversation]] = defaultdict(list)
     refs = {ref for ref, one in conversations.items() if server in one.given_by}
@@ -151,19 +157,20 @@ def choose(
         unknown=tuple(name for name in names if all(one.place.project != name for one in conversations.values())),
         unread=unread,
         mixed=mixed,
-        guesses=tuple(guesses),
-        in_none=in_none,
+        guesses=tuple(guess for ref, guess in guesses.items() if ref not in going),
+        in_none=len(in_none),
     )
 
 
-def _not_own(ours: Store) -> dict[str, int]:
+def _not_own(ctx: CallContext, ours: Store) -> dict[str, int]:
     """How many conversations are here in this machine's name because a server says so that is sent some projects, by
     that server. Nobody is sent these (:func:`siftd.capture.exchange.offered`)."""
     here = ours.logs_of(ours.device) if (received := received_logs(ours.vault)) else {}
-    noted = (
-        received.get((ours.device, source)) for source, logs in here.items() for log in logs if holds_conversation(log)
-    )
-    return dict(sorted(Counter(server for server in noted if server).items()))
+    given: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for source, logs in here.items():
+        if (server := received.get((ours.device, source))) and any(map(holds_conversation, logs)):
+            given[server].add((ours.device, source))
+    return {server: len(conversations_in(ctx.index_path, logs)) for server, logs in sorted(given.items())}
 
 
 def own_store(ctx: CallContext) -> Store:
@@ -195,16 +202,18 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
                 moved += Moved.of(device, parcel, sum(len(tail.data) for tail in parcel.tails))
     else:
         moved = push(ours, side, chosen)
-    not_own = _not_own(ours) if remote.push == EVERYTHING else {}
-    return Pushed(
-        remote.name, moved.sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own=not_own
-    )
+    not_own = _not_own(ctx, ours) if remote.push == EVERYTHING else {}
+    sessions = len(conversations_in(ctx.index_path, moved.said_in))
+    return Pushed(remote.name, sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own=not_own)
 
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
-    """Take in what a server holds of whoever is signed in and this machine has not: a way to get a lost one back."""
+    """Take in what a server holds of whoever is signed in and this machine has not: a way to get a lost one back. The
+    index has it then, and also what an earlier pull brought and the index had missed."""
     require_stores(ctx.index_path, vault_dir=ctx.vault_dir)
     moved = pull(own_store(ctx), side, sent_some=None if remote.push == EVERYTHING else remote.name)
     erased = tuple(erased_logs(ctx.vault_dir, moved.erased))
     refused = moved.not_heard, moved.in_our_name, moved.not_theirs, moved.not_erased
-    return Pulled(remote.name, moved.sessions, moved.size, moved.left_out, erased, *refused)
+    notes = update_index_of(ctx)
+    sessions = len(conversations_in(ctx.index_path, moved.said_in))
+    return Pulled(remote.name, sessions, moved.size, moved.left_out, erased, *refused, notes)
