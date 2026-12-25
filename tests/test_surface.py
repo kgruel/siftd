@@ -5135,7 +5135,10 @@ def test_logs_are_those_of_the_harnesses_that_are_on_in_the_folders_they_are_tol
 
 
 _NO_SWITCH = (
-    st.integers() | st.floats(allow_nan=False) | st.lists(st.booleans()) | st.sampled_from(["", "off", "flase", "2"])
+    st.integers(min_value=2)  # typed at `config set`, 0 and 1 are words for it
+    | st.floats(allow_nan=False)
+    | st.lists(st.booleans())
+    | st.sampled_from(["", "off", "flase", "2"])
 )
 _NO_FOLDERS = st.sampled_from(
     ["~/logs", "", True, 1, {"mine": "~/logs"}, [1], [""], [" "], [["~/logs"]], ["~/a", True]]
