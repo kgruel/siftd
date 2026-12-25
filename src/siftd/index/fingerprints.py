@@ -331,8 +331,11 @@ def lacking_a_part(vault_dir: Path | None) -> Iterator[Address]:
         return
     vault = Reader(vault_dir)
     for item in cap_vault.scan_vault_sources(vault, harnesses=FORMATS, also_unknown=True):
-        if item.generation is not None and any(kept_of(vault, sha) is None for sha in item.said):
-            yield item.generation.address
+        gens = [item.generation, item.facts_generation, *(gen for _, gen in item.side_generations)]
+        parts = (sha for gen in gens if gen is not None for sha in cap_vault.parts_of(vault, gen))
+        with contextlib.suppress(VaultError, OSError):  # what is damaged is met again by who reads the log
+            if item.generation is not None and any(sha is None or kept_of(vault, sha) is None for sha in parts):
+                yield item.generation.address
 
 
 def _session_by_path(log: Log) -> SessionKey | None:
