@@ -244,13 +244,17 @@ def read_rows(data: bytes) -> list[LegacySession]:
 
 def join_names(held: bytes, now: bytes) -> bytes:
     """What a conversation was called at two times, by the rows that say no more: all ids and tags of both, and of a
-    cell that both have a value for, what ``now`` does. It is of the project that ``now`` says, for every id, if any."""
+    cell that both have a value for, what ``now`` does. It is of the project that ``now`` says, for every id, if any.
+    When something was tagged says nothing where the tags are not there to say with what: those rows are left out, for
+    with the tags of the other they would be read, and nobody has seen whether they can be."""
     before, after = json.loads(held), json.loads(now)
     outdated = ("workspace_id", "git_remote") if any(said.git_remote for said in read_rows(now)) else ()
     joined: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
     columns: dict[str, set[str]] = {}
     for doc, without in ((before, outdated), (after, ())):
         for name, table in doc["tables"].items():
+            if name == "tag_assignments" and "tags" not in doc["tables"]:
+                continue
             columns.setdefault(name, set()).update(table["columns"])
             rows = joined.setdefault(name, {})
             for row in table["rows"]:
