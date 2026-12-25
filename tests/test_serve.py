@@ -1484,7 +1484,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         paths = [
             f"--{flag}={root / name}" for flag, name in {**named, "vectors": "vectors", "legacy-db": "old"}.items()
         ]
-        args = [*paths, f"--config={config}", f"--device={machine}", *argv]
+        args = [*paths, f"--config={config}", f"--device={Path(machine).name}", *argv]
         return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
 
     ran_in = {"api-1": "/code/api", "diary-1": "/code/diary", "api-2": "/gone/api"}
@@ -1562,9 +1562,44 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         found = json.loads(siftd("laptop", "query", "-p", "api", "--set-aside", "--json")[1])["conversations"]
         assert len(found) == 2 and not any("theirs" in row["tags"] for row in found)
 
+        # Of what it was sent it may erase, and each machine says what went from it. The laptop keeps its diary and
+        # what it has yet to capture; the bench has nothing but what that server says, and a new copy of the other
+        erase_source(Vault(theirs / "vault", "hub"), Address("laptop", "claude_code/api-2"), reason='by "ada": old')
+        with (theirs / "vault" / "devices" / "hub" / "erasures.jsonl").open("a") as records:
+            for at in ("claude_code/diary-1@1:1", "claude_code/api-1@1:3"):
+                made_up = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/{at}", "lines": 9**9}
+                made_up |= {"first_byte": 0, "bytes": 9**9, "reason": 'by "\x1b[2J": no\x1b\nsuch thing'}
+                records.write(json.dumps(made_up) + "\n")
+        old = "  claude_code/api-2 of laptop, erased by ada on hub: old\n"
+        no_such = '  claude_code/api-1 of laptop, erased on hub: by " [2J": no such thing\n'
+        refused = "  Not taken in: 2 erasures of what hub was not sent, or of what this machine has yet to capture\n"
+        for machine, left, told in (
+            ("laptop", {"api-1", "diary-1"}, f"1 conversation erased elsewhere, and now here too:\n{old}"),
+            ("bench", {"api-1"}, f"2 conversations erased elsewhere, and now here too:\n{old}{no_such}"),
+        ):
+            rc, out, err = siftd(machine, "db", "pull", "hub")
+            assert rc == 0 and told in out and (refused in out) == (machine == "laptop")
+            assert "erased elsewhere" not in siftd(machine, "db", "pull", "hub")[1]
+            listed = json.loads(siftd(machine, "query", "--set-aside", "--json")[1])["conversations"]
+            assert {row["id"] for row in listed} == {session_id(session_ref("claude_code", sid)) for sid in left}
+
+        # On a new disk the laptop has only that server's word for what is its own, and passes it on to nobody
+        rc, out, err = siftd("again/laptop", "db", "pull", "hub")
+        assert (rc, err) == (0, "") and "erased elsewhere" not in out
+        zoe = _mint_jwt("zoe", scopes="siftd:write")
+        home = f'[sync.remotes.home]\npath = "{client.base_url}"\npush = "everything"\n[auth]\ntoken = "{zoe}"\n'
+        config.write_text(home)
+        rc, out, err = siftd("again/laptop", "db", "push", "home")
+        assert (rc, out) == (0, "Nothing new for home\n")
+        assert "1 conversation not sent, as only hub says that it came from this machine" in err
+        assert siftd("laptop", "db", "push", "home")[0] == siftd("again/laptop", "db", "pull", "home")[0] == 0
+        assert "1 conversation not sent" in siftd("again/laptop", "db", "push", "home")[2]  # what hub made up
+        (made_up_there,) = received_logs(tmp_path / "again" / "laptop" / "vault")
+        assert made_up_there not in {(at.device, at.source) for at in Reader(tmp_path / "laptop" / "vault").sources()}
+
         # Where the disk with the vault is not mounted, what is pulled begins no other one
         vault = (tmp_path / "bench" / "vault").rename(tmp_path / "away")
-        rc, out, err = siftd("bench", "db", "pull", "hub")
+        rc, out, err = siftd("bench", "db", "pull", "home")
         assert (rc, out) == (1, "") and str(tmp_path / "bench" / "vault") in err
         assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
 

@@ -1966,7 +1966,7 @@ def test_a_server_never_widens_what_it_is_sent(
     of the conversations that are here from nowhere else; and what this machine captured reads as it did.
 
     Nor is another such server, once the disk is lost and a new one has taken back what that server had, and what the
-    one that gets everything had; nor when what it has then is passed on to that one, and back to the next disk."""
+    one that gets everything had. What it made up is not passed on to that one as this machine's own either."""
     with workdir() as root, patch("siftd.index.fingerprints.BESIDES", _ROOM):
         store = Store(root / "vault", root / "annotations", "laptop")
         work = Store(root / "work" / "vault", root / "work" / "annotations", "work")
@@ -2000,6 +2000,7 @@ def test_a_server_never_widens_what_it_is_sent(
         # At worst it has every byte that this machine has, and so can go on where any log ends.
         push(store, work, Chosen(kept, ()) if knows else before)
         push(store, hub)
+        own_word = hub.held("laptop")
         for ran, device, echoes in forged:
             ran.capture(root / "logs", work.vault, device, turns=2, first=[_ECHO] if echoes else ())
         for device in ("laptop", "bench", "work"):
@@ -2019,4 +2020,4 @@ def test_a_server_never_widens_what_it_is_sent(
                 assert told(disk, "other")[1] == read
                 push(disk, hub)
             no_wider(told(disk, "other")[0])
-            assert not any(work.vault.rglob("received.jsonl"))
+            assert hub.held("laptop") == own_word and not any((root / "hub").rglob("received.jsonl"))

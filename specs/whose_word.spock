@@ -3,14 +3,13 @@
 // The laptop captures a conversation. `home` is sent everything, `work` some projects, this conversation's among them.
 // `work` may change its copy: that the conversation ran in another folder, or in another repository. Taken for the
 // laptop's own word, that decides which project other conversations are in, and so what `work` is sent. So what comes
-// from `work` is noted, the note goes along to `home` and from there to the bench, and siftd goes by nothing that is
-// noted. The laptop may lose its disk, and turn to either server first.
+// from `work` is noted, siftd goes by nothing that is noted, and nobody is sent it. The laptop may lose its disk, and
+// turn to either server first.
 //
 // Models:
 //   - safe:                     -> SAFE
 //   - bug_taken_for_true:       what `work` gives is not noted -> FAILS no_lie_is_believed
-//   - bug_note_stays:           the note is not sent with the log -> FAILS no_lie_is_believed
-//   - bug_note_is_not_asked:    what `home` has noted is not heard at a pull -> FAILS no_lie_is_believed
+//   - bug_passed_on:            what is noted is pushed as the laptop's own -> FAILS no_lie_is_believed
 //   - bug_first_come:           what is noted stays where `home` has another copy -> FAILS the_truth_comes_back
 //   - bug_everybody_adds:       a copy of `work` takes the place of one that is here -> FAILS nobody_loses_the_truth
 //
@@ -24,9 +23,8 @@ const HOME: Place;
 const WORK: Place;
 
 const IS_NOTED: Bool;        // true: a machine notes what it takes from `work`
-const NOTE_IS_SENT: Bool;    // true: a push to `home` says which logs are noted
-const NOTE_IS_HEARD: Bool;   // true: a pull from `home` asks which logs are
-const NOTED_GIVES_WAY: Bool; // true: what is noted goes where `home` has another copy, or the same without a note
+const NOTED_IS_KEPT: Bool;   // true: what is noted is pushed to nobody
+const NOTED_GIVES_WAY: Bool; // true: what is noted goes where `home` has a copy, be it another or the same
 const ONLY_WHERE_NONE: Bool; // true: from `work` a log comes in only where there is none
 
 // Where there is none, nothing holds of it.
@@ -64,12 +62,12 @@ impl State {
         Self { at: self.at.update(LAPTOP, own), captured: true }
     }
 
-    // A machine sends what it holds in its own name, and `work` nothing that is noted, for nobody knows its project.
+    // A machine sends what it holds in its own name. No server knows of a note.
     action push(self, v: Place) -> State {
         let own = self.at[LAPTOP];
-        require own.there && !self.at[v].there;
-        require v == HOME || (v == WORK && !own.is_noted);
-        Self { ..self, at: self.at.update(v, Copy { ..own, is_noted: own.is_noted && NOTE_IS_SENT }) }
+        require own.there && !self.at[v].there && v in {HOME, WORK};
+        require !(own.is_noted && NOTED_IS_KEPT);
+        Self { ..self, at: self.at.update(v, Copy { ..own, is_noted: false }) }
     }
 
     action change(self) -> State {
@@ -87,7 +85,7 @@ impl State {
         let theirs = self.at[v];
         let gives_way = if v == WORK { !ONLY_WHERE_NONE } else { NOTED_GIVES_WAY && !self.is_believed(m) };
         if theirs.there && (!self.at[m].there || gives_way) {
-            Copy { ..theirs, is_noted: if v == WORK { IS_NOTED } else { theirs.is_noted && NOTE_IS_HEARD } }
+            Copy { ..theirs, is_noted: v == WORK && IS_NOTED }
         } else {
             self.at[m]
         }
@@ -137,8 +135,7 @@ model safe {
     const HOME = home;
     const WORK = work;
     const IS_NOTED = true;
-    const NOTE_IS_SENT = true;
-    const NOTE_IS_HEARD = true;
+    const NOTED_IS_KEPT = true;
     const NOTED_GIVES_WAY = true;
     const ONLY_WHERE_NONE = true;
     init = State::init;
@@ -154,15 +151,9 @@ model bug_taken_for_true {
     expect = invariant(State::no_lie_is_believed);
 }
 
-model bug_note_stays {
+model bug_passed_on {
     ..safe;
-    const NOTE_IS_SENT = false;
-    expect = invariant(State::no_lie_is_believed);
-}
-
-model bug_note_is_not_asked {
-    ..safe;
-    const NOTE_IS_HEARD = false;
+    const NOTED_IS_KEPT = false;
     expect = invariant(State::no_lie_is_believed);
 }
 

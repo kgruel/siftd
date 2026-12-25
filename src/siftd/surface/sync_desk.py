@@ -74,8 +74,9 @@ class SyncDesk:
                 f"this server writes under the name {self._device!r} itself: give your machine another ([device] name "
                 "in its config.toml)"
             )
-        parcel = parcel_from_json(raw)
-        lacking = self._store(account).receive(device, parcel)
+        store = self._store(account)
+        parcel = store.without_lies(parcel_from_json(raw))
+        lacking = store.receive(device, parcel)
         return {"lacking": list(lacking)}, bool(parcel.tails) and not lacking
 
     def open_chunk(self, account: str | None, sha256: str) -> BinaryIO:

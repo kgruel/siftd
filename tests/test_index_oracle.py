@@ -2259,7 +2259,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     @in_a_store(
         pick=st.integers(0, 30),
-        server=st.sampled_from(["work", "", None]),
+        server=st.sampled_from(["work", "other", None]),
         sync_now=st.sampled_from([True, True, False]),
     )
     def log_came_from_a_server_for_some_projects(self, pick: int, server: str | None, sync_now: bool) -> None:
