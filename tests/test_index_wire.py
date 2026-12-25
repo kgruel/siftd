@@ -1164,6 +1164,15 @@ def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: p
         {"model_name": "BAAI/bge-small-en-v1.5", "cache_dir": str(dl_cache), "local_files_only": False},
     )
 
+    # Files that are there already are used, fetch nothing, and are the same model's; a folder that is none is said
+    (files := tmp_path / "files").mkdir()
+    own = FastEmbedder(cache_dir=tmp_path / "unused", model_path=files, allow_download=True)
+    assert own.embed(["hello"], "document").shape == (1, 4) and not (tmp_path / "unused").exists()
+    assert events[-2][1]["specific_model_path"] == str(files) and own.identity == emb.identity
+    with pytest.raises(EmbedderConfigError, match="embed.model_path is no folder") as exc_none:
+        FastEmbedder(cache_dir=ro_cache, model_path=tmp_path / "none").embed(["hello"], "document")
+    assert str(tmp_path) not in str(exc_none.value)
+
     # Thread-safe single load per instance under concurrency
     conc_emb = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=ro_cache, allow_download=False)
     state["inits"], state["init_delay"] = 0, 0.03
