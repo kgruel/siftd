@@ -18,16 +18,16 @@ src/siftd/
 ├── config.py       # ~/.config/siftd/config.toml loader/writer
 ├── keys.py         # Every key of config.toml, with its kind, meaning and default: the one list
 ├── pricing.py      # pricing.toml loader + exact (model, serving) -> (model, creator) -> None rules
-├── annotations.py  # Per-device append-only annotations.jsonl + commutative LWW fold
+├── annotations.py  # Per-device append-only annotations.jsonl (tags, and what is in which project) + commutative LWW fold
 ├── data/           # pricing.toml (lifted verbatim)
-├── capture/        # rawcask + harnesslog collector envelope, flock -s vault.json sync, erase
+├── capture/        # rawcask + harnesslog collector envelope, host.py (what git says of the folder), flock -s vault.json sync, erase
 ├── legacy/         # Read-only v16 siftd.db, or its rows in the vault -> harnesslog models (exact pre-v13 NULL-sequence order); embeddings.db -> vectors by content
-├── index/          # schema.py (locked), pure folds and rules, reading.py (logs, in a process of its own), rebuild/swap, in-place update, read-only query API
+├── index/          # schema.py (locked), pure folds and rules (projects.py: which project a conversation is in), reading.py (logs, in a process of its own), rebuild/swap, in-place update, read-only query API
 ├── peek/           # Live session introspection via public harnesslog.Follower / Cursor ONLY
 ├── surface/        # faceplate.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio
 ├── cli/            # Thin CLI entrypoint (`siftd = "siftd.cli:main"`)
-└── serve/          # Litestar JSON API (13 Sieve routes + health + /auth/config) + auth.py + ui_static.py + static/oidc.js
-ui/                 # Sieve web frontend (Exact, untouched); served via `siftd serve --ui ui/dist`
+└── serve/          # Litestar JSON API (what the web UI reads, tags, projects, erasures, push and pull, health, /auth/config) + auth.py + ui_static.py + static/oidc.js
+ui/                 # Sieve web frontend (Exact); `./dev ui` builds it into src/siftd/serve/page (git ignores it), which `siftd serve` serves
 specs/              # Spock formal protocol specs (`./dev spec`)
 ```
 
@@ -35,20 +35,24 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 
 - **Acyclic 8-layer DAG** (`archpin.layers`): `core` <- `capture`/`legacy`/`peek` <- `index` <- `surface` <- `serve`/`cli`.
 - **Single-door SQLite opens:** only `siftd.index.schema` (and read-only `siftd.legacy.reader`) call `sqlite3.connect`. `cli`, `serve`, `surface`, `peek`, and `capture` never import `sqlite3`.
-- **Single-door auth:** only `siftd.serve.auth` reads `request.user`/`caller()`. A server is one pool: `owner_filter(request, Access.READ | ANNOTATE | ERASE | SYNC)` refuses who may not, and hands back an owner: the one the client asked to filter by, the caller (`SYNC`), or whose conversations the caller may erase (`ERASE`, None for an admin). Without sign-in, `serve/origin.py` turns away what another site's page sends, in front of every route. Every data route in `serve/` calls it and stays in `tests/architecture/test_serve_routes.py`.
+- **Single-door auth:** only `siftd.serve.auth` reads `request.user`/`caller()`. A server is one pool: `owner_filter(request, Access.READ | ANNOTATE | PROJECT | ERASE | SYNC)` refuses who may not, and hands back an owner: the one the client asked to filter by, the caller (`SYNC`, and `PROJECT`, an admin too), or whose conversations the caller may erase (`ERASE`, None for an admin). Without sign-in, `serve/origin.py` turns away what another site's page sends, in front of every route. Every data route in `serve/` calls it and stays in `tests/architecture/test_serve_routes.py`.
 - **Accounts never meet:** the index of a server is the disjoint union of what each account's would be (`test_accounts_are_a_disjoint_union`). Every rule about sessions, tags, erasures, folders and lineage is asked within one account.
 - **A log that cannot be read costs only itself, and is said each time:** whoever makes the index reads logs through `siftd.index.reading.LogReader`, a process of its own with a limit of time and memory, never with `decode_vault_source`. What becomes of a log is a row of `source_ledger`. If something was erased from it, nothing else stands in for it: another copy could still say that. What says something of all logs (tags, erasures) hides the account, or stops the run; so does what ails the machine.
+- **One rule says which project a conversation is in:** `siftd.index.projects.place_all`, for a rebuild, an update, a word said on the spot, what runs now, and a push. `project_by` says by what it is known; only what is `KNOWN` is more than a guess, and the name of a path alone never makes it that. No tag decides it, nor what a server is sent.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
 - **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the plugin, with its hooks and slash commands, and the generator of both; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
 
 ## Push and pull
 
-`capture/exchange.py` compares two copies of each log, sends what the other side lacks, and stages the chunks it is read with first; `capture/wire.py` is its JSON. `surface/remote.py` is a server seen from a machine, `surface/sync_desk.py` and `serve/sync_routes.py` the server's end. Modelled in `specs/multi_device_sync.spock` and `specs/chosen_push.spock`, and held by `ExchangeMachine`.
+`capture/exchange.py` compares two copies of each log, sends what the other side lacks, and stages the chunks it is read with first; `capture/wire.py` is its JSON. `surface/remote.py` is a server seen from a machine, `surface/sync_desk.py` and `serve/sync_routes.py` the server's end. Modelled in `specs/multi_device_sync.spock`, `specs/chosen_push.spock`, `specs/said_projects.spock` and `specs/whose_word.spock`, and held by `ExchangeMachine`.
 
 - **A log about one session grows at its end; the tag and erasure logs are sets of lines.** A server may hold some of the lines, so no copy of these is compared by its length.
 - **What is said of a session goes where its log goes, and where it already is.** Never decide what to send of an erasure by the index: an erased session is not in it.
-- **A push sends nothing on a guess:** without `push` in the config, or for a session of no known project, it says so.
+- **A push sends nothing on a guess:** without `push` in the config, or for a session whose project is not known (`KNOWN`), it says so.
+- **A server for some projects hears the name of no other,** not in a rule, nor in a line that takes back, nor of a conversation that moved (`Chosen.may_hear`). So who says a project first takes back, in a line that names none, what was said before.
+- **Nor has it a say in what it is sent** (`test_a_server_never_widens_what_it_is_sent`): what it says of projects is not taken in, nor anything in this machine's name once this machine has a log of its own, nor more of a log that is here from elsewhere.
+- **Whose word a log is, is noted, and what is noted is pushed to nobody** (`vault/devices/<device>/received.jsonl`, `received_logs`). What a server for some projects gave is no witness, comes after every other copy, and does not count with one. It erases only what it was sent, and nobody erases what a machine has yet to capture.
 - **Take nothing on trust that comes in.** What a store takes in, it can read afterwards, or it refuses (`test_no_parcel_leaves_a_store_that_cannot_be_read`).
 
 ## Erasing
@@ -57,13 +61,12 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 
 ## Not carried over yet (returning in a new shape)
 
-Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
+Cut to get the rebuild small; these come back later, not in 0.18, as thin compositions of the libraries, not as the old subsystems:
 
-- **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
-- **Web chat imports**, reading browser cookies through `jarlift`.
+- **Web chat imports** (Claude, ChatGPT, Gemini Apps), from export files; the design is `docs/dev/web-chats.md` on the branch `web-chats`. Reading the sites with the browser's cookies through `jarlift` breaks the terms of Claude's and ChatGPT's.
 - **The search log:** which searches ran and which results were opened. With no tuning knobs, it is how the default ranking is judged.
-
-Later, not in 0.18: decoders that users add themselves, through `harnesslog`.
+- **Prices that update themselves** from models.dev; before that, a new price has to work out anew only the costs it changes, and a conversation keeps the price of its day.
+- Decoders that users add themselves, through `harnesslog`.
 
 ## Size is advisory
 
@@ -101,7 +104,10 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 ./dev check          # Lint + archpin arch (default lane) + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
 ./dev review [base]  # Gate-path changes since base (default: rebuild) + pending owner edits (review lane)
-./dev ui             # Build Sieve web UI in ui/
+./dev ui             # Build the Sieve web UI of ui/ into the package
+./dev exact DIR      # Fetch Exact at ui/exact.rev, with what `./dev ui` needs
+./dev package        # Build sdist and wheel, and refuse them without the web UI
+./dev formula        # Write the Homebrew formula of an sdist
 ```
 
 ## Before you're done

@@ -10,7 +10,7 @@ usage() {
     cli_usage <<EOF
 Usage: ./dev test-serve [-v]
 
-Run pytest tests marked serve with serve dependencies installed.
+Run the pytest tests marked serve.
 
 Options:
   -v, --verbose  Show verbose test output
@@ -29,7 +29,7 @@ main() {
         esac
     done
 
-    local extras="dev serve"
+    local extras="dev"
     local marker="serve and not embeddings"
     pytest_lane "$extras" "$marker" "$verbose" "serve"
 }

@@ -93,6 +93,7 @@ PURE = frozenset(
         "siftd.index.folds",
         "siftd.index.ledger",
         "siftd.index.lineage",
+        "siftd.index.projects",
         "siftd.index.stamp",
         "siftd.index.tags",
         "siftd.index.workspaces",
@@ -111,6 +112,7 @@ SHELL = frozenset(
         "siftd",
         "siftd.capture",
         "siftd.capture.exchange",
+        "siftd.capture.host",
         "siftd.capture.journal",
         "siftd.capture.vault",
         "siftd.cli",
@@ -118,6 +120,7 @@ SHELL = frozenset(
         "siftd.cli.config",
         "siftd.cli.db",
         "siftd.cli.install",
+        "siftd.cli.project",
         "siftd.cli.tag",
         "siftd.config",
         "siftd.index",
@@ -129,6 +132,7 @@ SHELL = frozenset(
         "siftd.index.columns",
         "siftd.index.embedder",
         "siftd.index.fingerprints",
+        "siftd.index.placing",
         "siftd.index.query",
         "siftd.index.reading",
         "siftd.index.rebuild",
@@ -147,6 +151,7 @@ SHELL = frozenset(
         "siftd.serve.app",
         "siftd.serve.auth",
         "siftd.serve.erase_routes",
+        "siftd.serve.project_routes",
         "siftd.serve.refresh",
         "siftd.serve.routes",
         "siftd.serve.sync_routes",
@@ -162,6 +167,7 @@ SHELL = frozenset(
         "siftd.surface.live",
         "siftd.surface.mcp_server",
         "siftd.surface.ops",
+        "siftd.surface.projects",
         "siftd.surface.remote",
         "siftd.surface.render",
         "siftd.surface.skill",
@@ -199,6 +205,10 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     ),
     "siftd.index.lineage": (
         "tests/test_index_folds.py::test_lineage_lookup_and_resolution_are_order_independent_and_reject_self_links",
+    ),
+    "siftd.index.projects": (
+        "tests/test_index_folds.py::test_a_conversation_is_where_the_first_that_says_anything_puts_it",
+        "tests/test_index_folds.py::test_no_log_from_elsewhere_makes_a_project_known",
     ),
     "siftd.index.stamp": (
         "tests/test_index_folds.py::test_build_stamp_is_order_independent_and_sensitive",
@@ -417,6 +427,7 @@ RELATIONS = {
     "what_a_model_cost_is_what_each_provider_asked_for_it": (
         f"{RELATIONS_FILE}::test_what_a_model_cost_is_what_each_provider_asked_for_it"
     ),
+    "a_server_never_widens_what_it_is_sent": f"{RELATIONS_FILE}::test_a_server_never_widens_what_it_is_sent",
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
@@ -551,7 +562,7 @@ def test_machine_relation_check_has_teeth() -> None:
 # Each defect a test has found and the code still has: a strict xfail on that test, keyed by test id, its why the
 # mark's reason. The fix makes the test XPASS, which fails the run until the mark (and its entry) goes.
 KNOWN_FAILURES = Allow(
-    pin=10,
+    pin=9,
     entries={
         "tests/test_index_wire.py::test_legacy_watermark_detects_in_place_event_content_update": Exempt(
             "legacy watermark tracks rowid spans on event tables, so in-place UPDATEs to event_content keep "
@@ -575,9 +586,6 @@ KNOWN_FAILURES = Allow(
         "tests/test_index_folds.py::test_fold_catalog_model_is_the_most_used_named_model": Exempt(
             "model-less responses are counted as a model, so they can outvote named ones"
         ),
-        "tests/test_index_folds.py::test_fold_event_ids_are_distinct_whatever_the_external_ids": Exempt(
-            "a repeat is keyed native:<id>#<n>, which can be another event's own key"
-        ),
         "tests/test_index_folds.py::test_parse_model_name_keeps_the_maker_of_its_own_names": Exempt(
             "a dated Claude 3 name maps to a name that no longer says its maker"
         ),
@@ -590,9 +598,8 @@ KNOWN_FAILURES = Allow(
 # Each test (or file, for a module-level skip) a missing dependency or host resource skips; its why is the skips'
 # reasons, in order, joined by "; ".
 SKIPS = Allow(
-    pin=15,
+    pin=9,
     entries={
-        "tests/architecture/test_serve_routes.py": Exempt("needs litestar"),
         "tests/test_index_lanes.py::test_embeddings_fastembed_real_model_rebuild_search_and_atlas": Exempt(
             "needs fastembed"
         ),
@@ -602,8 +609,6 @@ SKIPS = Allow(
         "tests/test_legacy.py::test_differential_parity_against_legacy_siftd_oracle": Exempt(
             "~/code/siftd read-only oracle not present"
         ),
-        "tests/test_serve.py": Exempt("needs litestar; needs jwt", count=2),
-        "tests/test_surface.py::test_mcp_server_registration_and_tool_execution": Exempt("needs mcp"),
         "tests/verify/test_gate1_differential.py::test_gate1a_live_raw_logs_differential_vs_legacy": Exempt(
             "legacy oracle venv missing at {LEGACY_PY}; no local raw harness logs available on host", count=2
         ),
@@ -611,12 +616,9 @@ SKIPS = Allow(
             "SIFTD_READ_MY_ARCHIVE=1 is not set, or host legacy DB or legacy oracle venv unavailable"
         ),
         "tests/verify/test_gate2_serve_e2e.py::test_gate2_booted_serve_ui_and_check_wire": Exempt(
-            "optional 'serve' extra not installed in current environment; bun executable not found for "
-            "ui/tools/check-wire.ts; prebuilt Sieve UI missing at {UI_DIST_DIR} (run ./dev ui)",
-            count=3,
-        ),
-        "tests/verify/test_gate2_serve_e2e.py::test_gate2_mcp_stdio_e2e": Exempt(
-            "optional 'mcp' extra not installed in current environment"
+            "bun executable not found for ui/tools/check-wire.ts; "
+            "prebuilt Sieve UI missing at {UI_DIST_DIR} (run ./dev ui)",
+            count=2,
         ),
         "tests/verify/test_gate3_sln_positioning.py::test_gate3_sln_deterministic_id_and_loops_check": Exempt(
             "loops CLI not installed on host"

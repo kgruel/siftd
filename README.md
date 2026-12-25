@@ -128,7 +128,7 @@ api_key = "env:VOYAGE_API_KEY"          # or file:PATH, or the key itself; or ap
 ```
 
 - `backend = "fastembed"` needs no server: `siftd install embed-local` adds it, and it fetches its model from Hugging Face once. `model_path` names a folder with the model where there is no network.
-- `backend = "custom"` with `base_url` and `model` is any server that answers OpenAI's `POST /embeddings`, such as llama.cpp, vLLM or LM Studio. `base_url` also says where an Ollama on another machine is: `http://box.lan:11434/v1`.
+- `backend = "custom"` with `base_url` and `model` is any server that answers OpenAI's `POST /embeddings`, such as llama.cpp, vLLM or LM Studio. `base_url` also says where an Ollama on another machine is: `http://box.lan:11434/v1`. Over `http://` everybody on the way can read what is sent, so siftd sends no key that way but to this machine and to those that the internet does not reach.
 - `model` asks for another model than the usual one, and `dimensions` for shorter vectors, where the model can make them.
 - `backend = "off"` ends it. `auto_index = false` has no ingest make vectors but one that is told to, with `--embed`.
 
