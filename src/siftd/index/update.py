@@ -41,6 +41,7 @@ from siftd.index._db import (
     StoresGoneError,
     is_sqlite_busy,
     newer_index,
+    ran_out,
     read_index_meta,
     ro_connection,
 )
@@ -245,6 +246,15 @@ class _UpsertOp:
     old_ids: tuple[str, ...]  # those it had in siftd.db
 
 
+def _raise_unless_of_the_index(exc: sqlite3.DatabaseError | OSError) -> None:
+    """Raise what a new index would not help against: that somebody is writing to it, or that the machine ran out of
+    something."""
+    if is_sqlite_busy(exc):
+        raise IndexBusyError("index database is busy") from exc
+    if ran_out(exc):
+        raise exc
+
+
 def _read_index_meta_ro(
     index_path: Path,
 ) -> tuple[Literal["ok", "hot_journal", "unavailable"], tuple[int, dict[str, str]] | None]:
@@ -260,13 +270,10 @@ def _read_index_meta_ro(
             return "ok", (ver, meta)
         finally:
             ro.close()
-    except sqlite3.OperationalError as exc:
-        if is_sqlite_busy(exc):
-            raise IndexBusyError("index database is busy") from exc
+    except (sqlite3.DatabaseError, OSError) as exc:
+        _raise_unless_of_the_index(exc)
         if idx_schema.is_hot_journal_error(exc, index_path):
             return "hot_journal", None
-        return "unavailable", None
-    except (sqlite3.DatabaseError, OSError):
         return "unavailable", None
 
 
@@ -1126,21 +1133,11 @@ def _commit_phase2_under_lock(
     with idx_schema.index_write_lock(index_path):
         try:
             idx_schema.recover_hot_journal(index_path)
-        except sqlite3.OperationalError as exc:
-            if is_sqlite_busy(exc):
-                raise IndexBusyError("index database is busy") from exc
-            return None
-        except (sqlite3.DatabaseError, OSError):
-            return None
-        if not index_path.is_file():
-            return None
-        try:
+            if not index_path.is_file():
+                return None
             conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
-        except sqlite3.OperationalError as exc:
-            if is_sqlite_busy(exc):
-                raise IndexBusyError("index database is busy") from exc
-            return None
-        except (sqlite3.DatabaseError, OSError):
+        except (sqlite3.DatabaseError, OSError) as exc:
+            _raise_unless_of_the_index(exc)
             return None
         try:
             ver_now = idx_schema.read_schema_version(conn)
@@ -1316,11 +1313,8 @@ def update_index(
         with idx_schema.index_write_lock(index_path):
             try:
                 idx_schema.recover_hot_journal(index_path)
-            except sqlite3.OperationalError as exc:
-                if is_sqlite_busy(exc):
-                    raise IndexBusyError("index database is busy") from exc
-                status0, loaded = "unavailable", None
-            except (sqlite3.DatabaseError, OSError):
+            except (sqlite3.DatabaseError, OSError) as exc:
+                _raise_unless_of_the_index(exc)
                 status0, loaded = "unavailable", None
             else:
                 status0, loaded = _read_index_meta_ro(index_path)

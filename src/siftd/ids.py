@@ -297,11 +297,21 @@ def parse_target(ref: str) -> tuple[str, str]:
     return kind, named
 
 
+def _may_be_in_a_tag(ch: str) -> bool:
+    return ch.isprintable() and not ch.isspace()
+
+
+def tag_from_old(name: str) -> str:
+    """What a tag of siftd 0.17 is called now. That one took any text; of what no tag may have now, all that is between
+    two words is one dash. So two of its tags may be one."""
+    return "-".join("".join(ch if _may_be_in_a_tag(ch) else " " for ch in name).split()) or "-"
+
+
 def annotation_edge_ref(target: str, tag: str) -> str:
     """Canonical sln edge reference of a tag on a session, or on a project: ``edge:tagged:<ref>:<tag>``."""
     if parse_target(target)[0] not in ("session", "project"):
         raise ValueError(f"only a conversation or a project has tags: {target!r:.200}")
-    if not tag or any(ch.isspace() for ch in tag) or not tag.isprintable():
+    if not tag or not all(map(_may_be_in_a_tag, tag)):
         raise ValueError(f"invalid tag name: {tag!r}")
     return f"edge:tagged:{target}:{tag}"
 

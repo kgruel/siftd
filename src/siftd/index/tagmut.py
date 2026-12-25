@@ -314,8 +314,10 @@ def _mutate_global_tag(
     def changed(owner: str | None, ref: str) -> _Word:
         return off(owner, ref) if dst is None else _Word(owner, ref, ((dst, "present"),), was=src)
 
-    hidden = _hidden_by_projects(conn, [row for row in tagged if row["source"] == "project"], src)
-    words = [changed(owner, ref) for owner, ref in of_projects]
+    from_project = [row for row in tagged if row["source"] == "project"]
+    hidden = _hidden_by_projects(conn, from_project, src)
+    words = _exceptions(conn, logs, src, dst, {owner for owner, _ in of_projects}, from_project) if dst else []
+    words += [changed(owner, ref) for owner, ref in of_projects]
     for row in tagged:
         if row["source"] != "project" or row["id"] in hidden:
             words.append((off if row["source"] == "project" else changed)(row["owner"], str(row["canonical_ref"])))
@@ -325,6 +327,40 @@ def _mutate_global_tag(
     now = {account: fold_annotations(events) for account, events in heard.items()}
     left = sum((ev := now[w.account].get((w.target, src))) is None or ev.state == "present" for w in words)
     return {**plan.response, "status": "partly", "left": left} if left else dict(plan.response)
+
+
+def _exceptions(
+    conn: sqlite3.Connection,
+    logs: _Logs,
+    src: str,
+    dst: str,
+    accounts: Collection[str | None],
+    from_project: Iterable[sqlite3.Row],
+) -> list[_Word]:
+    """What is to be said before a project's ``src`` is renamed to ``dst``, so that those have the new name that had
+    the old one, and nobody else: what was said of a conversation itself goes before what its project is tagged. One
+    that the old name was taken off goes without the new one too, and one that the new name was once taken off gets it
+    by itself."""
+    words: list[_Word] = []
+    rows = conn.execute(
+        "SELECT s.owner, s.canonical_ref FROM session_tags t JOIN sessions s ON s.id = t.session_id WHERE t.tag = ?",
+        (dst,),
+    )
+    have_it = {(owner, str(ref)) for owner, ref in rows}
+    for account, events in logs.heard(accounts).items():
+        said = fold_annotations(events)
+        words += [
+            _Word(account, ref, ((dst, "absent"),))
+            for (ref, tag), last in said.items()
+            if tag == src and last.state == "absent" and ref.startswith("session:")
+            if (ref, dst) not in said and (account, ref) not in have_it
+        ]
+        words += [
+            _Word(account, ref, ((dst, "present"),), was=src)
+            for row in from_project
+            if row["owner"] == account and (ref := str(row["canonical_ref"]), dst) in said
+        ]
+    return words
 
 
 def tagged_and_not_indexed(

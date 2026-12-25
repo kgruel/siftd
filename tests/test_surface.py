@@ -97,6 +97,8 @@ from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
 from siftd.keys import KEYS, dotted, key_for, misread, parts_of, unknown_keys
+from siftd.legacy.reader import read_legacy_db
+from siftd.legacy.rows import read_rows
 from siftd.paths import (
     account_dirs,
     config_file,
@@ -229,6 +231,10 @@ def test_translate_error_domain_mapping() -> None:
     assert isinstance(translate_error(VaultError("address-invalid", "x")), BadInput)
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
     assert str(translate_error(OSError(errno.ENOSPC, "no room", "/there"))) == "no room: /there"
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn, pytest.raises(sqlite3.OperationalError) as full:
+        conn.execute("PRAGMA max_page_count = 1")
+        conn.executescript("CREATE TABLE a (b); CREATE TABLE c (d);")
+    assert str(translate_error(full.value)) == "database or disk is full"
     assert isinstance(translate_error(FileNotFoundError("no such session")), NotFound)
     assert isinstance(translate_error(ValueError("bad query")), BadInput)
     boxed = translate_error(OSError(errno.EROFS, "Read-only file system", "/data/index.db.lock"))
@@ -1995,6 +2001,83 @@ def test_a_database_that_cannot_be_read_is_named_and_stops_no_other_capture(tmp_
         asked = {"harness": "pi_roam", "path": str(sessions[sid].path)}
         with pytest.raises(BadInput, match=why):
             faceplate_call(catalog, capture, asked, source="json", caller=Caller("python", context=ctx))
+
+
+#: What siftd 0.17 may have noted of a conversation, besides its texts; the log says it otherwise, or not at all.
+_ATTRIBUTE = "INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES"
+_NOTED_IN_OLD = {
+    "nothing": "SELECT 1",
+    "less": "UPDATE event_response SET output_tokens = 44",
+    "tokens read": "UPDATE event_response SET input_tokens = 121",
+    "tokens written": "UPDATE event_response SET output_tokens = 46",
+    "tokens cached": "UPDATE attributes SET value = '8' WHERE key = 'cache_read_input_tokens'",
+    "tokens thought": f"{_ATTRIBUTE} ('a2', 'response', 'r', 'reasoning_output_tokens', '5', 'provider')",
+    "a model": "UPDATE models SET raw_name = 'claude-opus-4-1'",
+    "an account of the session": "INSERT INTO conversation_model_usage VALUES ('01OLD', 'm', 900, 90, NULL, NULL)",
+    "who sent it": "INSERT INTO conversation_links VALUES ('01OLD', 'subagent', 'claude_code::boss', NULL)",
+    "what it was sent for": f"{_ATTRIBUTE} ('a3', 'conversation', '01OLD', 'agent_description', 'Sound it', '')",
+}
+
+
+@pytest.mark.parametrize("noted", _NOTED_IN_OLD)
+def test_nothing_that_0_17_had_of_a_conversation_goes_with_its_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, noted: str
+) -> None:
+    """Held against what siftd.db says by itself, and not against the index, which goes by the log: the import keeps all
+    rows of a conversation that anything is noted of in there alone. Its id and its tags are there in any case, also one
+    whose name no tag may have now."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    old, log = tmp_path / "siftd.db", tmp_path / "talk.jsonl"
+    asked, answered = "2026-06-05T14:00:00Z", "2026-06-05T14:00:09Z"
+    with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+        conn.executescript((Path(__file__).parent / "fixtures" / "schemas" / "v16.sql").read_text(encoding="utf-8"))
+        conn.executescript(f"""
+            INSERT INTO harnesses (id, name, source) VALUES ('h', 'claude_code', 'anthropic');
+            INSERT INTO models (id, raw_name, name) VALUES ('m', 'claude-sonnet-4-5', 'claude-sonnet-4-5');
+            INSERT INTO conversations (id, external_id, harness_id, started_at)
+                VALUES ('01OLD', 'claude_code::talk', 'h', '{asked}');
+            INSERT INTO events VALUES ('p', 'prompt', '01OLD', NULL, 'u1', '{asked}', 0);
+            INSERT INTO events VALUES ('r', 'response', '01OLD', 'p', 'a1', '{answered}', 1);
+            INSERT INTO event_content VALUES ('c1', 'p', 0, 'text', '{{"text": "How deep?"}}');
+            INSERT INTO event_content VALUES ('c2', 'r', 0, 'text', '{{"text": "Four metres."}}');
+            INSERT INTO event_response VALUES ('r', 'm', NULL, 120, 45);
+            INSERT INTO attributes VALUES ('a1', 'response', 'r', 'cache_read_input_tokens', '7', 'provider');
+            INSERT INTO tags VALUES ('t1', 'two words', NULL, '{asked}'), ('t2', 'one-word', NULL, '{asked}');
+            INSERT INTO tag_assignments VALUES ('1', 'conversation', '01OLD', 't1', '{asked}');
+            INSERT INTO tag_assignments VALUES ('2', 'conversation', '01OLD', 't2', '{asked}');
+        """)
+        conn.execute(_NOTED_IN_OLD[noted])
+    usage = {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 7}
+    reply = {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-5", "usage": usage}
+    said = [
+        {"type": "user", "uuid": "u1", "timestamp": asked, "message": {"role": "user", "content": "How deep?"}},
+        {"type": "assistant", "uuid": "a1", "timestamp": answered, "message": reply},
+    ]
+    reply["content"] = [{"type": "text", "text": "Four metres."}]
+    log.write_text("".join(json.dumps({"sessionId": "talk", **line}) + "\n" for line in said))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths = [f"{flag}={tmp_path / name}" for flag, name in named.items()]
+    ingest = ("ingest", "--skip-capture", "--no-atlas", "--quiet")
+
+    def by_its_old_id() -> tuple[str, list[str]]:
+        shown = json.loads(_siftd(*paths, "show", "01OLD", "--json")[1])["conversation"]
+        return shown["id"], shown["tags"]
+
+    assert _siftd(*paths, *ingest) == (0, "", "")
+    alone, was = by_its_old_id(), [*read_legacy_db(old)]
+    assert alone[1] == ["one-word", "two-words"]
+    assert _siftd(*paths, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    assert _siftd(*paths, *ingest) == (0, "", "")
+    rc, out, _err = _siftd(*paths, "db", "import", "--json")
+    done, all_rows = json.loads(out), noted not in ("nothing", "less")
+    assert rc == 0 and (done["fuller"], done["names"], done["tags"]) == (all_rows, not all_rows, 2)
+    old.unlink()
+    (tmp_path / "index.db").unlink()
+    assert _siftd(*paths, *ingest) == (0, "", "") and by_its_old_id() == alone
+    vault = Reader(tmp_path / "vault")
+    [kept] = [read_rows(vault.read(at)) for at in vault.sources() if at.source.startswith("siftd.db")]
+    assert (kept == was) == all_rows
 
 
 def test_siftd_db_import_takes_in_what_only_the_old_database_has(

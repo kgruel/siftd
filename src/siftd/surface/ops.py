@@ -32,7 +32,7 @@ from faceplate import (
 from ftsvec import Embedder, EmbedderUnavailable
 from harnesslog import AdapterParseError, Harness
 from harnesslog.decoders import HARNESSES
-from rawcask import Address, Vault, VaultError
+from rawcask import Address, Vault, VaultError, normalize_device
 
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
@@ -54,6 +54,7 @@ from siftd.index import query as idx_query
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
+from siftd.index._db import ran_out
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.embedder import HOW_TO_SET_UP, goes_to
 from siftd.index.fingerprints import UnreadableAccount, reading
@@ -92,7 +93,6 @@ _TAG = "Has this tag, or one of several; shell: is every tag that begins so"
 _ALL_TAGS = "Has all of these tags"
 _NO_TAG = "Has none of these tags"
 _EMBED = "Make vectors, for search by meaning, for all that has none; or make none (else as embed.auto_index says)"
-_VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
 @dataclass(frozen=True)
@@ -152,10 +152,6 @@ def default_call_context(
     )
 
 
-def _vault_device(raw: str) -> str:
-    return _VAULT_DEVICE_BAD_RE.sub("-", raw.strip().lower()).strip("-") or "local"
-
-
 def _vault_to_capture_into(ctx: CallContext) -> Vault:
     """This machine's vault. A backup takes in what its source captures, and nothing of its own: that would be another
     history of the same logs, and the next backup would refuse to go on from it."""
@@ -164,7 +160,7 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
             f"{ctx.vault_dir} is in a backup, and nothing is captured into one. `siftd rebuild`, or `siftd ingest "
             f"--skip-capture`, indexes it as it is; in a folder restored from a backup, delete {MARKER} first"
         )
-    return Vault(ctx.vault_dir, _vault_device(ctx.device))
+    return Vault(ctx.vault_dir, normalize_device(ctx.device))
 
 
 def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) -> Answer[dict[str, Any]]:
@@ -177,7 +173,7 @@ def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) ->
         there = harnesses(ctx.config_path)
     except ValueError as exc:  # and so nothing is taken in
         return Answer(data=data, remainder=(*notes, Remainder(kind="harness-settings", note=str(exc))))
-    device = _vault_device(ctx.device)
+    device = normalize_device(ctx.device)
     waiting, running = capture_vault.logs_since_capture(there, ctx.vault_dir, device, now=time.time())
     lacks: dict[str, Any] = {"logs": waiting, "still_written": running}
     try:
@@ -256,7 +252,7 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     vaults = {account: vault_dir for account, (vault_dir, _) in stores.items()}
     for vault_dir, annotations_dir in stores.values():
         with contextlib.suppress(OSError):  # of a folder that may not be opened, whoever reads it says so
-            Store(vault_dir, annotations_dir, _vault_device(ctx.device)).tidy()
+            Store(vault_dir, annotations_dir, normalize_device(ctx.device)).tidy()
     erased_from = {
         account: vault_dir
         for account, vault_dir in vaults.items()
@@ -265,7 +261,7 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     if erased_from:
         with run_folder(ctx.index_path) as folder, LogReader(folder) as reader:
             for account, vault_dir in erased_from.items():
-                device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
+                device = BACKUP_DEVICE if in_backup(vault_dir) else normalize_device(ctx.device)
                 try:
                     with reading(account, vault_dir):
                         found = reader.erased_copies(vault_dir)
@@ -536,8 +532,9 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(str(exc))
     if isinstance(exc, OSError) and exc.filename and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
         return Unavailable(f"siftd may not open {exc.filename} ({exc.strerror}); a sandbox has to allow it that folder")
-    if isinstance(exc, OSError) and exc.errno in capture_vault.RAN_OUT:
-        return Unavailable(": ".join(str(said) for said in (exc.strerror, exc.filename) if said))
+    if ran_out(exc):
+        told = (exc.strerror, exc.filename) if isinstance(exc, OSError) else (exc,)
+        return Unavailable(": ".join(str(said) for said in told if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
     if isinstance(exc, (ValueError, AdapterParseError, NotAnIndexError)):
@@ -671,7 +668,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             )
         addr = Address.parse(address)
         erased = capture_vault.erase_source(
-            Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
+            Vault(ctx.vault_dir, normalize_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
         )
         remainders: tuple[Remainder, ...] = ()
         if idx_query.is_made_of(ctx.index_path, ctx.vault_dir):
