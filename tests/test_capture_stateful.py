@@ -1683,6 +1683,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
         self.is_honest = True  # whoever keeps work
         self.made_up: set[AnnotationEvent] = set()
+        self.in_the_name_of_others: set[bytes] = set()  # erasures by work
         self.made_up_logs: set[str] = set()
         self.made_up_texts: set[bytes] = set()  # b"gone" stands for what work has no more
         self.on_a_new_disk: set[str] = set()  # until all is back that the hub has
@@ -1875,15 +1876,31 @@ class ExchangeMachine(RuleBasedStateMachine):
         says that it is gone, nothing is; but work does away with what else it was sent of the same conversation, the
         other machine's copy and the rows, and that it may."""
         at = Address(device, source, generation + (source == _ROWS), None if source == _ROWS else 1)
-        lines = {} if source == _ROWS else {"lines": 10**6, "first_byte": 0, "bytes": 10**9}
-        record = {"v": 1, "when": self._now(), "erase": str(at), **lines, "reason": "made up"}
-        log = self.stores["work"].vault / "devices" / by / ERASURES
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a") as records:
-            records.write(json.dumps(record) + "\n")
+        self._work_erases(by, at, **({} if source == _ROWS else {"lines": 10**6, "first_byte": 0, "bytes": 10**9}))
         self.work_says_it_is_gone |= source == _OPEN
         if heard_by:
             self._exchange(heard_by, "work")
+
+    @precondition(lambda self: not self.is_honest)
+    @rule(by=st.sampled_from(["work", *_SPOKES]), heard_by=st.none() | st.sampled_from(_SPOKES))
+    def work_erases_what_it_was_sent(self, by: str, heard_by: str | None) -> None:
+        """In whose name it likes. It may erase that, but only by its own word."""
+        vault = Reader(self.stores["work"].vault)
+        for at in [at for at in vault.sources() if at.source in _SHARED]:
+            self._erased_by("work", [text for text in self._texts(vault, at) if text is not None])
+            self._work_erases(by, vault.generation(at).address)
+            self.work_says_it_is_gone = True
+        if heard_by:
+            self._exchange(heard_by, "work")
+
+    def _work_erases(self, by: str, at: Address, **lines: int) -> None:
+        record = {"v": 1, "when": self._now(), "erase": str(at), **lines, "reason": "made up"}
+        said = json.dumps(record).encode() + b"\n"
+        self.in_the_name_of_others |= {said} if by != "work" else set()
+        log = self.stores["work"].vault / "devices" / by / ERASURES
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("ab") as records:
+            records.write(said)
 
     @rule(name=st.sampled_from(_SPOKES), work_first=st.booleans())
     def lose_a_disk(self, name: str, work_first: bool) -> None:
@@ -1983,7 +2000,9 @@ class ExchangeMachine(RuleBasedStateMachine):
                 logs, words, of_work = self._in_its_own_name(name)
                 has_its_own = {(log, noted) for log, noted in had[0] if not noted}
                 assert words == had[1] and (has_its_own <= logs <= had[0] or not has_its_own)
-                assert not has_its_own or of_work - had[2] <= {*self.stores["work"].said("work", ANNOTATIONS)}
+                others = [d for d in self.stores["work"].devices() if d != name]
+                theirs = {line for device in others for line in self.stores["work"].said(device, ANNOTATIONS)}
+                assert not has_its_own or of_work - had[2] <= theirs
             self.on_a_new_disk -= {name} if does is taking and not some else set()
 
     def _in_its_own_name(self, name: str) -> tuple[set[tuple[Any, bool]], list[bytes], set[bytes]]:
@@ -2099,11 +2118,11 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     @invariant()
     def no_machine_takes_what_work_says_for_its_own_words(self) -> None:
-        """Nor is it passed on to another server as such."""
+        """Nor is it passed on to another server as such, nor taken for another machine's."""
         for device, name in itertools.product(_SPOKES, (*_SPOKES, "hub")):
-            if name in (device, "hub"):
-                lines = map(json.loads, self.stores[name].said(device, ANNOTATIONS))
-                assert self.made_up.isdisjoint(map(AnnotationEvent.from_dict, lines))
+            lines = map(json.loads, self.stores[name].said(device, ANNOTATIONS))
+            assert self.made_up.isdisjoint(map(AnnotationEvent.from_dict, lines))
+            assert self.in_the_name_of_others.isdisjoint(self.stores[name].said(device, ERASURES))
 
     def _sources(self, name: str) -> list[Address]:
         """The logs of a store that are not noted."""

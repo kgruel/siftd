@@ -1255,7 +1255,7 @@ class _FromOne:
 
     - nothing in this machine's name, once this machine has any log of its own: neither a log nor a tag. A log that
       this machine never wrote would be a witness for where its folders are. One that has none yet, on a new disk,
-      takes back what it once sent there: the logs, and the tags as the server's words.
+      takes back what it once sent there.
     - nothing more of a log that is here from anywhere else. One of another machine goes on from where it came.
     - not which project anything is in.
     - that something is erased, only of a log that it was sent: it tells of the same one that is here. A log that came
@@ -1263,8 +1263,9 @@ class _FromOne:
       may come from elsewhere. And nothing that is to stand in for an erased text: that would be read here also in
       place of what another copy has.
 
-    What does come from it is noted first. It hears nothing of what is here besides: neither how much of a log that it
-    may not add to, nor how long the logs about every session are.
+    What does come from it is noted first. Its tags and erasures are kept as its own words, whichever machine it says
+    they are of, and an erasure goes on to other servers in its name. It hears nothing of what is here besides: neither
+    how much of a log that it may not add to, nor how long the logs about every session are.
 
     A server that gets everything is heard on all of it, but for an erasure of what this machine itself has not captured
     and that server does not hold either. Where it holds a log that is noted here, its copy stands in the place of what
@@ -1311,10 +1312,10 @@ class _FromOne:
             for parcel in self._theirs.parcels(device, self._ours.as_it_stands(device, partial(self._told, device))):
                 taken = Parcel(tuple(self._let_in(device, parcel)))
                 self._note(device, taken)
-                words = tuple(tail for tail in taken.tails if tail.log == ANNOTATIONS and self._is_ours(device))
-                yield device, self._ours.news(device, Parcel(tuple(tail for tail in taken.tails if tail not in words)))
+                words = tuple(tail for tail in taken.tails if self._some is not None and tail.log in _ABOUT_ALL)
                 if words:
                     yield self._them, self._ours.news(self._them, Parcel(words))
+                yield device, self._ours.news(device, Parcel(tuple(tail for tail in taken.tails if tail not in words)))
 
     def _is_ours(self, device: str) -> bool:
         """Whether a server that is not to speak for this machine does so."""
@@ -1359,7 +1360,7 @@ class _FromOne:
 
     def _erases(self, device: str, tail: Tail) -> Iterator[bytes]:
         """The erasures that this server may tell of."""
-        here, records = set(self._ours.said(device, ERASURES)), list(_records_of_erasures(tail))
+        here, records = self._said_here(device, ERASURES), list(_records_of_erasures(tail))
         anew = [(line, *said) for line, said in zip(_lines(tail.data), records, strict=True) if line not in here]
         if self._some is None:
             own = {at.source for _, at, _ in anew if at.device == self._me}
@@ -1374,15 +1375,21 @@ class _FromOne:
         for line, at, record in anew:
             source = primary_of(at.source)
             if self._is_from_there(at.device, source):
-                self._say_what_goes(device, line, at, record)
+                self._say_what_goes(self._them, line, at, record)
                 self._let_go(at.device, source)
             elif "erase" not in record:
                 continue  # What stands in for a text that is erased here too, the vault makes itself.
             elif not (self._is_ours(device) and self._has_its_own) and self._was_sent(at, record):
-                self._say_what_goes(device, line, at, record)
+                self._say_what_goes(self._them, line, at, record)
                 yield line
             else:
                 self.not_erased.add(line)
+
+    def _said_here(self, device: str, log: str) -> set[bytes]:
+        """The lines of a log about every session that are here of ``device``, or as the words of a server that is not
+        to speak for it."""
+        whose = {device} if self._some is None else {device, self._them}
+        return {line for at in whose for line in self._ours.said(at, log)}
 
     def _say_what_goes(self, device: str, line: bytes, at: Address, record: dict) -> None:
         """Keep an erasure of what is here, and is not erased by another record already."""
@@ -1426,11 +1433,12 @@ class _FromOne:
     def _heard(self, device: str, tail: Tail) -> Iterator[bytes]:
         """The tags that such a server may tell of. What a newer siftd says here is not among them, for nobody can tell
         what that decides; it is still there when this one is newer."""
-        refused = self._is_ours(device) and self._has_its_own
-        here = {line for at in (device, self._them) for line in self._ours.said(at, ANNOTATIONS)} if refused else set()
+        refused, here = self._is_ours(device) and self._has_its_own, self._said_here(device, ANNOTATIONS)
         for line, said in zip(_lines(tail.data), _records(tail.log, tail.data), strict=True):
+            if line in here:
+                continue
             if refused:
-                self.in_our_name.update({line} - here)
+                self.in_our_name.add(line)
             elif "project" in said or of_another_kind(said) is not None:
                 self.not_heard.add(line)
             else:

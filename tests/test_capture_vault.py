@@ -49,7 +49,7 @@ from harnesslog.decoders import (
 from rawcask import Address, Erased, Reader, Span, Vault, VaultError
 from verify.helpers import RoamSession, stopped_at
 
-from siftd.annotations import append_annotation, read_annotations
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import (
     ENVELOPE_VERSION,
     HostFacts,
@@ -2011,6 +2011,38 @@ def test_nobody_erases_what_a_machine_has_yet_to_capture_or_was_never_sent(tmp_p
     log.write_bytes(b"four\n")
     assert Vault(laptop.vault, "laptop").capture("claude_code/s", log, force=True).address.generation == 2
     assert read("claude_code/s") == [b"four\n"]
+
+
+def test_what_a_server_for_some_projects_says_in_the_name_of_another_machine_is_its_own_word(tmp_path: Path) -> None:
+    """It may erase what it was sent, and tag it. But nobody else is to take that for what the other machine said, the
+    server least that gets everything. What that machine itself says there comes beside it."""
+    laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n"), _exchange_store(tmp_path, "hub")
+    work, ref = _exchange_store(tmp_path, "work"), "session:claude_code/s"
+    push(laptop, work, Chosen({("laptop", "claude_code/s")}, {ref}))
+    erase_source(Vault(work.vault, "desk"), Address("laptop", "claude_code/s", 1, 1), reason="mine", settle=False)
+    seen = AnnotationEvent(ref, "seen", "present", "2026-12-22T10:00:00Z", "ada")
+    append_annotations(work.annotations, "desk", [seen])
+    told = {log: work.said("desk", log)[:1] for log in (ERASURES, ANNOTATIONS)}
+    assert [device for device, _ in pull(laptop, work, sent_some="work").erased] == ["work"]
+    assert {log: laptop.said("work", log)[:1] for log in told} == told and not laptop.held("desk")
+    assert pull(laptop, work, sent_some="work") == Moved()
+    push(laptop, hub)
+    assert hub.said("work", ERASURES) == laptop.said("work", ERASURES) and not hub.held("desk")
+
+    (hub.vault / "devices" / "desk").mkdir()
+    (hub.vault / "devices" / "desk" / ERASURES).write_bytes(told[ERASURES][0])
+    assert pull(laptop, hub).erased == () and laptop.said("desk", ERASURES) == told[ERASURES]
+
+    # In the name of this machine it says nothing, but on a new disk; and what it gave back then is no lie later.
+    append_annotations(work.annotations, "laptop", [replace(seen, tag="mine")])
+    assert pull(laptop, work, sent_some="work").in_our_name == 1
+    shutil.rmtree(tmp_path / "laptop")
+    new = _exchange_store(tmp_path / "new", "laptop")
+    assert pull(new, work, sent_some="work").in_our_name == 0 and len(new.said("work", ANNOTATIONS)) == 2
+    log = tmp_path / "t.jsonl"
+    log.write_bytes(b"three\n")
+    Vault(new.vault, "laptop").capture("claude_code/t", log, force=True)
+    assert pull(new, work, sent_some="work") == Moved() and not new.said("laptop", ANNOTATIONS)
 
 
 @pytest.mark.parametrize("killed", [True, False])
