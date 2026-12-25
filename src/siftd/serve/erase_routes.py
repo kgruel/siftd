@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from harnesslog import Harness
 from litestar import Request, get, post
 from litestar.exceptions import PermissionDeniedException
 from litestar.response import Response
@@ -60,6 +61,7 @@ async def erase_route(
     accounts_dir: Path,
     legacy_db: Path | None,
     device: str,
+    own_harnesses: Callable[[], tuple[Harness, ...]],
     updated: Callable[[], Awaitable[bool]],
     id: str,
 ) -> Response:
@@ -86,6 +88,7 @@ async def erase_route(
                 by=erased_by(request),
                 reason=reason,
                 only_of=only_of,
+                own_harnesses=own_harnesses,
             )
             run.did({"erased": done.ids})
         return done
@@ -101,6 +104,7 @@ async def erase_route(
             "erased": list(erased.ids),
             "in_old_database": list(erased.in_old_database),
             "also_kept_by": list(erased.also_kept_by),
+            "not_captured": [*([device] if erased.not_read else []), *erased.elsewhere],
             "indexed": await updated(),
         }
     )
