@@ -67,12 +67,12 @@ from verify.helpers import (
     seed_topic_vault,
 )
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation
 from siftd.capture import scan_vault_sources
 from siftd.capture import vault as capture_vault
-from siftd.capture.exchange import ANNOTATIONS, ExchangeError, Held, Parcel, Tail, TooLarge
+from siftd.capture.exchange import ANNOTATIONS, ExchangeError, Held, Parcel, Store, Tail, TooLarge, pull
 from siftd.capture.vault import in_bytes
-from siftd.capture.wire import MAX_HELD, MAX_PACKED, MAX_PARCEL, MAX_WHOLE, MAX_WORDS, PROTOCOL, parcel_to_json
+from siftd.capture.wire import MAX_HELD, MAX_PACKED, MAX_PARCEL, MAX_WORDS, PROTOCOL, held_to_json, parcel_to_json
 from siftd.cli import main as cli_main
 from siftd.config import device_name
 from siftd.ids import session_id, session_ref
@@ -110,6 +110,7 @@ from siftd.surface.outline import LONG_TEXT, LONG_TURN, cut, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.room import outline_that_fits, size, turns_that_fit
 from siftd.surface.skill import WRITTEN, skill_file, skill_text
+from siftd.surface.sync_desk import SyncDesk
 from siftd.surface.when import bound, told
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -2485,7 +2486,7 @@ _ONE = Tail("sources/claude_code/a.jsonl", Held.of(b""), b"{}\n", ("0" * 64,))
         (lambda side: side.devices(), MAX_WORDS),
         (lambda side: side.held("laptop"), MAX_HELD),
         (lambda side: list(side.parcels("laptop", {})), MAX_PARCEL),
-        (lambda side: list(side.parcels("laptop", {_ONE.log: _ONE.after})), MAX_WHOLE),
+        (lambda side: list(side.parcels("laptop", {_ONE.log: Held(1, "1" * 64)})), MAX_PARCEL),
         (lambda side: list(side.chunks(["0" * 64])), MAX_PACKED),
         (lambda side: side.stage([("0" * 64, b"")]), MAX_WORDS),
         (lambda side: side.receive("laptop", Parcel((_ONE,))), MAX_PARCEL),
@@ -2498,7 +2499,7 @@ def test_no_server_is_read_further_than_siftd_answers(
 ) -> None:
     """Of an answer that goes on for ever, no more than an honest one may hold is read, and a refusal says so. Neither
     is one unpacked without an end."""
-    held = {log: [1, "1" * 64] for log in ((ANNOTATIONS, _ONE.log) if at_most == MAX_WHOLE else (_ONE.log,))}
+    held = held_to_json(dict.fromkeys((ANNOTATIONS, _ONE.log), Held(1, "1" * 64)))
     read, packing = [0], ""
 
     def on_and_on() -> Iterator[bytes]:
@@ -2527,11 +2528,64 @@ def test_no_server_is_read_further_than_siftd_answers(
             ask(side)
 
 
+@settings(max_examples=60, deadline=None)
+@given(
+    there=st.permutations(range(12)),
+    of_them=st.integers(0, 12),
+    twice=st.integers(0, 12),
+    here=st.integers(0, 12),
+    others=st.integers(0, 3),
+    fits=st.integers(1, 900),
+    to_compare=st.booleans(),
+)
+def test_a_log_about_every_session_comes_in_pieces_whatever_is_here_of_it(
+    there: list[int], of_them: int, twice: int, here: int, others: int, fits: int, to_compare: bool
+) -> None:
+    """All that this machine lacks, though it has other lines of it, or the first ones; also where it takes in none, to
+    see what it has to push. No piece is larger than a parcel, or than one line, and none comes twice."""
+    at = "2026-12-22T10:00:00Z"
+    lines = [AnnotationEvent("session:x/a", f"t{n:02}", "present", at, "me").to_json_line() for n in range(20)]
+    with tempfile.TemporaryDirectory(prefix="siftd_pieces_") as tmp:
+        hub, ours = (Store(Path(tmp, name, "vault"), Path(tmp, name, "tags"), name) for name in ("hub", "laptop"))
+        said = [lines[n] for n in (*there[:of_them], *there[: min(twice, of_them)])]
+        mine = [*lines[12 : 12 + others], *said[:here]]
+        for store, held in ((hub, said), (ours, mine)):
+            store.annotations.mkdir(parents=True)
+            (store.annotations / "hub.jsonl").write_bytes(b"".join(held))
+        desk = SyncDesk(
+            vault_dir=hub.vault, annotations_dir=hub.annotations, accounts_dir=Path(tmp, "none"), device="hub"
+        )
+        pieces: list[bytes] = []
+
+        def server(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                told = desk.devices(None) if request.url.path.endswith("/devices") else desk.held(None, "hub")
+                return httpx.Response(200, json=told)
+            answer = desk.lacking(None, "hub", json.loads(request.content))
+            pieces.append("".join(tail["data"] for tail in answer["tails"]).encode())
+            return httpx.Response(200, json=answer)
+
+        side = _side(Remote("home", "https://home.example", "everything", {}, "[auth]"), server)
+        with patch("siftd.capture.exchange.PARCEL_LOG_BYTES", fits):
+            if to_compare:
+                tails = [tail for parcel in side.parcels("hub", {}) for tail in parcel.tails]
+                assert {line for tail in tails for line in tail.data.splitlines(keepends=True)} == {*said}
+            else:
+                pull(ours, side)
+                assert {*ours.said("hub", ANNOTATIONS)} == {*said, *mine}
+            assert b"".join(pieces) in b"".join(said) and pieces.count(b"") <= 1
+            assert all(len(piece) <= fits or piece.count(b"\n") == 1 for piece in pieces)
+            asked = len(pieces)
+            assert to_compare or pull(ours, side).logs == frozenset()
+            assert others or to_compare or len(pieces) == asked
+
+
 def test_what_is_held_of_a_hundred_thousand_conversations_is_read_and_brackets_are_not() -> None:
     """Each ``[],`` takes thirty times as much in memory as on its way. What siftd says is text, nearly all of it."""
     beside = ("", "/facts.json", "/side/meta")
     logs = [f"sources/claude_code/{n:036}{part}.jsonl" for n in range(100_000) for part in beside]
-    held = json.dumps(dict.fromkeys(logs, [1_234_567, "0" * 64]), separators=(",", ":")).encode()
+    said = held_to_json(dict.fromkeys(logs, Held(1_234_567, "0" * 64)))
+    held = json.dumps(said, separators=(",", ":")).encode()
     remote = Remote("home", "https://home.example", "everything", {}, "[auth]")
     assert len(_side(remote, lambda _request: httpx.Response(200, content=held)).held("laptop")) == len(logs)
     dense = (b"[" + many * ((1 << 21) // len(many)) + b"0]" for many in (b"[],", b'"ab",', b'{"":0},', b'"', b"["))
@@ -2567,9 +2621,10 @@ def test_a_server_neither_asks_for_nor_answers_what_it_was_not(tmp_path: Path) -
     """It gets the text that it was offered, each piece once, whatever names it knows; and says of a log only what it
     was asked about it."""
     said: dict[str, Any] = {}
+    there = held_to_json({_ONE.log: Held(1, "1" * 64)})
     side = _side(
         Remote("home", "https://home.example", "everything", {}, "[auth]"),
-        lambda request: httpx.Response(200, json=said if request.method == "POST" else {_ONE.log: [1, "1" * 64]}),
+        lambda request: httpx.Response(200, json=said if request.method == "POST" else there),
     )
     for lacking in (["1" * 64], ["0" * 64] * 2, "0", 1, [{}]):
         said["lacking"] = lacking

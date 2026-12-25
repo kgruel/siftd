@@ -38,7 +38,7 @@ from functools import cache, lru_cache
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, Protocol
 
-from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, normalize_device
+from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Span, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
 from siftd.annotations import AnnotationEvent, whole_lines
@@ -49,6 +49,7 @@ from siftd.capture.vault import (
     Owing,
     beside,
     classify_vault_source,
+    drop_erased_beside,
     in_bytes,
     settle_owed,
     sync_lock,
@@ -72,13 +73,12 @@ UNPACKS_TO, BESIDES = 100, MAX_CHUNK
 MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
 # The most of them that wait at once, with those that are still arriving, in bytes: what the largest log there may be
-# packs to at the worst. For more, those that have been still for longest go, and whose push that breaks off sends them
-# again.
+# packs to at the worst. For more, some go, and whose push that breaks off sends them again.
 MAX_STAGED = MAX_LOG >> 2
 # Room is counted in multiples of this: no less than a disk takes for a file, be it tiny, and so much that no more files
 # fit than are counted in a second.
 _BLOCK = 1 << 16
-_STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
+_STAGED_AGAIN = 3  # times that chunks are sent for one parcel: others may need the room where they wait meanwhile
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -96,6 +96,11 @@ class Damaged(Unexplained):
 
 class TooLarge(ExchangeError):
     """A log says that it holds more than siftd reads, or more than can come of the chunks it names."""
+
+
+class Misplaced(ExchangeError):
+    """An erasure gives other bytes for its lines than they have. It harms no vault that has the text; but one that is
+    sent what was left of it has nothing else to go by."""
 
 
 class Diverged(ExchangeError):
@@ -131,7 +136,8 @@ class StandIn(NamedTuple):
 
 @dataclass(frozen=True)
 class Tail:
-    """The end of a log, for a store that holds ``after`` of it; of one about every session, lines it may lack."""
+    """The end of a log, for a store that holds ``after`` of it, or as much of it as a parcel takes. Of one about every
+    session, lines that it may lack: ``after`` says how far into the sender's they stand."""
 
     log: str  # ERASURES, ANNOTATIONS, or the path of a manifest in the device's folder
     after: Held
@@ -159,7 +165,7 @@ class LeftOut(NamedTuple):
 
     device: str
     log: str
-    why: Unexplained | TooLarge
+    why: Unexplained | TooLarge | Misplaced
 
 
 @dataclass(frozen=True)
@@ -316,7 +322,7 @@ def _cut(log: str, data: bytes, start: int = 0) -> Iterator[Tail]:
     new: set[str] = set()
 
     def piece() -> Tail:
-        after = _NOTHING if log in _ABOUT_ALL else Held(at, before.hexdigest())
+        after = Held(at, before.hexdigest())
         before.update(data[at:end])
         return Tail(log, after, data[at:end])
 
@@ -358,16 +364,17 @@ class _Room:
     @staticmethod
     def _make_room(size: int, folder: Path, own: str) -> int:
         """What is taken once there is room for ``size`` more. A sixteenth is left free besides, so that not every chunk
-        that comes to a full folder has it counted again."""
-        taken, others = 0, list[tuple[int, int, Path]]()
+        that comes to a full folder has it counted again. Those that are still arriving go first, or whoever holds them
+        up would have what is here whole go for them."""
+        taken, others = 0, list[tuple[bool, int, int, Path]]()
         for path in folder.iterdir():
             with contextlib.suppress(FileNotFoundError):
                 stat = path.stat()
                 taken += _room_of(stat.st_size)
                 if path.name != own and path.suffix != OWED:
-                    others.append((stat.st_mtime_ns, _room_of(stat.st_size), path))
+                    others.append((path.suffix == ".zst", stat.st_mtime_ns, _room_of(stat.st_size), path))
         if taken + size > MAX_STAGED:
-            for _, room, path in sorted(others):
+            for _, _, room, path in sorted(others):
                 with contextlib.suppress(FileNotFoundError):  # it is whole just now, or was taken in
                     _give_up(path)
                 taken -= room
@@ -520,15 +527,19 @@ class Store:
         """What a store that holds ``theirs`` of ``device`` lacks: of every log, or of those in ``names``.
 
         Of a session's log it has more of, there is nothing to send. Of a log about every session it gets the lines
-        after those it holds, or all of them when it holds others, and at once. An erasure here may sweep a chunk that
-        a parcel offers before it is asked for: then :meth:`chunks` says so, and the next exchange sends what is left.
+        after those it holds, or all of them when it holds others; or those after what ``theirs`` says it was sent of
+        the log so far, which is then as with a session's: so many bytes, as they stand here. An erasure here may sweep
+        a chunk that a parcel offers before it is asked for: then :meth:`chunks` says so, and the next exchange sends
+        what is left.
         """
         lacking: list[tuple[str, int]] = []  # each log, and where it goes on
         for log, data in self._logs(device, names):
             after = theirs.get(log, _NOTHING)
             if log in _ABOUT_ALL:
-                if Held.of(data, log) != after:
-                    lacking.append((log, after.size if Held.of(data[: after.size], log) == after else 0))
+                before = data[: after.size]
+                start = after.size if after in (Held.of(before, log), Held.of(before)) else 0
+                if start < len(data) and Held.of(data, log) != after:
+                    lacking.append((log, start))
             elif len(data) >= after.size:
                 if Held.of(data[: after.size]) != after:
                     raise Diverged(f"{device}: {log} says something else there than here")
@@ -537,8 +548,7 @@ class Store:
         batch: list[Tail] = []
         named: set[str] = set()
         for log, start in lacking:
-            data = self._read(device, log)
-            for tail in _cut(log, data, start) if log not in _ABOUT_ALL else [Tail(log, _NOTHING, data[start:])]:
+            for tail in _cut(log, self._read(device, log), start):
                 if batch and sum(map(_spoken, (*batch, tail))) > PARCEL_LOG_BYTES:
                     yield self._parcel(device, batch)
                     batch, named = [], set()
@@ -632,11 +642,21 @@ class Store:
         other copies of the session follow when the index does (:func:`siftd.capture.vault.spread_erasures`).
         """
         paths = [(tail, self._paths(device, tail.log)) for tail in parcel.tails]
+        for tail, (path, *_) in paths:
+            if path.is_dir() or any(map(Path.is_file, path.parents)):
+                raise ExchangeError(f"{device}: {tail.log} cannot be kept beside the logs that are here")
         self._check(parcel)
         for tail, kept in paths:
             if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
                 raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
         settle_owed(self.vault, self.device, tried=False)  # this may come again because the first time was cut off
+        try:
+            return self._receive(device, parcel, paths)
+        except ExchangeError:
+            settle_owed(self.vault, self.device, tried=False)  # another exchange was faster, after this had begun
+            raise
+
+    def _receive(self, device: str, parcel: Parcel, paths: list[tuple[Tail, list[Path]]]) -> tuple[str, ...]:
         vault, sent = Vault(self.vault, self.device), _stand_ins_of(device, parcel)
         with Owing(self.vault) as owing:
             with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
@@ -655,10 +675,11 @@ class Store:
                     owing.note(sent)
                 taken = read_from.intersection(absent)  # no log here would be read from any other
                 news = self._take_in(taken, paths)
-            for waiting in self._staging.glob("*.zst") if ERASURES in news else map(self._staged, absent):
+            for waiting in map(self._staged, absent):
                 waiting.unlink(missing_ok=True)
             if ERASURES in news:
                 vault.settle(gc=True, sent=sent)
+                drop_erased_beside(vault)
             elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
                 (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
             ):
@@ -689,7 +710,8 @@ class Store:
         return Parcel(tuple(tails))
 
     def _check(self, parcel: Parcel) -> None:
-        """Refuse a tag or an erasure that the readers of these logs would trip over, for they read them whole."""
+        """Refuse a tag or an erasure that the readers of these logs would trip over, for they read them whole; and an
+        erasure that gives other bytes for its lines than they have here (:class:`Misplaced`)."""
         for tail in parcel.tails:
             if tail.log not in _ABOUT_ALL:
                 continue
@@ -706,8 +728,16 @@ class Store:
                     (scratch.root / "devices" / "check").mkdir(parents=True)
                     (scratch.root / "devices" / "check" / ERASURES).write_bytes(tail.data)
                     scratch.settle()  # reads every record as a vault does
+                    here = Reader(self.vault) if (self.vault / "vault.json").is_file() else scratch
+                    misplaced = here.misplaced(
+                        (Span(at, record["lines"]), record["first_byte"], record["bytes"])
+                        for record in records
+                        if "erase" in record and (at := _erased(record)).line is not None
+                    )
             except (*_MISSHAPEN, VaultError) as exc:
                 raise ExchangeError(f"{tail.log}: a record is not one siftd writes") from exc
+            if misplaced:
+                raise Misplaced(f"{tail.log}: it gives other bytes for {misplaced[0].at} than are there")
 
     def _told(self, device: str, parcel: Parcel, trial: Vault) -> list[_Told]:
         """What the sessions' logs in ``parcel`` say anew, generation by generation, and they in the vault for a
@@ -1038,7 +1068,7 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
             for some in itertools.batched(lacking, _PARCEL_CHUNKS):
                 to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
         raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
-    except (Unexplained, TooLarge) as exc:
+    except (Unexplained, TooLarge, Misplaced) as exc:
         if len(parcel.tails) == 1:
             log = parcel.tails[0].log
             why = Damaged(f"{device}: a part of {log} is damaged: {exc}") if isinstance(exc, Damaged) else exc

@@ -1491,8 +1491,7 @@ def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkey
 
 
 def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A log of tags comes whole, however many parcels it would fill, and a chunk that is larger than nearly all are
-    comes too."""
+    """A log of tags that fills many parcels, and a chunk that is larger than nearly all are."""
     monkeypatch.setattr("siftd.surface.remote.TARGET", 1 << 18)
     app, _pushes = _sync_server(tmp_path / "hub")
     hub, bench = Store(tmp_path / "hub/vault", tmp_path / "hub/tags", "hub"), _machine(tmp_path / "bench", "bench")
@@ -1503,8 +1502,9 @@ def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: 
         tag = f"{n}{'"' * 100_000}"
         append_annotation(hub.annotations, "hub", target="session:claude_code/large", tag=tag, state="present", by="x")
     with TestClient(app=app) as client:
-        asked = {ANNOTATIONS: [0, hashlib.sha256().hexdigest()]}
-        assert len(client.post("/api/v1/sync/devices/hub/lacking", json=asked).content) > MAX_PARCEL
+        asked = held_to_json({ANNOTATIONS: Held.of(b"")})
+        answered = len(client.post("/api/v1/sync/devices/hub/lacking", json=asked).content)
+        assert 2 * PARCEL_LOG_BYTES * 0.9 < answered <= MAX_PARCEL
         pull(bench, _as(client, ""))
     assert _read(bench) == _read(hub) and bench.held("hub") == hub.held("hub")
 

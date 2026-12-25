@@ -24,7 +24,6 @@ from zoneinfo import ZoneInfo
 import pytest
 import rawcask._zstd as rawcask_zstd
 from harnesslog import (
-    AdapterParseError,
     Bundle,
     Harness,
     Line,
@@ -82,7 +81,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
-from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
+from siftd.capture.vault import LogTooLarge, NotCaptured, Owing, UnknownFormat
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.surface.ops import CallContext, update_index_of
@@ -1214,7 +1213,8 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ails: str
 ) -> None:
     """The one that can be read loses the conversation, and the other is named. Of a journal that itself cannot be read
-    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and nothing is added to it again."""
+    nobody can tell the lines, so a conversation of it stays; it goes as a whole, and what is said from then on is kept,
+    and nothing of before, also not where the database is found in another place."""
     roam = RoamSession(tmp_path / "workers", "roam")
     agent = roam.send_agent(1)
     roam.ask(agent, "TOP_SECRET")
@@ -1240,16 +1240,18 @@ def test_erasing_a_journal_where_one_of_its_copies_cannot_be_read(
     erase_source(bench, Address("bench", there.source), reason="nobody can read it")
     gen = bench.generation(there)
     assert sum(size for _, size in gen.erased) == gen.through_byte
-    with pytest.raises(AdapterParseError, match="the last line of its journal is erased"):
-        capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
-    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
-    held = {at: bench.generation(at).through_byte for at in bench.sources(device="bench")}
-    failed: list[NotCaptured] = []
-    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
-    assert not capture_all(bench, harnesses=[pi_roam.HARNESS], force=True, failed=failed)
-    assert {each.path for each in failed} == {roam.path, copy}
-    assert {at: bench.generation(at).through_byte for at in bench.sources(device="bench")} == held
     assert here in spread_erasures(laptop).held_by  # what bench's named, nobody knows
+    copy = Path(shutil.copytree(tmp_path / "workers", tmp_path / "other" / "workers"), "roam", roam.path.name)
+    monkeypatch.undo()
+    monkeypatch.setattr("siftd.capture.vault.discover", lambda *_: [roam.path, copy])
+    for says in ("", "said since"):
+        if says:
+            roam.ask(agent, says)
+        assert len(capture_all(bench, harnesses=[pi_roam.HARNESS], force=True)) == 2
+        spread_erasures(bench)
+        journals = [at for at in bench.sources(device="bench") if at.source.count("/") == 1]
+        shown = repr([assemble(reconstruct_bundle(bench, pi_roam.HARNESS, at).bundle) for at in journals])
+        assert len(journals) == 2 and says in shown and "TOP_SECRET" not in shown and "more" not in shown
 
 
 def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:
@@ -1568,6 +1570,48 @@ def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
     monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 23)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
+
+
+@pytest.mark.parametrize("what", ["a log in the way", "a log that was faster", "an erasure", "a step that was stopped"])
+def test_what_others_do_clears_away_no_chunk_that_waits_but_an_erased_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Or one machine could have another send its chunks again for ever. What is refused is owed nothing."""
+    hub, waiting = _exchange_store(tmp_path, "hub", b"own\n"), tmp_path / "hub" / "vault-incoming"
+    laptop, bench = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "bench", b"SECRET\n")
+    secret = Address("bench", "claude_code/s")
+    if what != "a log that was faster":
+        push(bench, hub)
+    hub.stage((_packed(laptop) | _packed(bench)).items())
+    erased = _packed(bench).keys()
+    if what in ("a log in the way", "a log that was faster"):
+        erased, again = set(), _exchange_store(tmp_path / "again", "bench")  # rawcask would not have both in one vault
+        log = tmp_path / "below.jsonl"
+        log.write_bytes(b"two\n")
+        Vault(again.vault, "bench").capture(f"{secret.source}.jsonl/below", log, force=True)
+        (parcel,) = again.parcels("bench", {})
+        hub.stage(again.chunks(parcel.chunks))
+        note = Owing.note
+
+        def noted(owing: Owing, sent: Mapping[Address, str]) -> None:
+            assert what == "a log that was faster"
+            note(owing, sent)
+            monkeypatch.undo()
+            push(bench, hub)
+
+        monkeypatch.setattr(Owing, "note", noted)
+        with pytest.raises(ExchangeError, match="cannot be kept"):
+            hub.receive("bench", parcel)
+        assert not set(parcel.chunks) & {path.stem for path in (hub.vault / "chunks").rglob("*.zst")}
+    elif what == "an erasure":
+        erase_source(Vault(bench.vault, "bench"), secret)
+        push(bench, hub)
+    else:
+        erase_source(Vault(hub.vault, "hub"), secret)
+        (waiting / "left.owed").touch()
+        hub.tidy()
+    assert not list(waiting.glob("*.owed")) and _packed(laptop).keys() <= {path.stem for path in waiting.iterdir()}
+    assert not erased & _packed(hub).keys()
 
 
 def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:

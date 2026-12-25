@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -28,7 +28,7 @@ from harnesslog.decoders import claude_code, pi_roam, vscode
 from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
-from rawcask import Address, Generation, Reader, Vault, VaultError
+from rawcask import Address, Generation, Reader, Span, Vault, VaultError
 from verify.helpers import RoamSession, stopped_at
 
 from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
@@ -51,6 +51,7 @@ from siftd.capture.exchange import (
     Diverged,
     ExchangeError,
     Held,
+    Misplaced,
     Parcel,
     StandIn,
     Store,
@@ -94,8 +95,9 @@ def test_encode_segment_roundtrip_and_rawcask_validity(seg: str) -> None:
 
 _HELD = st.builds(lambda data: Held.of(data), st.binary(max_size=8))
 _SHA = st.sampled_from(["0" * 64, "f" * 64, "0" * 63, "F" * 64, "../etc"])
+_N = st.sampled_from([-1, 0, 3, "03", 10**30])
 _JSON = st.recursive(
-    st.none() | st.booleans() | st.integers(-1, 3) | st.text(max_size=3) | _SHA,
+    st.none() | st.booleans() | st.integers(-1, 3) | st.text(max_size=3) | _SHA | st.builds("{} {}".format, _N, _SHA),
     lambda inner: st.lists(inner, max_size=3)
     | st.dictionaries(
         st.sampled_from(["tails", "log", "after", "data", "chunks", "stand_ins", "x"]), inner, max_size=5
@@ -124,7 +126,7 @@ def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[st
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
     assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
-    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d")):
+    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c"), Damaged("d"), Misplaced("e")):
         back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
         assert (type(back), str(back)) == (type(refusal), str(refusal))
 
@@ -1320,6 +1322,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         for whose in (None, *self.erased_in):
             self._is_kept_as_it_reads(whose)
         names = {MARKER, "vault", "annotations", "accounts"}
+        if self.read_in_place and (noted := target / "vault-incoming").exists():  # what an ingest there owed
+            names.add(noted.name)
+            assert not [*noted.iterdir()]
         assert {path.name for path in target.iterdir()} <= names
 
         held = {path: path.stat().st_ino for path in target.rglob("*.*")}
@@ -1541,8 +1546,8 @@ _BLOCK, _ROOM = 65_536, 16 * 65_536
 def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(steps: list[tuple[str, int, int]]) -> None:
     """Chunks come to one store side by side, in pieces, and wait there for their logs. At any time their files take no
     more of the disk than all of them may. A piece is refused only where its own chunk is too much. When the room is
-    needed, and at no other time, those go that nothing was written to for longest, whether they are whole or not; but
-    never what another parcel notes there while it is taken in."""
+    needed, and at no other time, those go that are not whole yet, and then the others, first what nothing was written
+    to for longest; but never what another parcel notes there while it is taken in."""
 
     def room(size: int) -> int:
         return max(1, -(-size // _BLOCK)) * _BLOCK
@@ -1559,7 +1564,8 @@ def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(ste
         def make_room(own: str, more: int) -> bool:
             """Whether there is some, once what has to go for it is gone."""
             taken = sum(size for _, size in there.values()) + more
-            for _, size, name in sorted((*at, name) for name, at in there.items()) if taken > _ROOM else ():
+            in_turn = sorted((name.endswith(".zst"), *at, name) for name, at in there.items())
+            for _, _, size, name in in_turn if taken > _ROOM else ():
                 if name not in (own, "note.owed") and taken > _ROOM - _ROOM // 16:
                     del there[name]
                     taken -= size
@@ -1887,6 +1893,205 @@ class ExchangeMachine(RuleBasedStateMachine):
         }
         for zst in work.vault.parent.rglob("*.zst"):
             assert others.isdisjoint(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
+
+
+_FALSE = ("longer", "earlier", "past the end", "of the next generation", "all that comes", "of no line")
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    journal=st.booleans(),
+    named=st.integers(0, 7),
+    erased=st.none() | st.integers(0, 7),
+    false=st.sampled_from(_FALSE),
+    by=st.sampled_from([1, 50, 10**12]),
+    target=st.sampled_from([1, 200, 1 << 22]),
+)
+def test_a_false_record_of_an_erasure_takes_the_lines_that_it_names_and_no_other(
+    journal: bool, named: int, erased: int | None, false: str, by: int, target: int
+) -> None:
+    """One that is on a server already, in the name of anybody. Whatever it says of bytes and of lines to come, the
+    log goes on whole on its machine, and a new machine can have all of it. One of other bytes than its lines have goes
+    no further than to those that cannot tell, and one that has not come in does not."""
+    with tempfile.TemporaryDirectory(prefix="siftd_false_") as tmp:
+        stores = {n: Store(Path(tmp, n, "vault"), Path(tmp, n, "tags"), n) for n in ("laptop", "hub", "new", "eve")}
+        laptop, hub, new, eve = stores.values()
+        vault = Vault(laptop.vault, "laptop")
+        Vault(hub.vault, "hub")
+        roam = RoamSession(Path(tmp, "workers"), "roam")
+        log = roam.path if journal else Path(tmp, "s.jsonl")
+        said = 0
+
+        def goes_on() -> Address:
+            nonlocal said
+            for _ in range(3):
+                said += 1
+                if journal:
+                    roam.ask(1, f"words {said}")
+                else:
+                    log.write_bytes(b"".join(f"line {n + 1}\n".encode() for n in range(said)))
+            harness = pi_roam.HARNESS if journal else claude_code.HARNESS
+            return capture_source(vault, harness, log, target=target, force=True).address
+
+        def reads(store: Store, at: Address) -> list[bytes | None]:
+            return [line.data for line in Reader(store.vault).lines(replace(at, generation=None))]
+
+        at = goes_on()
+        was = list(vault.lines(at))
+        says, last = was[1:-1] if journal else was[:-1], was[-1]  # a journal's first line names the conversation
+        line, gone = (says[n % len(says)] for n in (named, erased or 0))
+        if erased is not None:
+            vault.erase(gone.address, reason="r")
+        gone = set() if erased is None else {(gone.address.line or 0) - 1}
+        assert not push(laptop, hub).left_out
+
+        begin, size = line.offset or 0, len(line.data or b"")
+        n, count = line.address.line or 0, 1
+        if false == "longer":
+            size += by
+        elif false == "earlier":
+            begin, size = max(0, begin - by), size + by
+        elif false in ("past the end", "of the next generation"):
+            n = (last.address.line or 0) + 1 if false == "past the end" else 1
+            count, begin = 5, (last.offset or 0) + len(last.data or b"")
+        else:
+            assume(not journal)  # one without the lines that name things is begun anew, as the next test has it
+            count = 1 << 40
+        where = replace(at, line=n, generation=(at.generation or 0) + (false == "of the next generation"))
+        record = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": str(where), "reason": "exchange"}
+        record |= {"lines": count, "first_byte": begin, "bytes": size}
+        if false == "of no line":
+            record = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": str(at), "reason": "exchange"}
+            n = 1
+        taken = set(range(n - 1, min(n - 1 + count, len(was)))) if false != "of the next generation" else set()
+        for store in (hub, eve):
+            erasures = store.vault / "devices" / "aaa" / ERASURES
+            erasures.parent.mkdir(parents=True)
+            erasures.write_bytes(json.dumps(record).encode() + b"\n")
+
+        misplaced = false in ("longer", "earlier")
+        clean = Store(Path(tmp, "clean", "vault"), Path(tmp, "clean", "tags"), "clean")
+        assert not push(laptop, clean).left_out
+        Vault(eve.vault, "eve")
+        for left in (push(eve, clean).left_out, pull(laptop, hub).left_out):
+            assert [(one.device, one.log, type(one.why)) for one in left] == (
+                [("aaa", ERASURES, Misplaced)] if misplaced else []
+            )
+
+        now = goes_on()
+        texts = [one.data for one in was]
+        texts += [one.data for one in list(vault.lines(now))[len(was) :]]
+        assert len(texts) >= len(was) + 3 and None not in texts and not any(b"\0" in (text or b"") for text in texts)
+        here = gone if misplaced else gone | taken
+        assert reads(laptop, now) == [None if i in here else text for i, text in enumerate(texts)]
+        assert not push(laptop, hub).left_out and not pull(new, hub).left_out
+        for store in (hub, new):
+            assert reads(store, now) == [None if i in gone | taken else text for i, text in enumerate(texts)]
+
+
+_FOREIGN_STEPS = st.one_of(
+    st.tuples(st.just("say"), st.integers(0, 1)),
+    st.tuples(st.just("change"), st.integers(0, 9)),
+    st.tuples(st.just("capture"), st.booleans()),
+    st.tuples(st.just("erase"), st.sets(st.integers(0, 30), max_size=4), st.booleans()),
+    st.tuples(st.just("erase all from"), st.integers(0, 30)),
+)
+
+
+@settings(max_examples=100, deadline=None)
+@given(steps=st.lists(_FOREIGN_STEPS, max_size=16))
+@example(steps=[("say", 0), ("capture", False), ("erase", set(), True), ("say", 0)])
+@example(steps=[("say", 0), ("capture", False), ("erase", {4}, True), ("say", 1), ("capture", True), ("say", 1)])
+@example(steps=[("capture", False), ("say", 0), ("capture", False), ("erase all from", 2), ("capture", False)])
+@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {4}, True), ("say", 0)])
+@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {4, 5}, False)])
+@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {5}, False), ("say", 0)])
+@example(steps=[("say", 0), ("say", 1), ("capture", False), ("erase", {0, 1, 4}, False)])
+@example(steps=[("say", 0), ("capture", False), ("say", 0), ("capture", False), ("erase", {5}, True), ("say", 0)])
+def test_a_journal_goes_on_whatever_is_erased_of_it(steps: list[tuple[Any, ...]]) -> None:
+    """Also the lines that name what was captured, or a conversation, which siftd itself leaves. What was erased comes
+    back into no part of the vault, and nothing else that was captured is lost, nor what is said from the next capture
+    on. What was said before that one is lost only where nobody can tell it from what was erased. Where that is so, it
+    is said of the generations before that they may still have some."""
+    with tempfile.TemporaryDirectory(prefix="siftd_anew_") as tmp:
+        root = Path(tmp)
+        roam = RoamSession(root / "workers", "roam")
+        agents = [1, roam.send_agent(1)]
+        vault, eve = Vault(root / "vault", "laptop"), Vault(root / "vault", "eve")
+        at = Address("laptop", "pi_roam/roam")
+        says: dict[str, tuple[int, str]] = {}  # each row, whose it is, and what it says now
+        lines: list[bytes] = []  # of the generation there is, with what is erased
+        gone = set[str]()
+        captured = set[str]()
+        untold = set[str]()
+
+        def erase(numbers: Collection[int]) -> None:
+            text = b"".join(lines[n - 1] for n in numbers)
+            gone.update(one for one in captured if one.encode() in text)
+
+        def capture(stopped: bool) -> None:
+            nonlocal lines
+            left = [line.data if line.data != b"\n" else None for line in vault.lines(at)] if lines else [b""]
+            ends = [n for n, line in enumerate(lines) if line.startswith(b'{"captured"')]
+            nameless, first = False, 0
+            for end, following in itertools.zip_longest(ends, ends[1:]):
+                if left[end] is None:  # and it is known to be such a line by the next one, or as the last of all
+                    known = following is None or left[following] is not None
+                    nameless |= None in left[first : end if known else end + 1]
+                first = end + 1
+            if nameless:
+                untold.update(text for _, text in says.values() if text not in captured)
+            erases = KeyboardInterrupt if stopped else Vault.erase_many
+            with patch.object(Vault, "erase_many", autospec=True, side_effect=erases):
+                with contextlib.suppress(KeyboardInterrupt):
+                    capture_source(vault, pi_roam.HARNESS, roam.path, target=200, force=True)
+            before, lines = lines, [line.data or b"" for line in vault.lines(at)]
+            if [line.strip() for line in lines[: len(before)]] == [(line or b"").strip() for line in left]:
+                lines[: len(before)] = before
+            captured.update(text for _, text in says.values() if text.encode() in b"".join(lines))
+
+        for number, (step, *args) in enumerate([*steps, ("capture", False), ("say", 0), ("capture", False)]):
+            text = f"ROAM_{number:03d}."
+            if step == "say":
+                agent = agents[args[0]]
+                says[roam.ask(agent, text)] = agent, text
+            elif step == "change" and says:
+                name = [*says][args[0] % len(says)]
+                agent = says[name][0]
+                roam.ask(agent, text, int(name.partition("/")[2]))
+                says[name] = agent, text
+            elif step == "capture":
+                capture(*args)
+            elif step == "erase" and lines:
+                numbers = {1 + n % len(lines) for n in args[0]} | ({len(lines)} if args[1] else set())
+                erase(numbers)
+                now = vault.generation(at).address
+                eve.erase_many([Span(replace(now, line=n)) for n in numbers], reason="by whoever")
+            elif step == "erase all from" and lines:
+                first = 1 + args[0] % (len(lines) + 1)
+                erase(range(first, len(lines) + 1))
+                record = {"v": 1, "when": "2026-12-24T10:00:00Z", "reason": "by whoever", "lines": 1 << 40}
+                record |= {"erase": str(replace(vault.generation(at).address, line=first)), "first_byte": 0, "bytes": 1}
+                (eve.root / "devices" / "eve").mkdir(exist_ok=True)
+                with (eve.root / "devices" / "eve" / ERASURES).open("ab") as log:
+                    log.write(json.dumps(record).encode() + b"\n")
+                eve.settle()
+        unsure = spread_erasures(vault).held_by
+        if all(args == [set(), True] for step, *args in steps if step.startswith("erase")):
+            assert not unsure, "a line that names what was captured says nothing"
+        assert not any(line.data == b"\n" for line in vault.lines(at)), "what is blank is erased, by the record too"
+
+        begun = vault.generation(at).address
+        for text in ("", "and the last."):
+            if text:
+                says[roam.ask(1, text)] = 1, text
+            capture_source(vault, pi_roam.HARNESS, roam.path, target=200, force=True)
+            unsure = spread_erasures(vault).held_by
+            now = {text for _, text in says.values()}
+            shown = repr(assemble(reconstruct_bundle(vault, pi_roam.HARNESS, at).bundle).conversations)
+            assert now - gone - untold <= {text for text in now if text in shown} <= now - gone
+        assert vault.generation(at).address == begun, "begun anew once and for all"
+        assert unsure or not any(text.encode() in _chunks(vault.root) for text in gone)
 
 
 TestExchange = ExchangeMachine.TestCase
