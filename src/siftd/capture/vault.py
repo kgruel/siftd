@@ -1141,12 +1141,16 @@ def _is_facts(at: Address) -> bool:
 
 
 def _generations(vault: Reader, at: Address) -> list[Generation]:
-    """The generation ``at`` names, or every generation of its source."""
-    last = vault.generation(at)
-    if at.generation is not None:
-        return [last]
-    numbers = range(1, last.address.generation or 0)
-    return [*(vault.generation(Address(at.device, at.source, number)) for number in numbers), last]
+    """The generation ``at`` names, or every generation of its source. A capture passes over the numbers that an erasure
+    had named before, so some may be missing."""
+    last, found = vault.generation(at), list[Generation]()
+    for number in range(1, last.address.generation or 0) if at.generation is None else ():
+        try:
+            found.append(vault.generation(Address(at.device, at.source, number)))
+        except VaultError as exc:
+            if exc.code != "generation-unknown":
+                raise
+    return [*found, last]
 
 
 def _unless_damaged[Found](

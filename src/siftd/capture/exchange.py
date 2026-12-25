@@ -1222,10 +1222,13 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
         return {n: at for n, at in logs.items() if n not in _ABOUT_ALL and primary_of(source_of(n)) not in noted}
 
     @cache
-    def said_there(device: str) -> dict[str, frozenset[bytes]]:
+    def said_there(device: str) -> dict[str, set[bytes]]:
         manifests = {log: there for log, there in held(device).items() if log not in _ABOUT_ALL}
-        tails = [tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails]
-        return {tail.log: frozenset(_lines(tail.data)) for tail in tails if tail.log in _ABOUT_ALL}
+        said: dict[str, set[bytes]] = {log: set() for log in _ABOUT_ALL}
+        for tail in (tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails):
+            if tail.log in _ABOUT_ALL:  # A long one comes in several parcels.
+                said[tail.log].update(_lines(tail.data))
+        return said
 
     @cache
     def erased_there() -> frozenset[str]:

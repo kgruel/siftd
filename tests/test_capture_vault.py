@@ -2166,6 +2166,30 @@ def test_what_is_yet_to_come_no_server_and_no_machine_erases(tmp_path: Path, pus
         assert [line.data for line in vault.lines(Address("laptop", source))] == reads
         push(laptop, hub)
         assert [line.data for line in Reader(hub.vault).lines(Address("laptop", source))] == reads
+        erase_source(vault, Address("laptop", source), reason="and what came is erased as ever")
+        assert not any(line.data for line in vault.lines(Address("laptop", source)))
+        assert spread_erasures(vault).held_by == ()
+
+
+def test_a_new_disk_pushes_though_what_it_erased_fills_more_than_a_parcel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That something of its logs was erased on a server for some projects says why this machine has none of it, and is
+    in whichever parcel."""
+    monkeypatch.setattr("siftd.capture.exchange.PARCEL_LOG_BYTES", 100)
+    work, laptop = _exchange_store(tmp_path, "work"), _exchange_store(tmp_path, "laptop")
+    log, vault = tmp_path / "s.jsonl", Vault(laptop.vault, "laptop")
+    log.write_bytes(b"one\n")
+    sources = [f"claude_code/{name}" for name in ("a", "b", "c")]
+    for source in sources:
+        vault.capture(source, log, force=True)
+    everything = Chosen({("laptop", source) for source in sources}, ())
+    push(laptop, work, everything)
+    for source in sources:
+        erase_source(vault, Address("laptop", source), reason="gone")
+    push(laptop, work, everything)
+    shutil.rmtree(tmp_path / "laptop")
+    assert pull(laptop, work, sent_some="work").left_out == push(laptop, work, everything).left_out == ()
 
 
 def test_a_server_for_some_projects_erases_nothing_that_it_was_not_sent(tmp_path: Path) -> None:
