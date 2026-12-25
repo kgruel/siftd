@@ -331,6 +331,7 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         with TestClient(app=upgraded) as after:
             assert "up" in after.get("/app.js", headers=held).text
         assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
+        assert client.get("/?in=siftd&t=19").status_code == 200, "a page's address says what the page likes"
 
         # The archive's 13 Sieve data routes
         assert (
@@ -410,6 +411,9 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert client.get("/api/v1/search?mode=bogus").status_code == 400
         assert client.get("/api/v1/search?view=bogus").status_code == 400
         assert client.get("/api/v1/workspaces?n=-5").status_code == 400
+        assert client.get("/api/v1/conversations?n=1&n=2").json() == {"error": "one 'n' at a time"}
+        asked = client.get("/api/v1/conversations?tag=a&tag=b&no_tag=c&all_tags=d")
+        assert asked.status_code == 200 and stub.calls[-1][1]["tags"] == (("a", "b"), ("d",), ("c",))
 
         # POST /api/v1/tag 400s
         assert (
@@ -615,7 +619,11 @@ def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_pat
         for ask in reads:
             alice, stranger = (client.request(**ask, headers=who(sub, "siftd:read")) for sub in ("alice", "stranger"))
             assert (alice.status_code, alice.content) == (200, stranger.content), ask
-            assert client.request(**ask, params={"owner": "alice"}, headers=who("bob", "siftd:read")).is_success, ask
+        for ask in asks:
+            misspelt = client.request(**ask, params={"no_tags": "secret"}, headers=who("bob", "siftd:read siftd:write"))
+            assert misspelt.status_code == 400 and "no parameter 'no_tags' here" in misspelt.json()["error"], ask
+        for listed in ("/api/v1/conversations", "/api/v1/search?q=a"):
+            assert client.get(listed, params={"owner": "alice"}, headers=who("bob", "siftd:read")).is_success
     with served(read_scopes="everyone") as client:
         for ask in reads:
             assert client.request(**ask).status_code == 401, ask
@@ -1021,7 +1029,7 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
         r_tag = client.post("/api/v1/tag", json={"action": "apply", "entity_id": first_sid, "tags": ["wired"]})
         assert r_tag.status_code == 200 and (ann_dir / "cfg-host.jsonl").is_file()
 
-        r_fts = client.get("/api/v1/search?q=containers+orchestration&mode=fts&search_embedder=ignored")
+        r_fts = client.get("/api/v1/search?q=containers+orchestration&mode=fts")
         assert r_fts.status_code == 200 and r_fts.json()["mode"] == "fts" and r_fts.json()["result_count"] == 0
         assert stub_builds == []
 

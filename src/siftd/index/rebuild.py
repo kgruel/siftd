@@ -736,6 +736,7 @@ def finalize_meta_and_vectors(
     build_stamp: str,
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    embed_new: bool,
     build_atlas: bool,
     prior_atlas: PriorAtlas | None,
     survey: bool,
@@ -772,7 +773,8 @@ def finalize_meta_and_vectors(
     chunks_with_vectors, embedded_now, atlas_status = 0, 0, "no_index"
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
-        embedded_now = search_idx.embed_missing(store).embedded
+        # Told to embed nothing, it still gives each text the vector that the store has for it.
+        embedded_now = search_idx.embed_missing(store, max_texts=None if embed_new else 0).embedded
         chunks_with_vectors = sum(
             len(r[0]) // 4 for r in conn.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
         )
@@ -891,6 +893,7 @@ def rebuild_index(
     legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
+    embed_new: bool = True,
     accounts_dir: Path | None = None,
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
@@ -901,7 +904,8 @@ def rebuild_index(
     that could not be before.
 
     ``legacy_vectors`` is the old release's ``embeddings.db``: what it holds for this index is taken over, not
-    embedded again (:func:`take_over_vectors`).
+    embedded again (:func:`take_over_vectors`). Without ``embed_new`` no text is embedded, not even the few that this
+    goes by: each has the vector that ``vectors_dir`` holds for it, or none until a run that embeds.
 
     When ``accounts_dir`` is there, the index is over the accounts with a folder in it and those ``legacy_db`` says a
     conversation is of; ``vault_dir`` and ``annotations_dir`` are then one store more, without a name. ``device`` is
@@ -1002,7 +1006,8 @@ def rebuild_index(
         # Phase 4: take over the old release's vectors, embed the rest, compute atlas cache, and write index_meta.
         taken_over, old_vectors_note = 0, None
         old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
-        if old_release and legacy_vectors is not None and vectors_dir is not None and embedder is not None:
+        has_old = embed_new and old_release  # what it takes over it checks by embedding some of it
+        if has_old and legacy_vectors is not None and vectors_dir is not None and embedder is not None:
             taken_over, old_vectors_note = take_over_vectors(
                 staged_conn, VectorStore(vectors_dir, embedder), legacy_vectors
             )
@@ -1014,6 +1019,7 @@ def rebuild_index(
                 build_stamp=stamp,
                 vectors_dir=vectors_dir,
                 embedder=embedder,
+                embed_new=embed_new,
                 build_atlas=build_atlas,
                 prior_atlas=prior_atlas,
                 survey=True,  # this index is nobody's yet
@@ -1047,6 +1053,7 @@ def rebuild_index(
                 legacy_vectors=legacy_vectors,
                 vectors_dir=vectors_dir,
                 embedder=embedder,
+                embed_new=embed_new,
                 accounts_dir=accounts_as_named,
                 device=device,
                 leave_out=leave_out,

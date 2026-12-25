@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import itertools
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -102,6 +103,7 @@ from siftd.index.rebuild import (
     name_projects,
     store_dirs,
     tag_events,
+    take_over_vectors,
     without_unreadable_accounts,
 )
 from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
@@ -341,6 +343,16 @@ def _not_indexed(accounts: Iterable[_AccountUpdate]) -> dict[str, int]:
     return count_unsaid(u for account in accounts for u in account.unsaid.values())
 
 
+def _without_vectors(conn: sqlite3.Connection, store: VectorStore) -> list[int]:
+    """What the index has text of and no vectors, as a run leaves it that is told to embed nothing."""
+    rows = conn.execute(
+        "SELECT d.ord FROM searchidx_docs d LEFT JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ? "
+        "WHERE v.doc IS NULL AND EXISTS (SELECT 1 FROM searchidx_chunks c WHERE c.doc = d.ord)",
+        (store.space,),
+    )
+    return [int(doc) for (doc,) in rows]
+
+
 def _fast_noop_result(
     index_path: Path,
     accounts: Sequence[_AccountUpdate],
@@ -348,6 +360,7 @@ def _fast_noop_result(
     *,
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    embed_new: bool,
     build_atlas: bool,
 ) -> RebuildResult | None:
     try:
@@ -368,6 +381,8 @@ def _fast_noop_result(
             chunks_with_vectors, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
+                if embed_new and _without_vectors(ro, store):
+                    return None
                 chunks_with_vectors = sum(
                     len(r[0]) // 4
                     for r in ro.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
@@ -552,11 +567,10 @@ def _existing_row_is_stale(row: sqlite3.Row, ref: str, plan: _IncPlan) -> bool:
     return existing_key in plan.changed_keys or existing_key in plan.removed_keys
 
 
-def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> int:
+def _pre_embed_chunks(index_path: Path, store: VectorStore, plan: _IncPlan) -> int:
     """Embed the changed sessions' new texts before the lock is taken; returns how many."""
-    if vectors_dir is None or embedder is None or not plan.to_upsert:
+    if not plan.to_upsert:
         return 0
-    store = VectorStore(vectors_dir, embedder)
     winning_folded: list[FoldedSession] = [folded for _, folded in plan.to_upsert]
     cached_shas: set[bytes] = set()
     with contextlib.suppress(sqlite3.DatabaseError, OSError):
@@ -610,10 +624,30 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
             ch.text for folded in winning_folded for ch in folded.search_chunks if chunk_key(ch.text) not in cached_shas
         )
     )
-    for i in range(0, len(texts), 64):
-        batch = texts[i : i + 64]
-        store.add(batch, embedder.embed(batch, "document"))
+    return _embed(store, texts)
+
+
+def _embed(store: VectorStore, texts: Sequence[str]) -> int:
+    for batch in itertools.batched(texts, 64):
+        store.add(batch, store.embedder.embed(batch, "document"))
     return len(texts)
+
+
+def _embed_what_waits(index_path: Path, store: VectorStore, old_vectors: Path | None) -> tuple[int, int, str | None]:
+    """Make vectors for what the index has none of, before the lock is taken; those that ``old_vectors``, the
+    ``embeddings.db`` of siftd 0.17, holds are taken from there. How many were, how many were made, and what the person
+    should know of the old file."""
+    taken, note, made = 0, None, 0
+    with contextlib.closing(idx_schema.open_index_ro(index_path)) as ro:
+        docs = _without_vectors(ro, store)
+        if docs and old_vectors is not None and old_vectors.is_file():
+            taken, note = take_over_vectors(ro, store, old_vectors)
+        for some in itertools.batched(docs, 64):  # each read whole, so that nobody waits for this to write
+            said = ro.execute(
+                "SELECT text FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))", (json.dumps(some),)
+            ).fetchall()
+            made += _embed(store, store.missing(text for (text,) in said))
+    return taken, made, note
 
 
 def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, ref: str) -> tuple[str, ...]:
@@ -1006,6 +1040,7 @@ def _apply_phase2_incremental(
     index_path: Path,
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    embed_new: bool,
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
@@ -1023,11 +1058,9 @@ def _apply_phase2_incremental(
 
     records = {inc_state_key(account.name): account.record for account in accounts}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
-    prior_atlas = (
-        load_prior_atlas(conn)
-        if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
-        else None
-    )
+    store = VectorStore(vectors_dir, embedder) if vectors_dir is not None and embedder is not None else None
+    redraw = sessions_changed or (embed_new and store is not None and bool(_without_vectors(conn, store)))
+    prior_atlas = load_prior_atlas(conn) if build_atlas and redraw and store is not None else None
     sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
         finalize_meta_and_vectors(
             conn,
@@ -1036,10 +1069,11 @@ def _apply_phase2_incremental(
             build_stamp=expected_stamp,
             vectors_dir=vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
             survey=False,  # everybody's index is held for this: `update_index` makes one that is due afterwards
-            update_atlas=sessions_changed,
+            update_atlas=redraw,
             extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
     )
@@ -1088,6 +1122,7 @@ def _commit_phase2_under_lock(
     raw_states: Mapping[str, str],
     vectors_dir: Path | None,
     embedder: Embedder | None,
+    embed_new: bool,
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
@@ -1129,6 +1164,7 @@ def _commit_phase2_under_lock(
                 index_path=index_path,
                 vectors_dir=vectors_dir,
                 embedder=embedder,
+                embed_new=embed_new,
                 build_atlas=build_atlas,
                 db_id=db_id,
                 expected_stamp=expected_stamp,
@@ -1199,6 +1235,7 @@ def update_index(
     legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
+    embed_new: bool = True,
     accounts_dir: Path | None = None,
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
@@ -1219,6 +1256,8 @@ def update_index(
     is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
     update that makes it.
 
+    Without ``embed_new`` no text is embedded: what is new is found by its words alone, until a run embeds what waits.
+
     ``on_whole``: told, before a rebuild begins, why there is one where only this can say (:data:`WholeReason`).
 
     A rebuild brings the index it has staged up to date with it: ``stands_at`` is where that is to stand, and ``anew``
@@ -1238,6 +1277,7 @@ def update_index(
             legacy_vectors=legacy_vectors,
             vectors_dir=vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             accounts_dir=accounts_dir,
             device=device,
             leave_out=left_out,
@@ -1327,7 +1367,13 @@ def update_index(
         and all(account.stands() and not account.new for account in accounts)
     ):
         noop = _fast_noop_result(
-            index_path, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
+            index_path,
+            accounts,
+            left_out,
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            embed_new=embed_new,
+            build_atlas=build_atlas,
         )
         if noop is not None:
             return _with_due_survey(noop)
@@ -1345,9 +1391,14 @@ def update_index(
         for account in accounts:
             account.plan = None  # A rebuild is not to hold what was read as well.
         return _fallback()
-    for account in accounts:
-        assert account.plan is not None
-        pre_embedded += _pre_embed_chunks(index_path, vectors_dir, embedder, account.plan)
+    taken_over, old_vectors_note = 0, None
+    if embed_new and vectors_dir is not None and embedder is not None:
+        store = VectorStore(vectors_dir, embedder)
+        for account in accounts:
+            assert account.plan is not None
+            pre_embedded += _pre_embed_chunks(index_path, store, account.plan)
+        taken_over, made, old_vectors_note = _embed_what_waits(index_path, store, legacy_vectors)
+        pre_embedded += made
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
     try:
@@ -1359,6 +1410,7 @@ def update_index(
             raw_states=raw_inc_states(meta0),
             vectors_dir=vectors_dir,
             embedder=embedder,
+            embed_new=embed_new,
             build_atlas=build_atlas,
             db_id=db_id,
             expected_stamp=expected_stamp,
@@ -1371,4 +1423,9 @@ def update_index(
         result = _fallback()
     else:
         result = _with_due_survey(replace(result, logs_read=to_read))
-    return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)
+    return replace(
+        result,
+        vectors_embedded=pre_embedded + result.vectors_embedded,
+        vectors_taken_over=taken_over + result.vectors_taken_over,
+        old_vectors_note=old_vectors_note or result.old_vectors_note,
+    )

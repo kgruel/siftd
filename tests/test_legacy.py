@@ -2086,6 +2086,40 @@ def test_a_first_ingest_takes_old_vectors_over_and_later_ones_leave_the_file_alo
     assert (again.vectors_taken_over, again.vectors_embedded, again.old_vectors_note) == (0, 0, None)
 
 
+@pytest.mark.parametrize("held", [7, 0])
+def test_what_runs_that_embed_nothing_leave_one_that_embeds_makes_up_for(
+    archive: _Archive, tmp_path: Path, held: int
+) -> None:
+    """They send no text anywhere, whether they make the index or bring it up to date. The first run that embeds takes
+    over what the old file has, as a first ingest does, and makes the rest. What it made is kept."""
+    old = tmp_path / "embeddings.db"
+    if held:
+        _write_old_vectors(old, _all_kept(archive)[:held])
+    embedder = _TextEmbedder()
+
+    def ran(run: Callable[..., RebuildResult], embed_new: bool) -> tuple[int, int, int, int]:
+        done = run(
+            index_path=tmp_path / "index.db",
+            vault_dir=tmp_path / "vault",
+            legacy_db=archive.db,
+            legacy_vectors=old,
+            vectors_dir=tmp_path / "vectors",
+            embedder=embedder,
+            embed_new=embed_new,
+            build_atlas=False,
+        )
+        embedded = sum(map(len, embedder.calls))
+        embedder.calls.clear()
+        return done.chunks_with_vectors, done.vectors_taken_over, done.vectors_embedded, embedded
+
+    (tmp_path / "vault").mkdir()
+    assert [ran(update_index, False), ran(update_index, False), ran(rebuild_index, False)] == [(0, 0, 0, 0)] * 3
+    checked = held  # of the old file's, all are embedded once to see that they are what this embedder makes
+    assert ran(update_index, True) == (10, held, 10 - held, checked + 10 - held)
+    _assert_stored(tmp_path, archive, kept=archive.texts[:held])
+    assert [ran(update_index, True), ran(rebuild_index, False)] == [(10, 0, 0, 0)] * 2
+
+
 def test_the_take_over_holds_a_batch_of_the_old_file_not_the_file(archive: _Archive, tmp_path: Path) -> None:
     """Peak memory does not follow the size of the old file (here 0.6 and 12 MB of conversations since erased)."""
     peaks = []

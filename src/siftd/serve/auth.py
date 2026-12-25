@@ -31,6 +31,8 @@ from litestar.connection import ASGIConnection
 from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedException, PermissionDeniedException
 from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult
 
+from siftd.keys import EVERYONE
+
 # JWKS cache lifetime, and the minimum interval between forced refetches (a
 # forced refetch happens on an unknown-kid miss so IdP key rotation is picked up
 # without waiting out the TTL — rate-limited so bogus-kid tokens can't hammer it).
@@ -47,9 +49,6 @@ _READ_REFUSAL = (
     "You are signed in, but you may not read this server's conversations: your sign-in carries none of the "
     "scopes the server lets read. Ask its admin for one ([serve.auth] read_scopes lists them)"
 )
-
-# ``read_scopes`` set to this instead of a list: whoever can sign in reads everything.
-EVERYONE = "everyone"
 
 # The refusal a caller without the tagging permission gets. A server that names
 # no annotate_scopes tags with write, so it refuses in write's words, as it did
