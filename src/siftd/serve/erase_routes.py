@@ -13,7 +13,8 @@ from litestar.exceptions import PermissionDeniedException
 from litestar.response import Response
 
 from siftd.serve.auth import Access, erased_by, owner_filter, permissions
-from siftd.surface.erase import CannotErase, erase_conversation, plan_erasure
+from siftd.surface import journal
+from siftd.surface.erase import CannotErase, Erasure, erase_conversation, plan_erasure
 
 
 @get("/api/v1/me", sync_to_thread=False)
@@ -71,20 +72,26 @@ async def erase_route(
     agents, reason = (body.get("agents"), body.get("reason", "")) if isinstance(body, dict) else (None, None)
     if not isinstance(reason, str) or not (agents is None or isinstance(agents, bool)):
         return Response(content={"error": 'the body is {"agents"?: true or false, "reason"?: text}'}, status_code=400)
+
+    def erase() -> Erasure:
+        with journal.run("erase", index_path) as run:
+            done = erase_conversation(
+                id,
+                index_path=index_path,
+                vault_dir=vault_dir,
+                accounts_dir=accounts_dir,
+                legacy_db=legacy_db,
+                device=device,
+                agents=agents,
+                by=erased_by(request),
+                reason=reason,
+                only_of=only_of,
+            )
+            run.did({"erased": done.ids})
+        return done
+
     try:
-        erased = await asyncio.to_thread(
-            erase_conversation,
-            id,
-            index_path=index_path,
-            vault_dir=vault_dir,
-            accounts_dir=accounts_dir,
-            legacy_db=legacy_db,
-            device=device,
-            agents=agents,
-            by=erased_by(request),
-            reason=reason,
-            only_of=only_of,
-        )
+        erased = await asyncio.to_thread(erase)
     except CannotErase as exc:
         return Response(content=exc.to_dict(), status_code=409)
     except (PermissionError, FileNotFoundError) as exc:

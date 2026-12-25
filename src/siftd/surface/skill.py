@@ -21,7 +21,7 @@ WRITTEN = frozenset(
         "cd48745a5b280e0390e9180b3928a5f5cbdac4f2d60c05d9ec4f6a95b4018e04",  # 0.10.0
         "5a686e73f8114959ea3e0034cb514e536f34b3f3f7f91efe34b11ac7aeb3eebf",  # up to 0.12.4
         "0a5f419f44a90153b146605085c8bc1002fc078b98bb8235c45201ea6d9b43dc",  # up to 0.17.1
-        "6adc50eea1bb1aa7ccdf1fea441adc7200ca8a116f816081561e31d1a435e9b9",  # 0.18.0
+        "c7aa64dc2c21c9fd3474e407fa9620517e2b5eebbfda7693c50a97ec04868cf1",  # 0.18.0
     }
 )
 State = Literal["missing", "current", "older", "changed"]

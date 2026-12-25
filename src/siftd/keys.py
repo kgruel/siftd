@@ -320,7 +320,7 @@ def _set_in(config: Mapping[str, Any], *above: str) -> Iterator[tuple[list[str],
 
 def unknown_keys(config: Mapping[str, Any]) -> dict[str, str]:
     """The keys that ``config`` sets and siftd does not have, each with what took its place, if anything did. Not those
-    of ``[adapters]``: what is wrong there stops an ingest, which says so."""
+    of ``[adapters]``, which :func:`siftd.config.not_read` looks at."""
     return {
         dotted(parts): _instead(parts) or _nearest(parts)
         for parts, _ in _set_in(config)

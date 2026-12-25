@@ -88,7 +88,7 @@ group('what lineage, timing and economy add to a conversation', () => {
 
 /** siftd, answering the list from `rows` by name, and a word search from their titles once let go. */
 function siftd(rows: { id: string; title: string }[]) {
-  const said = { rows, status: 200, sends: '', bodies: 0, cache: [] as string[], fail: false, hold: null as Promise<void> | null };
+  const said = { rows, status: 200, sends: '', kind: '', bodies: 0, cache: [] as string[], fail: false, hold: null as Promise<void> | null };
   globalThis.fetch = (async (request: Request) => {
     const { pathname, searchParams: q } = new URL(request.url);
     if (pathname !== '/api/v1/conversations' || q.has('search') || q.has('file')) await said.hold;
@@ -103,7 +103,7 @@ function siftd(rows: { id: string; title: string }[]) {
     said.cache.push(request.cache);
     if (said.sends !== '') return new Response(said.sends);
     const body = new ReadableStream({ pull(to) { said.bodies++; to.enqueue(Buffer.from(encodeRows(said.rows.map(full)))); to.close(); } }, { highWaterMark: 0 });
-    return new Response(said.status === 200 ? body : '{}', { status: said.status, headers: { etag: `"${said.rows.map((r) => r.id)}"` } });
+    return new Response(said.status === 200 ? body : JSON.stringify(said.kind === '' ? {} : { kind: said.kind }), { status: said.status, headers: { etag: `"${said.rows.map((r) => r.id)}"` } });
   }) as unknown as typeof fetch;
   return said;
 }
@@ -167,6 +167,19 @@ group('one corpus after another', () => {
     for (const [status, trouble] of [[503, 'silent'], [401, 'signin'], [403, 'barred'], [200, '']] as const) {
       server.status = status;
       expect([(await pourNews()).trouble, shownIds()]).toEqual([trouble, ['a']]);
+    }
+  });
+
+  test('a siftd without an index it can read says why, and whether it is making one, before there is any list and after', async () => {
+    const server = siftd([row('a')]);
+    for (const [kind, reason] of [['making_index', 'making'], ['index_not_made', 'unmade'], ['newer_index', 'behind'], ['another', '']] as const) {
+      seedCorpus(null);
+      Object.assign(server, { status: 503, kind });
+      await expect(pourNews()).rejects.toMatchObject({ reason });
+      server.status = 200;
+      await pourNews();
+      server.status = 503;
+      expect([(await pourNews()).trouble, shownIds()]).toEqual([reason || 'silent', ['a']]);
     }
   });
 

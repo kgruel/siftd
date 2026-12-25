@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import json
 import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -60,6 +60,7 @@ from siftd.index.stamp import WholeReason
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter
 from siftd.paths import local_tz
 from siftd.peek import LAST_TURNS, RECENT, find_live_session, read_live_session
+from siftd.surface import journal
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -210,6 +211,7 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
         "vault_dir": str(vault.root),
         "device": vault.device,
         "captured": len(results),
+        "new": sum(r.primary.bytes > 0 for r in results),
         "results": [
             {
                 "source": r.source,
@@ -331,11 +333,12 @@ def _run_rebuild(
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
     if res.unread:
         remainders += (unread(res.unread),)
-    if res.old_vectors_note is not None:
-        remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
+    if res.old_vectors_note is not None:  # may have sqlite's words in it, so that it names what it is about
+        remainders += (Remainder(kind="old-vectors", note=res.old_vectors_note, ids=(str(legacy_vectors),)),)
     return (
         {
             "index_path": str(res.index_path),
+            "logs_read": res.logs_read,
             "sessions_indexed": res.sessions_indexed,
             "from_vault": res.from_vault,
             "from_legacy": res.from_legacy,
@@ -482,6 +485,10 @@ def translate_error(exc: Exception) -> Failure | None:
     return None
 
 
+def changes_the_archive(op: Op) -> bool:
+    return op.kind == "command"
+
+
 def build_faces(default_context: CallContext | None = None) -> Faces:
     """Construct the siftd :class:`faceplate.Faces` catalog.
 
@@ -503,6 +510,20 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if isinstance(caller.context, CallContext):
             return caller.context
         return default_context if default_context is not None else default_call_context(actor=caller.face)
+
+    def noted(op: Op) -> Op:
+        """``op``, with each run of it in the log of what siftd did, whichever face runs it."""
+
+        @functools.wraps(op.fn)
+        def does(**given: Any) -> Answer[Any]:
+            if op.name == "tag" and not any(given[name] for name in op.names - {"action"}):
+                return op.fn(**given)  # it lists the tags
+            with journal.run(op.name, _ctx(given[op.caller or ""]).index_path) as run:
+                answer = op.fn(**given)
+                run.did(answer.data, answer.remainder)
+            return answer
+
+        return replace(op, fn=does)
 
     def capture_op(
         harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
@@ -678,6 +699,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
+        wrote: Annotated[
+            str | None, Arg(help="Only those that changed this file: the end of its path, as retry.py or core/retry.py")
+        ] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
         visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
         set_aside: Annotated[bool, Arg(help="List warm-ups, prompt guesses and unanswered prompts too")] = False,
@@ -687,7 +711,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx, tags = _ctx(caller), TagFilter(tag, all_tags, no_tag)
-        listed = partial(
+        listed = functools.partial(
             idx_query.list_conversations,
             ctx.index_path,
             workspace=workspace,
@@ -699,6 +723,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             before=bound(before, local_tz()),
             active=True,
             search=search,
+            wrote=wrote,
         )
 
         def titled(**of: Any) -> dict[str, Any]:
@@ -750,12 +775,12 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Read a conversation, or a few turns of it, by its ID or the beginning of one."""
         ctx = _ctx(caller)
         window = _window(at_turn=at_turn, around=around, from_end=from_end, turns=turns)
-        detail = partial(
+        detail = functools.partial(
             idx_query.get_conversation_detail,
             ctx.index_path,
             include_thinking=thinking,
             include_tool_content=tools,
-            visible=frozenset({"metrics"}) if metrics else frozenset(),
+            visible=frozenset({"lineage", "metrics"} if metrics else {"lineage"}),
         )
         data = detail(session_id, **window)
         if data is None and (event := idx_query.turn_of_event(ctx.index_path, session_id)):
@@ -971,7 +996,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         query(export_op, name="export"),
         query(stats_op, name="stats"),
     )
-    return Faces(name="siftd", ops=ops, translate=translate_error)
+    return Faces(
+        name="siftd", ops=tuple(noted(op) if changes_the_archive(op) else op for op in ops), translate=translate_error
+    )
 
 
-__all__ = ["CallContext", "build_faces", "default_call_context", "translate_error"]
+__all__ = ["CallContext", "build_faces", "changes_the_archive", "default_call_context", "translate_error"]

@@ -10,7 +10,7 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from ftsvec import Embedder, Hit, Role, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
@@ -803,7 +803,7 @@ def search_index(
     if view in ("files", "wrote"):
         return _search_names(index_path, q, view=view, n=n)
     store: VectorStore | None = None
-    words, fusion = q, cast('Literal["narrow", "rrf"]', "rrf" if mode == "hybrid" else "narrow")
+    words, fusion = q, "rrf" if mode == "hybrid" else "narrow"
     if mode != "fts":
         if vectors_dir is not None and embedder is not None:
             if mode == "semantic":

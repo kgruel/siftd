@@ -21,15 +21,16 @@ from rawcask import Address, Reader
 from rawcask.address import disk_name
 
 from siftd.capture.vault import NotCaptured, find_erased_copies
-from siftd.config import WEB_CHATS, harness_settings, load_config
+from siftd.config import WEB_CHATS, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
-from siftd.keys import misread, unknown_keys
+from siftd.keys import misread
 from siftd.paths import account_dirs, config_file, list_accounts, pricing_override_file
 from siftd.pricing import prices_as_of
+from siftd.surface.journal import last_runs
 from siftd.surface.render import counted
 from siftd.surface.skill import skill_file, skill_folders, skill_state
 
@@ -131,22 +132,22 @@ def _named(what: Sequence[str]) -> str:
 
 def unread(logs: Sequence[UnreadLog]) -> Remainder:
     """The line of an ingest: what may be done about them stands in the answer of ``siftd doctor``."""
-    which = _named([f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs])
+    named = tuple(f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs)
     what = f"{counted(len(logs), 'log')} cannot be read and {'is' if len(logs) == 1 else 'are'}"
-    note = f"{what} left out of the index: {which}. `siftd doctor` says what may help"
-    return Remainder(kind="log-unread", note=note, count=len(logs))
+    note = f"{what} left out of the index: {_named(named)}. `siftd doctor` says what may help"
+    return Remainder(kind="log-unread", note=note, count=len(logs), ids=named)
 
 
 def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
-    which = _named([f"{log.path} ({log.kind})" for log in logs])
-    note = f"{counted(len(logs), 'log')} could not be captured: {which}"
-    return Remainder(kind="log-not-captured", note=note, count=len(logs))
+    named = tuple(f"{log.path} ({log.kind})" for log in logs)
+    note = f"{counted(len(logs), 'log')} could not be captured: {_named(named)}"
+    return Remainder(kind="log-not-captured", note=note, count=len(logs), ids=named)
 
 
 def no_such_keys(config_path: Path | None) -> Iterator[Remainder]:
     """The line of an ingest where the config sets what siftd does not have: what to do instead stands in the answer of
     ``siftd doctor``."""
-    if keys := list(unknown_keys(load_config(config_path))):
+    if keys := list(not_read(config_path)):
         what = f"{config_path or config_file()} sets {counted(len(keys), 'key')} that siftd does not have"
         note = f"{what}: {_named(keys)}. `siftd doctor` says what to do instead"
         yield Remainder(kind="config-keys", note=note, count=len(keys))
@@ -209,7 +210,7 @@ def examine(
     ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of,
     ``turned_off`` names the harnesses that config.toml says to leave alone, ``unknown_keys`` what it sets and siftd
     does not have, most of it of siftd 0.17, and ``unpriced`` the models that have tokens and no price: none of these is
-    a fault."""
+    a fault. ``last_runs`` is what the log of what siftd did says of each command, and empty where there is no log."""
     index = get_index_state(index_path)
     findings = []
     try:
@@ -252,9 +253,10 @@ def examine(
         "turned_off": turned_off,
         "unknown_keys": {
             "config": str(where),
-            "keys": [{"key": key, "note": note} for key, note in unknown_keys(config).items()],
+            "keys": [{"key": key, "note": note} for key, note in not_read(config_path).items()],
         },
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
+        "last_runs": last_runs(index_path),
         "unpriced": {
             "models": list(index.unpriced),
             "prices_as_of": prices_as_of(),

@@ -12,8 +12,7 @@ from dataclasses import dataclass
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, offered, pull, push, source_of
-from siftd.capture.vault import classify_vault_source
+from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, offered, pull, push
 from siftd.index import require_stores
 from siftd.index.query import CapturedLog, Placed, captured_logs
 from siftd.keys import EVERYTHING
@@ -54,6 +53,7 @@ class Pushed:
     left_out: tuple[LeftOut, ...]
     choice: Choice | None = None
     dry_run: bool = False
+    erasures: int = 0  # that the server heard of
 
 
 @dataclass(frozen=True)
@@ -108,11 +108,6 @@ def choose(logs: Iterable[CapturedLog], placed: Mapping[str, Placed], names: Col
     )
 
 
-def _sessions(moved: Moved) -> int:
-    logs = {(device, classify_vault_source(source_of(log))) for device, log in moved.logs if log.startswith("sources/")}
-    return sum(layout is not None and layout.holds_conversation for _, layout in logs)
-
-
 def own_store(ctx: CallContext) -> Store:
     return Store(ctx.vault_dir, ctx.annotations_dir, normalize_device(ctx.device))
 
@@ -136,7 +131,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         moved = Moved(sum(len(tail.data) for _, tail in tails), logs=frozenset((d, tail.log) for d, tail in tails))
     else:
         moved = push(ours, side, chosen)
-    return Pushed(remote.name, _sessions(moved), moved.size, moved.left_out, choice, dry_run)
+    return Pushed(remote.name, moved.sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures)
 
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
@@ -145,4 +140,4 @@ def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
     known = erasures_known(ctx.vault_dir, side.device)
     moved = pull(own_store(ctx), side)
     erased = tuple(erased_logs(ctx.vault_dir, side.device, after=known))
-    return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased)
+    return Pulled(remote.name, moved.sessions, moved.size, moved.left_out, erased)

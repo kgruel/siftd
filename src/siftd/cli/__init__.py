@@ -44,10 +44,11 @@ from siftd.peek import (
     list_live_sessions,
     read_live_session,
 )
+from siftd.surface import journal
 from siftd.surface.backup import in_backup
 from siftd.surface.doctor import no_such_keys
 from siftd.surface.mcp_server import run_mcp_stdio
-from siftd.surface.ops import CallContext, build_faces, default_call_context
+from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context
 from siftd.surface.outline import render_show
 from siftd.surface.render import (
     emit,
@@ -60,6 +61,7 @@ from siftd.surface.render import (
 # The flags by which the command line names another archive than this machine's own. A config says where one lies too.
 _STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db", "config_path")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_UNKNOWN = "the command line is not one that this siftd knows"
 _OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
 
@@ -525,8 +527,10 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
-        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
-        out.flush()  # here, and not when Python ends, which could only complain
+        with journal.kept() if argv is None else contextlib.nullcontext():
+            code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
+        if not out.closed:  # as the MCP server leaves it
+            out.flush()  # here, and not when Python ends, which could only complain
         return code
     except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
         nowhere = os.open(os.devnull, os.O_WRONLY)
@@ -544,6 +548,14 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if not args_list:
         parser.print_help(out)
         return 0
+
+    def refused(why: str) -> int:
+        """The log says it too of what would have changed the archive: a timer's line may have no other reader."""
+        what = next((arg for arg in args_list if arg in ops_by_cmd or arg in cli_db.COMMANDS), None)
+        if what is not None and (what not in ops_by_cmd or changes_the_archive(ops_by_cmd[what])):
+            journal.not_begun(what, why)
+        return 2
+
     try:
         ns, more = parser.parse_known_args(args_list)
         if ns.command == "tag" and not any(word.startswith("-") for word in more):
@@ -551,7 +563,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         elif more:
             parser.error(f"unrecognized arguments: {' '.join(more)}")
     except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 2
+        return refused(_UNKNOWN) if exc.code else 0
     if not ns.command:
         parser.print_help(out)
         return 0
@@ -560,7 +572,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     config, makes_it = _opt_path(ns, "config_path"), getattr(ns, "config_command", None) in ("set", "path")
     if config is not None and not config.exists() and not makes_it:
         _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
-        return 2
+        return refused(f"there is no config at {config}")
     if ns.command == "config":
         return cli_config.run(ns, config, stdout=out, stderr=err)
     if ns.command in cli_install.COMMANDS:
@@ -572,10 +584,10 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
             ctx = _context_from_args(ns)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
-        return 2
+        return refused(f"{config or config_file()} cannot be read")
     except ValueError as exc:
         _err(str(exc), stderr=err)
-        return 2
+        return refused("something in the config cannot be used")
     if ns.command == "peek":
         return _run_peek(ns, there, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":
@@ -598,7 +610,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
             raw = cli_tag.asked(ns.words, current=ns.current, force=ns.force)
         except ValueError as exc:
             _err(str(exc), stderr=err)
-            return 2
+            return refused(_UNKNOWN)
     try:
         answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
     except Exception as exc:
@@ -623,7 +635,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
         asked = raw.keys() & {"at_turn", "around", "from_end", "turns"}
         part = bool(asked) or len(said["turns"]) < said.get("turn_count", 0)  # of an event, its turn alone
         print_rendered(
-            render_show(said, part=part, full=ns.full, tools=raw.get("tools", False)),
+            render_show(said, part=part, full=ns.full, tools=raw.get("tools", False), around=raw.get("around") or ""),
             stream=out,
             use_ansi=use_ansi,
         )

@@ -150,7 +150,7 @@ test('only an error is a failure: a call nothing came back from is said as that,
   expect(told).toEqual([[['fold', 1, 1]], [['fold', 0, 3]]]);
   expect(held.layers.find((l) => l.key === 'failed')!.count).toBe(1);
   expect(held.beds.map((b) => b.failed)).toEqual([1, 0]);
-  expect(held.beds[1]!.label).toBe('Turn 2, 23:48: 3 tool calls');
+  expect(held.beds[1]!.label).toBe('Turn 1, 23:48: 3 tool calls');
   expect(held.turns.map((t) => t.failed)).toEqual([1, 0]);
   expect(callsOf(turns.map((t) => itemsOf(t.narrative))).map((c) => c.failed)).toEqual([1, 0]);
 
@@ -313,10 +313,10 @@ test('a bed holds its kinds as shares in the order a turn runs: asked, thought, 
   expect(1 - b!.asked - b!.thought - b!.tools).toBeCloseTo(8 / all, 3);
   expect([b!.calls, b!.failed]).toEqual([5, 1]);
   expect(b!.weight).toBeCloseTo(Math.sqrt(all / 40), 2);
-  expect(b!.label).toBe('Turn 1, 23:48: 5 tool calls, 1 failed, thought');
+  expect(b!.label).toBe('Turn 0, 23:48: 5 tool calls, 1 failed, thought');
   const words = run(conv([turnOf('', [{ type: 'text', content: 'Only words.' }])])).beds[0]!;
   expect([words.asked, words.thought, words.tools, words.calls]).toEqual([0, 0, 0, 0]);
-  expect(words.label).toBe('Turn 1, 23:48');
+  expect(words.label).toBe('Turn 0, 23:48');
 });
 
 test('a bed\'s tools are lit when some call in it passes the layers that are on', () => {
@@ -353,7 +353,7 @@ test('a long core stays light: past BEDS_MAX turns neighbours share a bed, every
     });
     expect(t.beds.reduce((s, b) => s + b.calls, 0)).toBe(Array.from({ length: n }, (_, i) => 1 + (i % 5)).reduce((s, x) => s + x, 0));
   }
-  expect(many(97).beds[0]!.label).toBe('Turns 1 to 2: 3 tool calls');
+  expect(many(97).beds[0]!.label).toBe('Turns 0 to 1: 3 tool calls');
 });
 
 test('the depth is stamped every ten turns, or at a wider step when beds are shared, never two labels within eight beds', () => {
@@ -458,7 +458,7 @@ test('headers and turn fields', () => {
   expect(t.cost).toBe('$9.89');
   expect(t.total).toBe(2);
   expect(t.via).toBe('claude_code');
-  expect(t.turns.map((x) => [x.key, x.n, x.when, x.prompt])).toEqual([['turn-0', '01', '23:48', 'Review it.\nPlease.'], ['turn-1', '02', '00:10', '']]);
+  expect(t.turns.map((x) => [x.key, x.n, x.when, x.prompt])).toEqual([['turn-0', '00', '23:48', 'Review it.\nPlease.'], ['turn-1', '01', '00:10', '']]);
   expect(t.turns[1]!.plug.weight).toBe(1);
   expect(t.beds[1]!.weight).toBe(1);
   expect(toTranscript(conv([TURN, TURN]), { ...base, show: '', shown: 1 }).turns).toHaveLength(1);
@@ -554,7 +554,7 @@ test('the turns at the start nobody said anything in are counted, and never one 
   expect(quiet(caveat, bare('clear'))).toEqual([0, '']);
   // They are folded, not gone: every turn is there under its own number, and counted.
   const t = run(conv([caveat, bare('clear'), TURN]));
-  expect([t.total, t.beds.length, ...t.turns.map((x) => x.n)]).toEqual([3, 3, '01', '02', '03']);
+  expect([t.total, t.beds.length, ...t.turns.map((x) => x.n)]).toEqual([3, 3, '00', '01', '02']);
 });
 
 test('siftd\'s own tags are called what they mean; what a filter writes is the tag itself', () => {

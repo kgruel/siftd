@@ -157,6 +157,8 @@ class RebuildResult:
     not_recognized: int = 0
     #: The logs that could not be read. Nothing of theirs is in the index.
     unread: tuple[UnreadLog, ...] = ()
+    #: The logs that were read for it: those that are new or have changed, or all for a whole index.
+    logs_read: int = 0
 
 
 def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) -> Make:
@@ -1024,6 +1026,7 @@ def rebuild_index(
             )
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)
+        logs_read = sum(len(account.sources) for account in accounts.values())
         for account in accounts.values():
             if inc_state_valid:
                 _write_inc_state(staged_conn, account)
@@ -1076,6 +1079,7 @@ def rebuild_index(
             vectors_taken_over=taken_over,
             vectors_embedded=embedded_now + told.vectors_embedded,
             old_vectors_note=old_vectors_note,
+            logs_read=logs_read,
         )
     return RebuildResult(
         index_path,
@@ -1092,4 +1096,5 @@ def rebuild_index(
         accounts_left_out=left_out,
         not_recognized=not_recognized,
         unread=unread,
+        logs_read=logs_read,
     )

@@ -59,6 +59,11 @@ def state_dir() -> Path:
     return _xdg("XDG_STATE_HOME", "~/.local/state") / APP_NAME
 
 
+def log_file() -> Path:
+    """Return ``~/.local/state/siftd/siftd.log``, which says what siftd did (:mod:`siftd.surface.journal`)."""
+    return state_dir() / "siftd.log"
+
+
 def config_file() -> Path:
     """Return ``~/.config/siftd/config.toml``."""
     return config_dir() / "config.toml"

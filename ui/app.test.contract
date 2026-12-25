@@ -310,13 +310,13 @@ test "the turn on screen is the one you are at: a scroll says it when it rests, 
   expect state turnAt == 0
   clock +200
   expect state turnAt == 5
-  expect state placeWord == "6"
+  expect state placeWord == "5"
   type "reader-scroll" key "j"
   clock data
   clock settle
   expect state turnAt == 6
   clock +500
-  expect state placeWord == "7"
+  expect state placeWord == "6"
   reload
   clock data
   clock settle
@@ -350,7 +350,7 @@ test "End goes to the end of a conversation, whatever of it is laid, and Home to
   expect tree has "turn-29"
   expect tree missing "turn-0"
   clock +500
-  expect state placeWord == "30"
+  expect state placeWord == "29"
   type "reader-scroll" key "Home"
   clock data
   clock settle
@@ -383,7 +383,7 @@ test "a search still opens at its match, and once you have gone from it a reload
   clock settle
   clock +200
   expect state turnAt == 0
-  expect state placeWord == "1"
+  expect state placeWord == "0"
   reload
   clock data
   clock settle
@@ -998,11 +998,11 @@ test "a paper opened deep in a long log is laid as a sheet under the head; put a
   request POST "/__long" {"on": false}
 
 // X24: on a change of conversation the transcript goes to the turn the head names. The Reader's scroller is kept from
-// one conversation to the next, so it held the last one's place (back at turn 1 it stood at turn 18; a shorter log
+// one conversation to the next, so it held the last one's place (back at the first turn it stood at the 18th; a shorter log
 // opened at its foot). Each conversation lays a sentinel at the flow's top whose first report sets the transcript at
 // the head's turn, and stands an open paper above the transcript again. The grammar reads no boxes: the landing is
 // held here (the sentinel reported, the paper's sheet stood down), and the scroll measured in reports/xray-r4.md.
-test "a change of conversation lays the transcript where the head says: turn 1, its top, a paper above it"
+test "a change of conversation lays the transcript where the head says: the first turn, its top, a paper above it"
   at "/c/01A"
   clock data
   request POST "/__long" {"on": true}
@@ -1361,14 +1361,14 @@ test "a conversation that is not in the archive says so"
   expect text "reader-title" == "Not found"
 
 test "a link that names a conversation by another of its ids opens it, at its turn, and the address says its own"
-  at "/c/own-01A?t=2"
+  at "/c/own-01A?t=1"
   clock data
   clock settle
   expect tree missing "missing"
   expect tree missing "opening"
   expect text "reader-title" == "Review the sqlite migration before we merge it."
   expect state openId == "01A"
-  expect state placeWord == "2"
+  expect state placeWord == "1"
   expect state turnAt == 1
 
 test "a link that fits several conversations lists them, and a press opens the one that was meant"
@@ -1402,6 +1402,28 @@ test "an archive that does not answer is said in words, and can be tried again"
   expect tree has "unreachable"
   pass fetch "http://127.0.0.1"
   tap "retry"
+  clock data
+  expect text "kept" == "5"
+
+test "while siftd makes its first index the page says what it is waiting for, and fills by itself"
+  clock data
+  request POST "/__fault" {"list": "making"}
+  reload
+  clock data
+  clock settle
+  expect text "unreachable-head" == "siftd is reading your conversations."
+  expect tree missing "retry"
+  request POST "/__fault" {"list": "unmade"}
+  clock +5000
+  clock data
+  expect text "unreachable-head" == "siftd could not read your conversations."
+  request POST "/__fault" {"list": "behind"}
+  clock +20000
+  clock data
+  expect text "unreachable-head" == "This siftd is older than its index."
+  expect tree has "retry"
+  request POST "/__fault" {"list": ""}
+  clock +20000
   clock data
   expect text "kept" == "5"
 
@@ -2528,7 +2550,7 @@ test "a filter put on in a conversation and undone leaves it open where it was r
   expect state stack == "ws:siftd"
   expect state turnAt == 1
   clock +500
-  expect state placeWord == "2"
+  expect state placeWord == "1"
   type "field" "by:anthropic"
   type "field" key "Enter"
   clock data

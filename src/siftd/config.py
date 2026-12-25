@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import socket
@@ -16,7 +17,7 @@ import tomlkit
 from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
 
-from siftd.keys import as_device, as_folders, as_switch, checked, parts_of
+from siftd.keys import as_device, as_folders, as_switch, checked, dotted, parts_of, unknown_keys
 from siftd.paths import atomic_write_secure, config_file
 
 #: What is shown in the place of a secret that is set.
@@ -65,8 +66,8 @@ def set_config(key: str, typed: str, *, path: Path | None = None) -> Any:
     """Write what somebody ``typed`` for a dotted key into config.toml atomically, preserving formatting, and answer the
     value it is. ValueError where siftd reads no such key, or not such a value."""
     cfg, value, parts = path or config_file(), checked(key, typed), parts_of(key)
-    if parts[0] == "adapters":
-        _harness_settings({parts[1]: {parts[2]: value}}, "")
+    if parts[0] == "adapters" and parts[1] not in _HARNESSES:
+        raise ValueError(f"adapters.{parts[1]}: {_NO_SUCH_HARNESS}")
     doc = tomlkit.parse(cfg.read_text(encoding="utf-8")) if cfg.exists() else tomlkit.document()
     target: MutableMapping[str, Any] = doc
     for part in parts[:-1]:
@@ -115,26 +116,45 @@ class HarnessSetting:
 #: What siftd 0.17 took from web pages, and had the same settings for. They are no harnesses, and wait here for siftd to
 #: take in such chats again.
 WEB_CHATS = frozenset({"chatgpt_web", "claude_web", "gemini_web"})
+_HARNESSES = frozenset(harness.name for harness in HARNESSES)
+_NOT_READ_FOR = "siftd knows no harness of this name; nothing is read for it (0.18 takes no adapters of one's own)"
+_NO_SUCH_HARNESS = f"siftd knows no harness of this name, but {', '.join(sorted(_HARNESSES))}"
+
+
+def not_read(path: Path | None = None) -> dict[str, str]:
+    """What config.toml says to no effect, each with why: the keys that siftd does not have, with what took their place,
+    and the harnesses it does not know; but not one that is turned off, which :func:`harness_settings` refuses."""
+    said = load_config(path)
+    adapters = said.get("adapters")
+    found = unknown_keys(said)
+    for name, table in adapters.items() if isinstance(adapters, dict) else ():
+        if name not in _HARNESSES | WEB_CHATS:
+            with contextlib.suppress(ValueError):
+                _harness_settings({name: table}, "")
+                found[dotted(["adapters", name])] = _NOT_READ_FOR
+    return found
 
 
 def harness_settings(path: Path | None = None) -> dict[str, HarnessSetting]:
     """What config.toml says of harnesses, by the name of each: ``[adapters.NAME]``, as in siftd 0.17, with
     ``enabled = false`` for one to leave alone, and ``locations`` for the folders to look in and no others. ValueError
-    names the key that is none, or whose value is of another kind."""
+    names the key that is none, or whose value is of another kind; of a harness that siftd does not know, only where it
+    is one to leave alone."""
     return _harness_settings(load_config(path).get("adapters", {}), f" in {path or config_file()}")
 
 
 def _harness_settings(said: Any, where: str) -> dict[str, HarnessSetting]:
     if not isinstance(said, dict):
         raise ValueError(f"adapters{where}: {said!r} is no table of harnesses")
-    names = {harness.name for harness in HARNESSES}
     settings = {}
     for name, table in said.items():
         key = f"adapters.{name}"
         if name in WEB_CHATS:
             continue
-        if name not in names:
-            raise ValueError(f"{key}{where}: siftd knows no harness of this name, but {', '.join(sorted(names))}")
+        if name not in _HARNESSES:
+            if isinstance(table, dict) and not _as(as_switch, table.get("enabled", True), f"{key}.enabled{where}"):
+                raise ValueError(f"{key}{where}: {_NO_SUCH_HARNESS}")  # somebody said no, and nobody knows to what
+            continue
         if not isinstance(table, dict):
             raise ValueError(f"{key}{where}: {table!r} is no table with locations or enabled in it")
         if unknown := sorted(table.keys() - {"enabled", "locations"}):

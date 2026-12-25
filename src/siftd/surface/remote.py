@@ -42,7 +42,14 @@ _TIMEOUT = httpx.Timeout(300.0, connect=15.0)
 
 
 class RemoteError(Exception):
-    """Why a server cannot be pushed to or pulled from, in words for the person who has to act on it."""
+    """Why a server cannot be pushed to or pulled from, in words for the person who has to act on it.
+
+    ``quoted`` ends them, and is what somebody else said: the server, or the command that gets the token. Nobody knows
+    what is in that, so ``said`` is without it, for the log."""
+
+    def __init__(self, said: str, quoted: str = "") -> None:
+        super().__init__(f"{said}: {quoted}" if quoted else said)
+        self.said = said
 
 
 @dataclass(frozen=True)
@@ -67,7 +74,7 @@ class Remote:
         try:
             config = load_config(config_path)
         except tomllib.TOMLDecodeError as exc:
-            raise RemoteError(f"config.toml cannot be read: {exc}") from exc
+            raise RemoteError("config.toml cannot be read", str(exc)) from exc
         remotes = _table(_table(config, "sync"), "remotes")
         if name not in remotes:
             known = f"; there is {', '.join(sorted(remotes))}" if remotes else ""
@@ -204,7 +211,7 @@ class HttpSide:
                 if wait is None:  # its message may quote what was sent
                     raise RemoteError(f"cannot reach {self._remote.name}: {type(exc).__name__}") from exc
             except httpx.InvalidURL as exc:
-                raise RemoteError(f"{self._remote.url} is not an address: {exc}") from exc
+                raise RemoteError(f"{self._remote.url} is not an address", str(exc)) from exc
             time.sleep(wait or 0)
         raise AssertionError("the last try returns or raises")
 
@@ -228,8 +235,8 @@ class HttpSide:
         why = (told.get("error") or told.get("detail") or "") if isinstance(told, dict) else ""
         if answer.status_code == 401:
             why = self._token.problem or f"it did not take the token ({why})"
-            raise RemoteError(f"{self._remote.name} wants a sign-in: {why}")
-        raise RemoteError(f"{self._remote.name} answered with HTTP {answer.status_code}{f': {why}' if why else ''}")
+            raise RemoteError(f"{self._remote.name} wants a sign-in", why)
+        raise RemoteError(f"{self._remote.name} answered with HTTP {answer.status_code}", str(why))
 
     def check(self) -> None:
         """Refuse, before anything is sent and any token shown, a server that does not speak this exchange."""

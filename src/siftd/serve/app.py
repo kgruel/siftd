@@ -54,7 +54,7 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
-from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
+from siftd.serve.sync_routes import SYNC_ROUTES, Incoming, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers, no_page
 from siftd.surface.live import LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
@@ -286,6 +286,7 @@ def create_app(
 
         return _handle
 
+    incoming = Incoming(index_path)
     told: set[str] = set()
 
     def _of_a_newer_siftd(_request: Any, exc: Any) -> Response:
@@ -297,14 +298,21 @@ def create_app(
         told.add(why)
         return Response(content={"error": why, "kind": "newer_index"}, status_code=503)
 
+    def _no_index(request: Any, exc: Any) -> Response:
+        """There is no index to read, and what this server does about it: whoever asks may wait for one."""
+        answer = _err_handler(503, "index unavailable")(request, exc)
+        if refresher is not None and (refresher.begins or refresher.failed):
+            answer.content["kind"] = "making_index" if refresher.begins else "index_not_made"
+        return answer
+
     return Litestar(
         route_handlers=route_handlers,
         guards=[_KnownParametersOnly()],
-        lifespan=[runs.running for runs in (refresher, replaced) if runs is not None],
+        lifespan=[runs.running for runs in (refresher, replaced, incoming) if runs is not None],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             NewerIndexError: _of_a_newer_siftd,
-            IndexUnavailableError: _err_handler(503, "index unavailable"),
+            IndexUnavailableError: _no_index,
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
             ExchangeError: refused,
@@ -336,6 +344,7 @@ def create_app(
                 )
             ),
             "turns": Provide(_const(Turns())),
+            "incoming": Provide(_const(incoming)),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
             "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),

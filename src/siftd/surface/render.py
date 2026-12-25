@@ -22,9 +22,9 @@ from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
 from siftd.index._rules import OPENING_CHARS, cut_line, safe_instant, safe_utc_z
-from siftd.paths import local_tz
+from siftd.paths import local_tz, log_file
 from siftd.peek import FollowTurn, LiveSession
-from siftd.surface.when import ago, told
+from siftd.surface.when import ago, lately, told
 
 _HEADING = Style(fg="cyan", bold=True)
 _LABEL = Style(fg="yellow", bold=True)
@@ -251,9 +251,22 @@ def tool_text(stored: str) -> str:
         value = json.loads(stored)
     except ValueError:
         return stored
-    if isinstance(value, dict) and isinstance(command := value.get("command") or value.get("cmd"), str):
-        return command
+    if isinstance(value, dict):
+        if isinstance(command := value.get("command") or value.get("cmd"), str):
+            return command
+        if value.keys() in ({"content"}, {"output"}):  # what a tool gave back, by one harness and by another
+            (value,) = value.values()
+    if isinstance(value, list) and value and None not in (parts := [_said_in(part) for part in value]):
+        return "\n".join(map(str, parts))
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _said_in(part: Any) -> str | None:
+    """A part of what a tool gave back, where it is a text or a picture."""
+    if not isinstance(part, dict):
+        return None
+    text = part.get("text")
+    return text if isinstance(text, str) else "[picture]" if part.get("type") in ("image", "input_image") else None
 
 
 def _fenced(text: str) -> list[str]:
@@ -495,6 +508,18 @@ def _doctor_unknown(answer: Mapping[str, Any]) -> list[str]:
     return [f"{who}. What they say may be missing here:", "", *_doctor_entries(unknown), *then]
 
 
+def _doctor_last_runs(runs: Sequence[Mapping[str, Any]]) -> list[str]:
+    lines, zone = [], local_tz()
+    for run in runs:
+        how = {"ok": "went well", "partly": "not whole"}.get(run["ended"], run["ended"])
+        if run["ended"] != "ok":
+            how += f": {run['said']}"
+            if run["went_well_at"]:
+                how += f". It last went well {lately(run['went_well_at'], zone)}"
+        lines.append(f"- {run['what']}: {lately(run['at'], zone)}, {how}")
+    return [f"What siftd did last, by {log_file()}:", "", *lines]
+
+
 _MOST_UNPRICED = 5
 
 
@@ -545,6 +570,8 @@ def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
         parts.append([*why, "", *_doctor_entries(usual)])
     if answer["unpriced"]["models"]:
         parts.append(_doctor_unpriced(answer["unpriced"]))
+    if answer["last_runs"]:
+        parts.append(_doctor_last_runs(answer["last_runs"]))
     return [line for part in parts for line in ("", *part)][1:]
 
 

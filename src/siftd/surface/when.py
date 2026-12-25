@@ -59,4 +59,13 @@ def ago(seconds: float) -> str:
     return f"{minutes // (24 * 60)} days ago"
 
 
-__all__ = ["ago", "bound", "told"]
+def lately(stamp: str, zone: tzinfo, *, now: datetime | None = None) -> str:
+    """When something was, for whoever wants to know how recent it is: "5 min ago", "yesterday 22:10", or the day."""
+    now, at = now or datetime.now(zone), datetime.fromisoformat(stamp).astimezone(zone)
+    days, seconds = (now.date() - at.date()).days, now.timestamp() - at.timestamp()
+    if days <= 0 or seconds < 6 * 3600:  # right after midnight, what was before it is as recent as ever
+        return ago(seconds)
+    return f"yesterday {at:%H:%M}" if days == 1 else f"{at:%Y-%m-%d %H:%M}"
+
+
+__all__ = ["ago", "bound", "lately", "told"]

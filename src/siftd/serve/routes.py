@@ -34,6 +34,7 @@ from siftd.index._db import Kept, file_identity
 from siftd.index.columns import COLUMNS_VERSION, encode_columns
 from siftd.index.tags import TagFilter
 from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.surface import journal
 from siftd.surface.live import LiveDesk
 from siftd.surface.render import render_markdown
 
@@ -512,21 +513,26 @@ async def tag_write_route(
     if action == "delete" and not tag_name:
         return _err("action 'delete' requires tag_name")
 
+    def change() -> dict[str, Any]:
+        with journal.run("tag", index_path) as run:
+            changed = idx_tagmut.apply_tag_mutation(
+                index_path=index_path,
+                annotations_dir=annotations_dir,
+                accounts_dir=accounts_dir,
+                device=device,
+                actor=actor,
+                action=action,
+                tags=tags,
+                entity_id=str(entity_id) if entity_id is not None else None,
+                old_name=str(old_name) if old_name is not None else None,
+                new_name=str(new_name) if new_name is not None else None,
+                tag_name=str(tag_name) if tag_name is not None else None,
+            )
+            run.did(changed)
+        return changed
+
     try:
-        return await asyncio.to_thread(
-            idx_tagmut.apply_tag_mutation,
-            index_path=index_path,
-            annotations_dir=annotations_dir,
-            accounts_dir=accounts_dir,
-            device=device,
-            actor=actor,
-            action=action,
-            tags=tags,
-            entity_id=str(entity_id) if entity_id is not None else None,
-            old_name=str(old_name) if old_name is not None else None,
-            new_name=str(new_name) if new_name is not None else None,
-            tag_name=str(tag_name) if tag_name is not None else None,
-        )
+        return await asyncio.to_thread(change)
     except PermissionError as exc:
         raise PermissionDeniedException(str(exc)) from exc
     except idx_query.AmbiguousPrefixError:  # Answered by the app, with what the name fits.

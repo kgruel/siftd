@@ -1378,7 +1378,7 @@ def update_index(
         if noop is not None:
             return _with_due_survey(noop)
 
-    if sum(account.to_read() for account in accounts) > MOST_IN_PLACE:
+    if (to_read := sum(account.to_read() for account in accounts)) > MOST_IN_PLACE:
         if on_whole:
             on_whole("many-logs")
         return _fallback()
@@ -1419,7 +1419,10 @@ def update_index(
         if may_begin_anew:
             raise
         result = None
-    result = _with_due_survey(result) if result is not None else _fallback()
+    if result is None:
+        result = _fallback()
+    else:
+        result = _with_due_survey(replace(result, logs_read=to_read))
     return replace(
         result,
         vectors_embedded=pre_embedded + result.vectors_embedded,
