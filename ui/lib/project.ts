@@ -49,7 +49,7 @@ function placeOf(c: Conversation, answer: any): Place | null {
 
 /** What was said, of the conversation or of its place, and not of the one that sent it: that is taken back there. */
 const backOf = (answer: any, place: Place | null): 'it' | 'place' | '' =>
-  answer?.project_by === 'said' && !answer.project_from ? 'it' : answer?.project_by === 'place' && place !== null ? 'place' : '';
+  (answer?.project_by === 'said' || answer?.project_by === 'agent') && !answer.project_from ? 'it' : answer?.project_by === 'place' && place !== null ? 'place' : '';
 
 function agentsOf(id: string, all: readonly Conversation[]): number {
   const kin = kinOf(all), byId = new Map(all.map((c) => [c.id, c])), sent = new Set<string>();
