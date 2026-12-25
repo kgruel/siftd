@@ -7,39 +7,21 @@
 //   fieldLandings  when and where the heaviest grains of a flight will land, for the sound
 //   fieldProbe     what the draw knows, as numbers a journey can `expect state`
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, longWhen, plural } from '../format';
+import { agentsSent, corpusNow, loadCorpus, type Conversation } from '../corpus';
 import { parseRange } from '../filter';
 import { toLocal } from '../zone';
-import { harnessKey, harnessName } from '../table';
+import { harnessKey } from '../table';
 import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
 import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
 import { inBand, pick, shownAt } from './lens';
 import { snapSpan, spanToken } from './clock';
 import { fitsLoupe, seen } from './draw';
-import { fitCard, placeCard, showCard, CARD, type FittedCard, type Placed } from './card';
+import { factsOf, fitCard, placeCard, showCard, CARD, type FittedCard, type Placed } from './card';
 
 type Lens = Result<'fieldLens'>;
 const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 /** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
 export const ON_GRAIN = 6;
-
-/** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d". */
-export function took(ms: number): string {
-  if (!(ms > 0)) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
-  return `${Math.round(h / 24)} d`;
-}
-
-export { CARD, EYEBROW_DROP, FACTS_DROP, META_DROP, fitCard, placeCard, type CardFacts } from './card';
-
-/** The share of a conversation's input read from the cache, as the card says it (`96% cached`), or '' when unknown. */
-export const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cached` : '');
 
 // The card is asked on every pointer move: answered at once from the corpus the page shows
 // rather than awaited, it lands in the move's own commit instead of a second one a microtask
@@ -60,24 +42,10 @@ function lensOf([px, py, seq, zone, lx, still]: [number, number, number, string,
   if (i < 0) return NONE;
   const c = all[i];
   if (!c || c.id !== t.ids[i]) return NONE;
-  const kids = kinOf(all).get(c.id)?.length ?? 0;
   const [x, y, r] = shownAt(t, i, px, py, still);
   if (shown.seq !== t.seq || shown.i !== i) {
     shown = { seq: t.seq, i, x: Math.round(x), y: Math.round(y), fresh: shown.fresh + 1 };
-    const fitted = fitCard({
-      title: calledOf(c).slice(0, 120),
-      via: c.harness === 'unknown' ? '' : harnessName(c.harness),
-      model: c.model === 'unknown' ? '' : c.model,
-      workspace: c.name,
-      when: longWhen(c.at, zone),
-      took: took(c.ended - c.at),
-      tokens: `${compact(c.tokens)} tokens`,
-      cost: c.cost === null ? '–' : dollars(c.cost),
-      cache: cacheShare(c.usage),
-      agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? plural(c.errors, 'failed call') : '',
-      branch: c.branch,
-    });
+    const fitted = fitCard(factsOf(c, agentsSent(all).get(c.id)?.length ?? 0, zone));
     const x0 = t.clock ? t.clock.x0 : 8, x1 = t.clock ? t.clock.x1 : t.width - 8;
     card = { ...fitted, place: placeCard(shown.x, shown.y, fitted.w, fitted.h, lx ?? 0, x0, x1) };
     showCard(t.seq, i, card.place);

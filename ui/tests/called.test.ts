@@ -51,6 +51,23 @@ function readerOf(known: readonly Conversation[]) {
   return async (id: string) => (await made.transcript([id, '', 0, 8, 'UTC', '', '', '', 0], none, none, none)).title;
 }
 
+/** The card of one of `all`, the pointer on its dot. */
+async function cardOnPan(c: Conversation, all: readonly Conversation[]) {
+  const t = blankTargets(all.length);
+  t.ids = all.map(({ id }) => id);
+  all.forEach((_, i) => { t.x[i] = 300 + 200 * i; t.y[i] = 150; t.r[i] = 4; });
+  t.grid = buildGrid(t.x, t.y, t.r, all.length, 1440, 238, () => true);
+  const i = all.indexOf(c);
+  return await fieldLens([t.x[i]!, t.y[i]!, keepTargets(t), 'UTC', 0], none, none, none);
+}
+/** The same on the atlas, stepped to by the keys. Its map has six (`ATLAS_WIRE`). */
+async function cardOnAtlas(c: Conversation, all: readonly Conversation[]) {
+  seedAtlas(ATLAS_WIRE);
+  const t = blankTargets(all.length);
+  t.ids = all.map(({ id }) => id);
+  return await atlasLens([-1, -1, 500, 500, 1, latestAtlas().seq, keepTargets(t), 'UTC', 1000, 700, c.id] as never, none, none, none);
+}
+
 /** Everything that names a conversation. */
 const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = {
   'its row in the list': (c) => toRow(c, AT, 'UTC').opening || c.name,
@@ -59,20 +76,8 @@ const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = 
     return (await reader.cover([c.id, 'UTC'], none, none, none)).title;
   },
   "the reader's head, once its turns are here": (c) => readerOf(ALL)(c.id),
-  'its card over the field': async (c) => {
-    const t = blankTargets(ALL.length);
-    t.ids = ALL.map(({ id }) => id);
-    ALL.forEach((_, i) => { t.x[i] = 300 + 200 * i; t.y[i] = 150; t.r[i] = 4; });
-    t.grid = buildGrid(t.x, t.y, t.r, ALL.length, 1440, 238, () => true);
-    const i = ALL.indexOf(c);
-    return (await fieldLens([t.x[i]!, t.y[i]!, keepTargets(t), 'UTC', 0], none, none, none)).title;
-  },
-  'its card over the atlas': async (c) => {
-    seedAtlas(ATLAS_WIRE);
-    const t = blankTargets(ALL.length);
-    t.ids = ALL.map(({ id }) => id);
-    return (await atlasLens([-1, -1, 500, 500, 1, latestAtlas().seq, keepTargets(t), 'UTC', 1000, 700, c.id] as never, none, none, none)).title;
-  },
+  'its card over the field': async (c) => (await cardOnPan(c, ALL)).title,
+  'its card over the atlas': async (c) => (await cardOnAtlas(c, ALL)).title,
   "a place's exemplar on the atlas": (c) => exemplarTitle(c),
   'a related row (its workspace has its own column)': (c) => relatedTitle(c) || c.name,
   'the swarm it is in': (c) => { const { rootId, rootTitle, sidetracks } = swarmOf(c.id, ALL, [], AT, 'UTC'); return rootId === c.id ? rootTitle : sidetracks.find((s) => s.id === c.id)!.title; },
@@ -96,6 +101,24 @@ test.each(CORPUS)('$is is called the same everywhere', async ({ c, called }) => 
   const said: Record<string, string> = {};
   for (const [where, name] of Object.entries(SURFACES)) said[where] = await name(c);
   expect(said).toEqual(Object.fromEntries(Object.keys(SURFACES).map((where) => [where, called])));
+});
+
+/** Families, a member a line: who its parent is, as what, and what a card says of it with nothing else on that line. */
+const FAMILIES: [is: string, members: [id: string, parent: string, kin: Conversation['kin'], says: string][]][] = [
+  ['one alone', [['a1', '', '', '']]],
+  ['a fork is no agent', [['a1', '', '', ''], ['a2', 'a1', 'fork', '']]],
+  ['one agent', [['a1', '', '', '◆1 sub-agent'], ['a2', 'a1', 'subagent', 'sub-agent: Explore']]],
+  ['two agents and a fork', [['a1', '', '', '◆2 sub-agents'], ['a2', 'a1', 'subagent', 'sub-agent: Explore'], ['a3', 'a1', 'fork', ''], ['b1', 'a1', 'subagent', 'sub-agent: Explore']]],
+  ['an agent that sent another', [['a1', '', '', '◆1 sub-agent'], ['a2', 'a1', 'subagent', '◆1 sub-agent'], ['a3', 'a2', 'subagent', 'sub-agent: Explore']]],
+  ['a fork that sent one', [['a1', '', '', ''], ['a2', 'a1', 'fork', '◆1 sub-agent'], ['a3', 'a2', 'subagent', 'sub-agent: Explore']]],
+  ['its sender is not in the archive', [['a1', 'gone', 'subagent', 'sub-agent: Explore']]],
+];
+test.each(FAMILIES)('whom it sent out itself, on both cards and by has:agents: %s', async (_, members) => {
+  const all = members.map(([id, parent, kin], i) => conv({ id, parent, kin, at: AT - i, title: 'Tidy', agent: kin === 'subagent' ? 'Explore' : '' }));
+  seedCorpus(all);
+  const said = await Promise.all(all.map(async (c) => [c.id, (await cardOnPan(c, all)).agents, (await cardOnAtlas(c, all)).agents]));
+  expect(said).toEqual(members.map(([id, , , says]) => [id, says, says]));
+  expect(sieve({ stack: 'has:agents' }).kept).toBe(members.filter(([, , , says]) => says.startsWith('◆')).length);
 });
 
 test('beside the session that sent it, an agent goes by the task it was given; by its name when it was given none', async () => {

@@ -119,35 +119,29 @@ export async function postJson<T>(path: string, body: unknown, timeout = 30_000)
 }
 
 
-const kinned = new WeakMap<readonly Conversation[], Map<string, string[]>>();
+const sent = new WeakMap<readonly Conversation[], ReadonlyMap<string, readonly string[]>>();
 
 /**
- * For each conversation that has any, the ids of its children (by `parent`), in
- * the corpus's order. Built once per corpus load: the array is its key.
+ * Who sent out whom: for each conversation that sent any sub-agent itself, their ids, in the corpus's order. A fork
+ * is a child too, and no agent. The one place that says what is a conversation's agent: `has:agents` keeps those that
+ * have an entry here, the cards count it, and a project goes down it. Built once per corpus load: the array is its key.
  */
-export function kinOf(all: readonly Conversation[]): Map<string, string[]> {
-  let kin = kinned.get(all);
-  if (!kin) {
-    kin = new Map();
+export function agentsSent(all: readonly Conversation[]): ReadonlyMap<string, readonly string[]> {
+  let by = sent.get(all);
+  if (!by) {
+    const made = new Map<string, string[]>();
     for (const c of all) {
-      if (c.parent === '') continue;
-      const children = kin.get(c.parent);
-      if (children) children.push(c.id); else kin.set(c.parent, [c.id]);
+      if (c.parent === '' || c.kin !== 'subagent') continue;
+      const agents = made.get(c.parent);
+      if (agents) agents.push(c.id); else made.set(c.parent, [c.id]);
     }
-    kinned.set(all, kin);
+    sent.set(all, by = made);
   }
-  return kin;
+  return by;
 }
 
-/** The ids of the conversations that spawned at least one sub-agent. */
-export function agentParents(all: readonly Conversation[]): Set<string> {
-  const byId = new Map(all.map((c) => [c.id, c]));
-  const out = new Set<string>();
-  for (const [parent, children] of kinOf(all)) {
-    if (children.some((id) => byId.get(id)?.kin === 'subagent')) out.add(parent);
-  }
-  return out;
-}
+/** The ids of the conversations that sent out at least one sub-agent. */
+export const agentParents = (all: readonly Conversation[]): Set<string> => new Set(agentsSent(all).keys());
 
 /**
  * Every conversation, as columns. The browser keeps the answer and asks again each time (`no-cache`): when

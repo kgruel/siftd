@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { agentParents, configure, corpusNow, kinOf, loadCorpus, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { agentParents, agentsSent, configure, corpusNow, loadCorpus, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
 import { nearTo } from '../lib/search';
 import { answered, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 import { allRows } from '../lib/list';
 import { encodeRows } from '../tools/columns';
+import { conv } from './fixtures';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
@@ -283,21 +284,16 @@ group('whatever a sift asks the server', () => {
   });
 });
 
-group('kinOf and agentParents', () => {
-  test('each parent\'s children, by parent, in corpus order', async () => {
-    const all = await loadCorpus();
-    const kin = kinOf(all);
-    expect(kin.get('p1')).toEqual(['f1', 'c1']);
-    expect(kin.has('c1')).toBe(false);
-    expect(Array.from(kin)).toEqual([['p1', ['f1', 'c1']]]);
-    expect(Array.from(kinOf([all.find((c) => c.id === 'c1')!]))).toEqual([['p1', ['c1']]]);
-    expect(Array.from(kinOf(all))).toEqual([['p1', ['f1', 'c1']]]);
-  });
-
-  test('only a sub-agent makes its parent a parent of agents', async () => {
-    expect([...agentParents(await loadCorpus())]).toEqual(['p1']);
-    seedCorpus([toConversation(raw[0]!), toConversation(raw[2]!)]);
-    expect([...agentParents(await loadCorpus())]).toEqual([]);
+group('who sent out whom', () => {
+  test('each conversation\'s own agents, in the corpus\'s order: no fork, no agent of an agent, and a sender that is not here is named', async () => {
+    const agent = (id: string, parent: string) => conv({ id, parent, kin: 'subagent' }), fork = (id: string, parent: string) => conv({ id, parent, kin: 'fork' });
+    const all = [conv({ id: 'p' }), agent('a', 'p'), fork('f', 'p'), agent('b', 'a'), agent('c', 'f'), agent('d', 'p'), agent('e', 'gone'), conv({ id: 'x', parent: 'p' }), fork('g', 'd')];
+    expect([...agentsSent(all)]).toEqual([['p', ['a', 'd']], ['a', ['b']], ['f', ['c']], ['gone', ['e']]]);
+    expect([...agentParents(all)]).toEqual(['p', 'a', 'f', 'gone']);
+    // A card asks at every row the pointer meets: it is worked out once a list.
+    expect(agentsSent(all)).toBe(agentsSent(all));
+    const loaded = await loadCorpus();
+    expect([...agentsSent(loaded)]).toEqual([['p1', ['c1']]]);
   });
 });
 

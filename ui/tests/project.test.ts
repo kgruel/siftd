@@ -10,6 +10,8 @@ const SIFTD = 'git@github.com:ada/siftd.git';
 const ALL = [
   conv({ id: 'a', workspace: '/w/siftd', name: 'siftd', remote: SIFTD }), conv({ id: 'a1', workspace: '/w/siftd', name: 'siftd', remote: SIFTD, parent: 'a', kin: 'subagent' }),
   conv({ id: 'a2', workspace: '/w/siftd', name: 'siftd', remote: SIFTD, parent: 'a1', kin: 'subagent' }), conv({ id: 'f', workspace: '/w/siftd', name: 'siftd', remote: SIFTD, parent: 'a', kin: 'fork' }),
+  // The fork's own agent goes with the fork.
+  conv({ id: 'f1', workspace: '', name: '', parent: 'f', kin: 'subagent' }),
   conv({ id: 'tree', workspace: '/w/.worktrees/siftd/x', name: 'siftd', remote: 'https://github.com/ada/siftd' }),
   conv({ id: 'n', workspace: '/home/ada/.config', name: '' }), conv({ id: 'n2', workspace: '/home/ada/.config/nvim', name: 'nvim' }), conv({ id: 'n3', workspace: '/home/ada/.config/fish', name: 'dots' }),
   conv({ id: 'n4', workspace: '/home/ada/.configure', name: 'configure' }), conv({ id: 'b', workspace: '/home/ada/.config', name: 'home', owner: 'bob' }),
