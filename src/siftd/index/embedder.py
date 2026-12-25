@@ -212,7 +212,7 @@ _TIMEOUTS = {"document": httpx.Timeout(120.0, connect=10.0), "query": httpx.Time
 _REST = 30.0  # seconds in which nobody is asked again after all tries failed: each search would wait for as many
 _NOT_NOW = frozenset({402, 408, 425, 429, 502, 503, 504, 529})
 _SHORTEST = 64  # characters, to which a text that is refused is cut before it is given up
-_A_NUMBER = 32  # bytes at most of one number in an answer, with what stands around it
+_A_NUMBER = 48  # bytes at most of one number in an answer, with what stands around it, also where each has a line
 _LONGEST = 8192  # numbers in a vector, where nobody knows how many yet
 
 
@@ -227,6 +227,14 @@ class RemoteEmbedder:
     def __init__(self, backend: str, preset: Preset, settings: EmbedderSettings) -> None:
         self._preset, self._settings = preset, settings
         self.address = _address(settings.base_url or preset.base_url, backend)
+        host = urlsplit(self.address).hostname or ""
+        #: Whether what is sent can be read on the way.
+        self.in_clear = self.address.startswith("http://")
+        if self.in_clear and (settings.api_key or settings.api_key_command) and not _is_near(host):
+            raise EmbedderConfigError(
+                f"embed.base_url goes to {host} over http://, where everybody on the way can read the key: write "
+                "https:// there, or take embed.api_key out"
+            )
         self.model = settings.model or preset.model
         if not self.model:
             raise EmbedderConfigError(f"embed.backend {backend!r} needs embed.model, the model that makes the vectors")
@@ -248,7 +256,6 @@ class RemoteEmbedder:
         self.identity = f"{self.address} {json.dumps({k: v for k, v in asks.items() if v}, sort_keys=True)}"
         #: What siftd 0.17 noted down of who made its vectors. It has less in it than the identity.
         self.in_0_17 = f"remote:{backend}:{self.model}"
-        host = urlsplit(self.address).hostname or ""
         self.name = f"{self.model} at {host}"
         #: Where the texts go, or None where that is this machine.
         self.sends_to = None if _is_this_machine(host) else host
@@ -329,6 +336,11 @@ class RemoteEmbedder:
         body = json.dumps({**self._asks, **said, "input": sent}).encode()
         most = (1 << 16) + len(sent) * _A_NUMBER * (self._dimensions or _LONGEST)
         raw = self._answer(body, role, most)
+        # A thing that is opened or parted off takes up to 200 times its bytes in memory. A row opens two and has its
+        # numbers; the rest is for what else is said.
+        opened, parted = raw.count(b"{") + raw.count(b"["), raw.count(b",")
+        if opened > 64 + 8 * len(sent) or parted > _LONGEST + len(sent) * (8 + (self._dimensions or _LONGEST)):
+            raise self._gives_up("answers with far more than the vectors it was asked for")
         try:
             rows = json.loads(raw)["data"]
             order = [nr if row.get("index") is None else row["index"] for nr, row in enumerate(rows)]
@@ -446,6 +458,19 @@ def _is_this_machine(host: str) -> bool:
         return False
 
 
+def _is_near(host: str) -> bool:
+    """Whether ``host``, as it is written, is this machine or one that nobody reaches over the internet. No name is
+    looked up for that: whoever answers could say what suits them."""
+    if _is_this_machine(host) or "." not in host.rstrip(".") and ":" not in host:
+        return True
+    if host.rstrip(".").endswith((".lan", ".local", ".home.arpa", ".internal")):
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global  # Tailscale's too, which are nobody's private ones
+    except ValueError:
+        return False
+
+
 def _seconds(said: str | None) -> float | None:
     """What a Retry-After asks for: a number of seconds, or a time."""
     if said is None:
@@ -487,7 +512,9 @@ def sent_to(embedder: Embedder | None, *, texts: bool = True) -> str | None:
         if texts
         else ("what is searched for")
     )
-    return f"Search by meaning sends {what} to {embedder.sends_to}; `siftd config set embed.backend off` ends that"
+    clear = ", over http://, where everybody on the way can read it" if embedder.in_clear else ""
+    off = "`siftd config set embed.backend off` ends that"
+    return f"Search by meaning sends {what} to {embedder.sends_to}{clear}; {off}"
 
 
 def in_pieces(embedder: Embedder, texts: Sequence[str]) -> Iterator[tuple[list[str], np.ndarray]]:
