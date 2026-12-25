@@ -103,8 +103,11 @@ def say_project(
     return Answer(data=told, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=_NOT_INDEXED),))
 
 
-def say_project_by_agent(ctx: CallContext, conversation: str, project: str | None) -> Answer[dict[str, Any]]:
+def say_project_by_agent(
+    ctx: CallContext, conversation: str, project: str | None, *, own: bool = False
+) -> Answer[dict[str, Any]]:
     """Say for an agent that one conversation is in ``project``; or with None, take back what agents said of it.
+    ``own``: it is named by its whole reference, as one of this machine's that need not be in the index yet.
 
     It stands wherever the project of the conversation is shown, and is a guess to a server for some projects until a
     person says so too: what an agent has read may have talked it into this. Where a person has put the conversation,
@@ -117,7 +120,8 @@ def say_project_by_agent(ctx: CallContext, conversation: str, project: str | Non
         device=ctx.device,
         actor=ctx.actor,
         project=project,
-        conversations=[conversation],
+        conversations=() if own else [conversation],
+        own_ref=conversation if own else None,
         by_agent=True,
     )
     notes = [] if data["indexed"] else [Remainder(kind="not-indexed", note=_NOT_INDEXED)]

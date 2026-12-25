@@ -12,7 +12,6 @@ from typing import Any, BinaryIO
 
 from litestar import Request, get, post, put
 from litestar.response import Response, Stream
-from rawcask import normalize_device
 
 from siftd.serve.auth import Access, owner_filter, require_write
 from siftd.surface import journal
@@ -24,6 +23,7 @@ from siftd.surface.sync_desk import (
     ExchangeError,
     Moved,
     SyncDesk,
+    device_named,
     refusal_to_json,
 )
 
@@ -52,7 +52,7 @@ class Incoming:
 
     def came(self, account: str | None, device: str, moved: Moved) -> None:
         """To be called on the server's event loop."""
-        what = f"receive from {normalize_device(device)}{journal.whose(account)}"
+        what = f"receive from {device_named(device)}{journal.whose(account)}"
         run, before, timer = self._of.get(what) or (journal.Run(what, self._index_path), Moved(), None)
         if timer is not None:
             timer.cancel()
@@ -61,7 +61,7 @@ class Incoming:
         self._of[what] = run, moved, asyncio.get_running_loop().call_later(self._quiet, self._over, what)
 
     def refused(self, account: str | None, device: str, why: ExchangeError) -> None:
-        what = f"receive from {normalize_device(device)}{journal.whose(account)}"
+        what = f"receive from {device_named(device)}{journal.whose(account)}"
         journal.not_begun(what, journal.why(why), self._index_path)
 
     def _over(self, what: str) -> None:

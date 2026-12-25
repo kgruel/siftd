@@ -74,7 +74,27 @@ const ownerOf = (c: Fixture) => (!people || c.id.endsWith('E') ? {} : { owner: c
  */
 let spokenFor = false;
 const OFF = new Set<string>();
+/** Portal's git remote then, which is said to be nowhere else. */
+/** With them, 01C is a copy that only the server `work` has given. */
+const cameOf = (c: Fixture): object => (spokenFor && c.id === '01C' ? { came_from: { server: 'work', device: 'laptop' } } : {});
+const remoteOf = (c: Fixture): string | null => (spokenFor && c.workspace.endsWith('/portal') ? 'git@github.com:ada/portal.git' : null);
+/** What was said of projects since (`POST /api/v1/projects/…`), of conversations by id, and of folders and repositories' addresses. `/__fixture` forgets it. */
+const SAID = new Map<string, string>(), RULES = new Map<string, string>();
+const senderOf = (c: Fixture): Fixture | undefined => CORPUS.find((x) => x.id === c.parent);
+function saidOf(c: Fixture) {
+  for (let one: Fixture | undefined = c; one; one = senderOf(one)) {
+    if (SAID.has(one.id)) return { project: SAID.get(one.id)!, project_by: 'said', ...(one === c ? {} : { project_from: { conversation: one.id } }), project_tags: [] };
+  }
+  for (const [kind, top] of [['folder', c.workspace], ['repository', remoteOf(c) === null ? '' : 'github.com/ada/portal']] as const) {
+    for (let at = top; at !== ''; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) {
+      if (RULES.has(at)) return { project: RULES.get(at)!, project_by: 'place', project_from: { [kind]: at }, project_tags: [] };
+    }
+  }
+  return null;
+}
 function placeOf(c: Fixture) {
+  const said = saidOf(c);
+  if (said) return said;
   if (!spokenFor) return placedIn(c.workspace);
   if (c.id === '01D') return { project: 'lamp', project_by: 'said', project_tags: [] };
   if (c.id === '01E') return { project: null, project_by: null, project_tags: [] };
@@ -210,7 +230,7 @@ const summary = (c: Fixture, visible: string[]) => {
     id: c.id, workspace: c.workspace, project: placeOf(c).project, ...ownerOf(c), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: tagsOn(c),
     ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
-    ...(visible.includes('harness') ? { harness: c.harness } : {}),
+    ...(visible.includes('harness') ? { harness: c.harness } : {}), ...(visible.includes('remote') ? { git_remote: remoteOf(c) } : {}),
     ...(visible.includes('lineage') && c.parent ? {
       parent_id: c.parent, links: [{ kind: 'subagent', parent_id: c.parent }],
       ...(c.agent_type ? { agent_type: c.agent_type } : {}), ...(c.agent_description ? { agent_description: c.agent_description } : {}),
@@ -236,7 +256,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, ...placeOf(c), ...cameOf(c), model: c.model, started_at: c.started_at, tags: tagsOn(c), ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -290,7 +310,7 @@ async function applyTag(req: Request) {
  * Who asks (`/__erase`): nobody by name, as where nobody signs in, or ada, who may erase her `own`, or reads alone (`none`).
  * And what stands in the way of erasing: `old_database`, `shared_log`, `late` (the index does not follow), `slow`, `mute` (it cannot say so before), '' for nothing.
  */
-const CALLER = { name: null as string | null, tag: true, erase: 'any', keptBy: [] as string[] }, NOTHING_GONE: Fixture[] = [];
+const CALLER = { name: null as string | null, tag: true, erase: 'any', project: 'any', keptBy: [] as string[] }, NOTHING_GONE: Fixture[] = [];
 let way = '', gone = NOTHING_GONE;
 const sentBy = (id: string): Fixture[] => CORPUS.filter((c) => c.parent === id).flatMap((c) => [c, ...sentBy(c.id)]);
 
@@ -318,6 +338,26 @@ async function eraseOne(req: Request, id: string) {
     for (const one of erased) CORPUS.splice(CORPUS.indexOf(one), 1);
   }
   return send({ erased: erased.map((one) => one.id), in_old_database: [], also_kept_by: CALLER.keptBy, indexed: way !== 'late', reason: body.reason ?? '' });
+}
+
+/** Says of conversations, or of a folder or a repository, which project they are in; or with null takes that back. */
+async function sayProject(req: Request, of: string) {
+  const body: any = await req.json().catch(() => undefined), project = body?.project, all = [...CORPUS, ...EXTRA];
+  if (project !== null && (typeof project !== 'string' || project === '' || project !== project.trim())) return send({ error: 'project must be a name, or null to take back what was said' }, 400);
+  if (CALLER.project === 'none') return send({ status_code: 403, detail: 'this caller may read and nothing else' }, 403);
+  const before = all.map((c) => placeOf(c).project), say = (to: Map<string, string>, key: string) => { const was = to.get(key) ?? null; if (project === null) to.delete(key); else to.set(key, project); return was === project ? 0 : 1; };
+  let changed = 0, told: Fixture[] = [];
+  if (of === 'conversations') {
+    told = (Array.isArray(body.conversations) ? body.conversations : []).map(find);
+    if (told.length === 0 || told.some((c) => !c)) return send({ error: 'no conversation is called that, so nothing was said of any' }, 404);
+    if (CALLER.project === 'own' && told.some((c) => (ownerOf(c) as { owner?: string }).owner !== CALLER.name)) return send({ status_code: 403, detail: 'only its owner may say which project a conversation is in' }, 403);
+    if (way === 'slow') await released();
+    for (const c of told) changed += say(SAID, c.id);
+  } else {
+    if ((typeof body.folder === 'string') === (typeof body.repository === 'string')) return send({ error: 'name a folder or a repository, one of them' }, 400);
+    changed = say(RULES, body.folder ?? body.repository);
+  }
+  return send({ project, changed, moved: all.filter((c, i) => placeOf(c).project !== before[i]).length, conversations: told.map((c) => ({ id: c.id, ...placeOf(c) })), indexed: true });
 }
 
 const FAULTS = { list: '', search: '', file: '' };
@@ -364,7 +404,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0)), ...noise(Number(body?.aside ?? 0))];
     people = body?.people === true;
     spokenFor = body?.projects === true;
-    OFF.clear();
+    OFF.clear(); SAID.clear(); RULES.clear();
     none = body?.none === true;
     return send({ extra: EXTRA.length, people, projects: spokenFor, none });
   },
@@ -388,6 +428,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     CALLER.name = body?.name ?? null;
     CALLER.erase = body?.erase ?? 'any';
     CALLER.tag = body?.tag !== false;
+    CALLER.project = body?.project ?? CALLER.erase;
     CALLER.keptBy = body?.keptBy ?? [];
     way = body?.way ?? '';
     CORPUS.push(...gone);
@@ -410,10 +451,11 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     if (c && q.get('format') === 'md') return FAULTS.file === 'fail' ? send({ error: 'the stand-in was told to fail' }, 500) : markdownOf(c);
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
-  '/api/v1/me': () => send({ name: CALLER.name, may: { tag: CALLER.tag, erase: CALLER.erase } }),
+  '/api/v1/me': () => send({ name: CALLER.name, may: { tag: CALLER.tag, erase: CALLER.erase, project: CALLER.project } }),
   '/api/v1/conversations/:id/erase': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? eraseOne(req, req.params.id) : req.method === 'GET' ? erasureOf(req.params.id) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/events/:id': (req) => event(req.params.id),
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
+  '/api/v1/projects/:of': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' && ['conversations', 'places'].includes(req.params.of) ? sayProject(req, req.params.of) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/workspaces': () => send({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, projects: [projectOf(path)].filter((name) => name !== null), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;

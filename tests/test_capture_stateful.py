@@ -29,7 +29,7 @@ from harnesslog.decoders import claude_code, pi_roam, vscode
 from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
-from rawcask import Address, Generation, Reader, Span, Vault, VaultError
+from rawcask import Address, Generation, Reader, Span, Vault, VaultError, normalize_device
 from verify.helpers import RoamSession, stopped_at
 
 from siftd.annotations import (
@@ -66,12 +66,14 @@ from siftd.capture.exchange import (
     Tail,
     TooLarge,
     Unexplained,
+    device_named,
     erasures_left_out,
     log_of,
     offered,
     pull,
     push,
     source_of,
+    words_of,
 )
 from siftd.capture.vault import LINE_COSTS, kept_of, note_received, received_logs
 from siftd.capture.wire import (
@@ -88,10 +90,12 @@ from siftd.ids import OLD_KINDS, folder_ref, imported_source, project_ref, repos
 from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.projects import KNOWN, Facts, Said, place_all, places_over, where_it_ran
 from siftd.index.query import OwnConversation
+from siftd.keys import as_device
 from siftd.paths import account_dirs, list_accounts
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.sync import choose
+from siftd.surface.sync_desk import SyncDesk
 
 PEOPLE = ("ada", "Bob B")  # who have an account on a server
 
@@ -1495,12 +1499,13 @@ class _Unreliable:
     """A side at the other end of a wire, which is cut off at the ``last`` call: before it does anything, before the
     ``step``-th thing that it does with its files, as if killed there, or after all, so that its answer is lost."""
 
-    def __init__(self, side: Store, last: int, *, step: int) -> None:
-        self._side, self._left, self._step = side, last, step
+    def __init__(self, side: Store, last: int, *, step: int, called: str) -> None:
+        self._side, self._left, self._step, self.device = side, last, step, called
 
     def _is_told_only_what_it_says(self, device: str, theirs: Mapping[str, Held]) -> None:
         """When it is asked for more than what is here: of a log that is here and not from it, it does not hear that."""
-        for log in {*self._side.held(device), ERASURES, ANNOTATIONS, *(log_of(f"claude_code/{d}") for d in _SPOKES)}:
+        sessions = {log_of(f"claude_code/{name}") for name in _SPOKES} if device != words_of("work") else set()
+        for log in {*self._side.held(device), ERASURES, ANNOTATIONS, *sessions}:
             told, there = theirs.get(log), self._side.held(device).get(log)
             assert told is None or told.size == 0 or (there and log.startswith("sources/") and told.size <= there.size)
 
@@ -1527,6 +1532,40 @@ class _Unreliable:
             return answer
 
         return cut
+
+
+_NAMES = st.text(st.sampled_from("aB-1. é"), min_size=1, max_size=4) | st.text(min_size=1, max_size=8)
+
+
+@given(name=_NAMES, other=_NAMES)
+@example(name="work", other="work-")
+@example(name="Work", other="work")
+@settings(max_examples=200, deadline=None)
+def test_no_machine_and_no_other_server_has_the_name_that_the_words_of_one_are_under(name: str, other: str) -> None:
+    """Whatever the person calls the two. A server takes these words in from a machine, also one that is itself called
+    as the first is there; but no session of anybody who is called so."""
+    words = words_of(name)
+    assert device_named(words) == words and (words_of(other) == words) == (other == name)
+    try:
+        machine = as_device(name)
+    except ValueError:  # nor could one be called so
+        machine = "server"
+    assert device_named(machine) == normalize_device(machine) != words
+    with tempfile.TemporaryDirectory(prefix="siftd_words_") as tmp:
+        desk = SyncDesk(vault_dir=Path(tmp, "v"), annotations_dir=Path(tmp, "t"), accounts_dir=None, device=machine)
+        seen = AnnotationEvent("session:claude_code/s", "seen", "present", "2026-12-22T10:00:00Z", "ada")
+        line = json.dumps(seen.to_dict()).encode() + b"\n"
+
+        def receive(device: str, log: str) -> None:
+            desk.receive(None, device, parcel_to_json(Parcel((Tail(log, Held.of(b""), line),))))
+
+        receive(words, ANNOTATIONS)
+        assert desk.devices(None)["devices"] == [words]
+        assert not Store(Path(tmp, "v"), Path(tmp, "t"), machine).said(normalize_device(words), ANNOTATIONS)
+        with pytest.raises(ExchangeError, match="no machine is called"):
+            receive(words, log_of("claude_code/s"))
+        with pytest.raises(ExchangeError, match="writes under the name"):
+            receive(machine, ANNOTATIONS)
 
 
 @given(said=st.integers(1, 4), cut=st.integers(0, 10**6))
@@ -1707,9 +1746,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.clock = 0
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
-        self.is_honest = True  # whoever keeps work
+        self.is_honest, self.work_calls_itself = True, "work"  # whoever keeps work
         self.made_up: set[AnnotationEvent] = set()
-        self.in_the_name_of_others: set[bytes] = set()  # erasures by work
+        self.made_up_erasures: set[bytes] = set()
         self.made_up_logs: set[str] = set()
         self.made_up_texts: set[bytes] = set()  # b"gone" stands for what work has no more
         self.on_a_new_disk: set[str] = set()  # until all is back that the hub has
@@ -1725,10 +1764,11 @@ class ExchangeMachine(RuleBasedStateMachine):
         lines=st.integers(0, 3),
         importing=st.sampled_from([(), ("bench",), ("bench",), _SPOKES]),
         is_honest=st.booleans(),
+        called=st.sampled_from(["work", "work", "hub", "desk"]),
     )
-    def begin(self, lines: int, importing: tuple[str, ...], is_honest: bool) -> None:
+    def begin(self, lines: int, importing: tuple[str, ...], is_honest: bool, called: str = "work") -> None:
         """As machines that had siftd 0.17 do: one may have imported what the other has the log of."""
-        self.is_honest = is_honest
+        self.is_honest, self.work_calls_itself = is_honest, "work" if is_honest else called
         if lines:
             self.write_and_capture("laptop", True, lines)
         for device in importing:
@@ -1923,7 +1963,7 @@ class ExchangeMachine(RuleBasedStateMachine):
     def _work_erases(self, by: str, at: Address, **lines: int) -> None:
         record = {"v": 1, "when": self._now(), "erase": str(at), **lines, "reason": "made up"}
         said = json.dumps(record).encode() + b"\n"
-        self.in_the_name_of_others |= {said} if by != "work" else set()
+        self.made_up_erasures.add(said)
         log = self.stores["work"].vault / "devices" / by / ERASURES
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("ab") as records:
@@ -2037,7 +2077,8 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> None:
         self.stores[server].tidy()  # as a server does when it is asked for its devices
-        there = cast(Store, _Unreliable(self.stores[server], last, step=step))
+        called = self.work_calls_itself if server == "work" else server
+        there = cast(Store, _Unreliable(self.stores[server], last, step=step, called=called))
         logs = {at for at in self.indexed[name] if at[1] in _SHARED and self._is_open(name)}
         refs, places = ({f"session:{_OPEN}"}, {*map(folder_ref, ("/w/open", "/w", "/"))}) if logs else ((), ())
         chosen = Chosen(logs, refs, projects=("open",), places=places)
@@ -2069,7 +2110,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         store, noted = self.stores[name], self._received(name)
         logs = {log: there for log, there in store.held(name).items() if log.startswith("sources/")}
         own = {((log, there), (name, source_of(log)) in noted) for log, there in logs.items()}
-        return own, store.said(name, ANNOTATIONS), {*store.said("work", ANNOTATIONS)}
+        return own, store.said(name, ANNOTATIONS), {*store.said(words_of("work"), ANNOTATIONS)}
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -2138,6 +2179,11 @@ class ExchangeMachine(RuleBasedStateMachine):
         for key, line in fold_annotations(at_work).items():
             assert line.project is None or now[key] == line
 
+    def _erased_by_name(self) -> set[str]:
+        """An erasure names a log, which work may make up under the name of one that a machine has: those that it did,
+        where a text of them was erased."""
+        return self.made_up_logs if self.erased.intersection(self.made_up_texts) else set()
+
     def _rows_go_with_the_conversation(self, hub: Reader, unsure: set[Address]) -> None:
         """Where all that a machine has of it is erased, no machine keeps any rows of it; where it is erased in part, or
         went on since, what is left of the rows is told of; and where nobody erased a thing, none is."""
@@ -2149,7 +2195,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         told = {(at.device, at.source) for at in unsure}
         if any(None in now for now in said):
             assert {(at.device, at.source) for at in rows} <= told
-        else:
+        elif self._erased_by_name().isdisjoint(_SHARED):
             assert not told
 
     @invariant()
@@ -2158,9 +2204,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             source: {text for at, said in self.written.items() if at[1] == source for text in said}
             for source in _SHARED
         }
-        gone = set(self.erased)
-        # An erasure names a log, which work may make up under the name of one that a machine has.
-        by_name = {source for source in self.made_up_logs if any(text in self.erased for text in self.made_up_texts)}
+        gone, by_name = set(self.erased), self._erased_by_name()
         gone = gone.union(*(said for (_, source), said in self.written.items() if source in by_name))
         gone |= of_it[_OPEN] if self.work_says_it_is_gone else set()
         shared = of_it[_OPEN] | of_it[_ROWS] | of_it[_MORE]
@@ -2179,10 +2223,10 @@ class ExchangeMachine(RuleBasedStateMachine):
     @invariant()
     def no_machine_takes_what_work_says_for_its_own_words(self) -> None:
         """Nor is it passed on to another server as such, nor taken for another machine's."""
-        for device, name in itertools.product(_SPOKES, (*_SPOKES, "hub")):
+        for device, name in itertools.product((*_SPOKES, "hub", "desk", "work"), (*_SPOKES, "hub")):
             lines = map(json.loads, self.stores[name].said(device, ANNOTATIONS))
             assert self.made_up.isdisjoint(map(AnnotationEvent.from_dict, lines))
-            assert self.in_the_name_of_others.isdisjoint(self.stores[name].said(device, ERASURES))
+            assert self.made_up_erasures.isdisjoint(self.stores[name].said(device, ERASURES))
 
     def _sources(self, name: str) -> list[Address]:
         """The logs of a store that are not noted."""
@@ -2198,7 +2242,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             for log, there in store.held(device).items():
                 if log == ANNOTATIONS:
                     lines = {AnnotationEvent.from_dict(json.loads(line)) for line in store.said(device, log)}
-                    held[device, log] = lines - self.made_up if device != "work" else None
+                    held[device, log] = lines - self.made_up if device != words_of("work") else None
                 elif log == ERASURES:
                     erased = [(line, json.loads(line)) for line in store.said(device, log)]
                     held[device, log] = {

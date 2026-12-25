@@ -559,13 +559,20 @@ function wornBy(c: any): { name: string; said: string; given: boolean; lead: str
   }));
 }
 
+/** That server and whose it says the copy is (`came_from`), as `siftd show` says it. */
+function cameOf(c: any): string {
+  const { server, device } = c?.came_from ?? {};
+  return server ? `from ${server}, which says it is ${device}’s` : '';
+}
+
 /** By what its project is known (`project_by`, src/siftd/index/projects.py), in words, and whether that is a guess. */
-function knownBy(c: any): { known: string; guess: boolean } {
+export function knownBy(c: any): { known: string; guess: boolean } {
   const from = c?.project_from ?? {};
   if (!c?.project) return { known: 'In no project that siftd knows of.', guess: false };
   switch (c.project_by) {
     case 'said': return { known: from.conversation ? 'Somebody said so of the conversation that sent it.' : 'Somebody said so.', guess: false };
     case 'place': return { known: `By a rule for ${from.folder ?? from.repository ?? 'its folder'}.`, guess: false };
+    case 'agent': return { known: `An agent said so${from.conversation ? ' of the conversation that sent it' : ''}, and nobody else.`, guess: true };
     case 'repository': return { known: 'By the repository it ran in.', guess: false };
     case 'sender': return { known: 'A guess: the conversation that sent it is in it.', guess: true };
     case 'files': return { known: 'A guess: most of the files it touched are in it.', guess: true };
@@ -709,6 +716,7 @@ export function toTranscript(c: any, h: Helpers) {
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
     ...knownBy(c),
+    came: cameOf(c),
     tags: wornBy(c),
     turns,
     quiet,
