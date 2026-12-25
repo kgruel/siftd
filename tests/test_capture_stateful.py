@@ -95,8 +95,9 @@ def test_encode_segment_roundtrip_and_rawcask_validity(seg: str) -> None:
 
 _HELD = st.builds(lambda data: Held.of(data), st.binary(max_size=8))
 _SHA = st.sampled_from(["0" * 64, "f" * 64, "0" * 63, "F" * 64, "../etc"])
+_N = st.sampled_from([-1, 0, 3, "03", 10**30])
 _JSON = st.recursive(
-    st.none() | st.booleans() | st.integers(-1, 3) | st.text(max_size=3) | _SHA,
+    st.none() | st.booleans() | st.integers(-1, 3) | st.text(max_size=3) | _SHA | st.builds("{} {}".format, _N, _SHA),
     lambda inner: st.lists(inner, max_size=3)
     | st.dictionaries(
         st.sampled_from(["tails", "log", "after", "data", "chunks", "stand_ins", "x"]), inner, max_size=5

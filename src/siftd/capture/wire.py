@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from siftd.capture.exchange import (
-    MAX_ABOUT_ALL,
     MAX_CHUNK,
     PARCEL_LOG_BYTES,
     Damaged,
@@ -37,11 +36,13 @@ PROTOCOL = 2
 MAX_PARCEL, MAX_QUESTION, MAX_PACKED = 4 * PARCEL_LOG_BYTES, 1 << 21, MAX_CHUNK + (MAX_CHUNK >> 7)
 
 #: And the most that a machine reads of an answer that is none of these. What is held of a device comes at once, in some
-#: 150 bytes a log: this is enough for 100,000 conversations captured on one machine. A log of tags or of erasures comes
-#: whole. Anything else is a few names or words. JSON may take twenty times its size in memory, so no more than that.
-MAX_HELD, MAX_WHOLE, MAX_WORDS = 1 << 26, 2 * MAX_ABOUT_ALL + MAX_PARCEL, 1 << 20
+#: 150 bytes a log: this is enough for 100,000 conversations captured on one machine. Anything else is a few names or
+#: words. What is no text in JSON takes thirty times its size in memory: of that, siftd reads a sixteenth
+#: (:data:`siftd.surface.remote.TEXT_FOR_ONE`), and says less.
+MAX_HELD, MAX_WORDS = 1 << 26, 1 << 20
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_HELD = re.compile(r"(0|[1-9][0-9]{0,18}) ([0-9a-f]{64})\Z")
 _REFUSALS: dict[str, type[ExchangeError]] = {
     "diverged": Diverged,
     "damaged": Damaged,  # before what it is one of
@@ -58,10 +59,15 @@ def _shaped(ok: object, what: str) -> None:
 
 
 def _held(raw: Any) -> Held:
-    _shaped(isinstance(raw, list) and len(raw) == 2, "what is held of a log")
-    size, sha256 = raw
-    _shaped(type(size) is int and size >= 0 and _is_sha256(sha256), "what is held of a log")
-    return Held(size, sha256)
+    said = _HELD.match(raw) if isinstance(raw, str) else None
+    _shaped(said, "what is held of a log")
+    assert said is not None
+    return Held(int(said[1]), said[2])
+
+
+def _held_to_json(held: Held) -> str:
+    """One text, for there are hundreds of thousands: a list and a number would take twice as much in memory."""
+    return f"{held.size} {held.sha256}"
 
 
 def _is_sha256(raw: object) -> bool:
@@ -69,7 +75,7 @@ def _is_sha256(raw: object) -> bool:
 
 
 def held_to_json(held: Mapping[str, Held]) -> dict[str, Any]:
-    return {log: [there.size, there.sha256] for log, there in held.items()}
+    return {log: _held_to_json(there) for log, there in held.items()}
 
 
 def held_from_json(raw: Any) -> dict[str, Held]:
@@ -84,7 +90,7 @@ def parcel_to_json(parcel: Parcel) -> dict[str, Any]:
             "tails": [
                 {
                     "log": tail.log,
-                    "after": [tail.after.size, tail.after.sha256],
+                    "after": _held_to_json(tail.after),
                     "data": tail.data.decode("utf-8"),
                     "chunks": list(tail.chunks),
                     "stand_ins": [list(one) for one in tail.stand_ins],

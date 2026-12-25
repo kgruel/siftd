@@ -136,7 +136,8 @@ class StandIn(NamedTuple):
 
 @dataclass(frozen=True)
 class Tail:
-    """The end of a log, for a store that holds ``after`` of it; of one about every session, lines it may lack."""
+    """The end of a log, for a store that holds ``after`` of it, or as much of it as a parcel takes. Of one about every
+    session, lines that it may lack: ``after`` says how far into the sender's they stand."""
 
     log: str  # ERASURES, ANNOTATIONS, or the path of a manifest in the device's folder
     after: Held
@@ -321,7 +322,7 @@ def _cut(log: str, data: bytes, start: int = 0) -> Iterator[Tail]:
     new: set[str] = set()
 
     def piece() -> Tail:
-        after = _NOTHING if log in _ABOUT_ALL else Held(at, before.hexdigest())
+        after = Held(at, before.hexdigest())
         before.update(data[at:end])
         return Tail(log, after, data[at:end])
 
@@ -525,15 +526,19 @@ class Store:
         """What a store that holds ``theirs`` of ``device`` lacks: of every log, or of those in ``names``.
 
         Of a session's log it has more of, there is nothing to send. Of a log about every session it gets the lines
-        after those it holds, or all of them when it holds others, and at once. An erasure here may sweep a chunk that
-        a parcel offers before it is asked for: then :meth:`chunks` says so, and the next exchange sends what is left.
+        after those it holds, or all of them when it holds others; or those after what ``theirs`` says it was sent of
+        the log so far, which is then as with a session's: so many bytes, as they stand here. An erasure here may sweep
+        a chunk that a parcel offers before it is asked for: then :meth:`chunks` says so, and the next exchange sends
+        what is left.
         """
         lacking: list[tuple[str, int]] = []  # each log, and where it goes on
         for log, data in self._logs(device, names):
             after = theirs.get(log, _NOTHING)
             if log in _ABOUT_ALL:
-                if Held.of(data, log) != after:
-                    lacking.append((log, after.size if Held.of(data[: after.size], log) == after else 0))
+                before = data[: after.size]
+                start = after.size if after in (Held.of(before, log), Held.of(before)) else 0
+                if start < len(data) and Held.of(data, log) != after:
+                    lacking.append((log, start))
             elif len(data) >= after.size:
                 if Held.of(data[: after.size]) != after:
                     raise Diverged(f"{device}: {log} says something else there than here")
@@ -542,8 +547,7 @@ class Store:
         batch: list[Tail] = []
         named: set[str] = set()
         for log, start in lacking:
-            data = self._read(device, log)
-            for tail in _cut(log, data, start) if log not in _ABOUT_ALL else [Tail(log, _NOTHING, data[start:])]:
+            for tail in _cut(log, self._read(device, log), start):
                 if batch and sum(map(_spoken, (*batch, tail))) > PARCEL_LOG_BYTES:
                     yield self._parcel(device, batch)
                     batch, named = [], set()
