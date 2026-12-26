@@ -14,9 +14,10 @@ A conversation is in one project at most. What decides it is the first of these 
    where no log says so much as that there is no repository, what the folder is called (``folder``).
 
 The first three are known, and the others are guesses. That there is a repository is known from git, which was asked
-when the log was captured, from a remote or a branch that a log names, or from the folder above. What git says goes
-before what a path looks like, and a folder that is in no repository names no project. A path that is spelled so that it
-may lead elsewhere, as ``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
+when the log was captured, from a remote or a branch that a log names, or ``siftd.db`` for this very conversation, as
+0.17 had asked git when it took that in; or from the folder above. What git says goes before what a path looks like,
+and a folder that is in no repository names no project. A path that is spelled so that it may lead elsewhere, as
+``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
 asked about it (:class:`Folders`). A log that came here from a server that is sent some projects only is no
