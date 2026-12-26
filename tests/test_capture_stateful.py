@@ -2748,6 +2748,42 @@ def test_names_go_in_again_where_nobody_has_heard_that_they_were_erased(lines: i
         machine.teardown()
 
 
+@pytest.mark.parametrize("who", ["the hub", "a new disk", "somebody else"])
+@pytest.mark.parametrize("all_of_it", [False, True])
+def test_what_was_erased_of_a_log_that_a_server_made_up_does_not_keep_the_true_one_out(
+    who: str, all_of_it: bool
+) -> None:
+    """Steps that the machine above comes to once in some thousand runs. An erasure names lines, and says how long they
+    are; those of the true log by that name are longer. Where all of that log comes in, the record is put right by it;
+    and so it is where another line of the log is erased, and only what is left of it comes."""
+    machine = ExchangeMachine()
+    try:
+        machine.begin(lines=3, importing=(), is_honest=False)
+        reader = "laptop" if who == "a new disk" else "bench"
+        machine.work_makes_up_a_log("laptop", _OPEN, None if who == "a new disk" else reader)
+        if who == "a new disk":
+            machine.lose_a_disk("laptop", work_first=True)
+        elif who == "somebody else":
+            machine._exchange("laptop", "hub")
+        machine.erase_line("laptop" if who == "the hub" else "hub", 2, shared=True)
+        machine.a_second_passes()
+        if all_of_it:
+            machine.erase_the_conversation(reader)
+        else:
+            machine.erase_line(reader, 0, shared=True)
+        if who == "the hub":
+            machine._exchange(reader, "hub")
+        machine.exchange_everything()
+        machine.every_store_reads_what_was_written()
+        texts = {
+            name: machine._texts(Reader(machine.stores[name].vault), Address("laptop", _OPEN))
+            for name in (*_SPOKES, "hub")
+        }
+        assert texts == dict.fromkeys(texts, [None, b"text-00002\n", None])
+    finally:
+        machine.teardown()
+
+
 _ROAM_STEPS = st.one_of(
     st.tuples(st.just("say"), st.integers(0, 2)),
     st.tuples(st.just("change"), st.integers(0, 9)),
