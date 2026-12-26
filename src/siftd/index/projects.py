@@ -6,7 +6,7 @@ A conversation is in one project at most. What decides it is the first of these 
 1. what is said of the conversation, or else of the one that sent it, the nearest first (``said``);
 2. what is said of its folder, of the folder of its repository, or of its repository's address, each with all that is
    below it: the nearest wins, and a folder before an address (``place``);
-3. the repository it ran in, by its name (``repository``);
+3. the repository it ran in, by its name, or by its address where the folder is gone (``repository``);
 4. where its folder is a place for worktrees, the project that the path of it names (``folder``);
 5. for an agent, whatever the conversation that sent it is in (``sender``);
 6. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
@@ -14,9 +14,10 @@ A conversation is in one project at most. What decides it is the first of these 
    where no log says so much as that there is no repository, what the folder is called (``folder``).
 
 The first three are known, and the others are guesses. That there is a repository is known from git, which was asked
-when the log was captured, from a remote or a branch that a log names, or from the folder above. What git says goes
-before what a path looks like, and a folder that is in no repository names no project. A path that is spelled so that it
-may lead elsewhere, as ``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
+when the log was captured, from a remote or a branch that a log names, or ``siftd.db`` for this very conversation, as
+0.17 had asked git when it took that in; or from the folder above. What git says goes before what a path looks like,
+and a folder that is in no repository names no project. A path that is spelled so that it may lead elsewhere, as
+``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
 asked about it (:class:`Folders`). A log that came here from a server that is sent some projects only is no
@@ -201,7 +202,8 @@ class Folders:
 
     def __init__(self, facts: Iterable[Facts], *, with_old: bool = False) -> None:
         self._at: dict[str, str] = {}  # the folder of the repository, by a folder in it, as git said
-        self._remotes: dict[str, str] = {}
+        self._homes: dict[str, set[str]] = {}  # the folders that git said a repository is at, by its address
+        self._remotes: dict[str, list[str]] = {}  # more than one where a folder was the checkout of several
         self._on_a_branch: set[str] = set()
         self._in_none: set[str] = set()
         self._outside: set[str] = set()  # those that git says so of
@@ -214,9 +216,12 @@ class Folders:
             if one.repository is not None:
                 self._at.setdefault(folder, one.repository)
                 self._at.setdefault(one.repository, one.repository)
+                if (address := repository_address(one.remote)) and _PASSING.fullmatch(one.repository) is None:
+                    self._homes.setdefault(address, set()).add(one.repository)
             if one.remote is not None:
-                self._remotes.setdefault(folder, one.remote)
-                self._remotes.setdefault(_root_by_name(folder, remote_name(one.remote)) or folder, one.remote)
+                for at in {folder, _root_by_name(folder, remote_name(one.remote)) or folder}:
+                    if one.remote not in (known := self._remotes.setdefault(at, [])):
+                        known.append(one.remote)
             if one.in_repository is not None:
                 (self._on_a_branch if one.in_repository else self._in_none).add(folder)
             while inside := _INSIDE.fullmatch(folder):
@@ -236,9 +241,11 @@ class Folders:
         - in a worktree place, by the project the worktree is of: the folder it stands in
           (``siftd/.claude/worktrees/x``), the repository whose ``.worktrees`` it is in, or the known folder a dashed
           name spells;
+        - by its remote, as the repository is that git said has this address (:meth:`home_of`): what the log says is
+          left of a folder that was gone when git was asked, as those of worktrees are;
         - by its remote, where the remote's name is a folder of its path: it is in that repository, or is it;
-        - ``code/.worktrees/siftd/x`` is siftd; any other worktree is called by its remote, when it has one;
-        - with a remote of another name, by its own last segment;
+        - ``code/.worktrees/siftd/x`` is siftd;
+        - by its remote's name;
         - by the nearest folder above it that is a repository, but for a home folder;
         - by its own last segment, when a log says that there is a repository.
 
@@ -246,9 +253,9 @@ class Folders:
         what is ``likely``, that is enough.
         """
         if (at := at or self._at.get(folder)) is not None:
-            remote = remote or self._remotes.get(folder) or self._remotes.get(at)
+            remote = remote or self._remote_of(folder) or self._remote_of(at)
             return Repository(_called(at, remote), remote, at)
-        remote, sure = remote or self._remotes.get(folder), sure or folder in self._on_a_branch
+        remote, sure = remote or self._remote_of(folder), sure or folder in self._on_a_branch
         there_is_one = sure or likely or remote is not None
         if folder in self._outside and not there_is_one:
             return None
@@ -261,6 +268,8 @@ class Folders:
             homes = [self.repository_of(home, remote=remote, sure=True) for home in self._spelled.get(dashed[1], ())]
             if len({home.name for home in homes if home is not None}) == 1:
                 return min((home for home in homes if home is not None), key=lambda home: home.folder)
+        if remote is not None and (home := self.home_of(remote)) is not None:
+            return Repository(home[0], remote, home[1] or folder)
         named = remote_name(remote) if remote is not None else None
         if named is not None and (root := _root_by_name(folder, named)) is not None:
             return Repository(named, remote, root)
@@ -268,13 +277,29 @@ class Folders:
             project = shelf[2].split("/")[0]
             return Repository(project, remote, f"{shelf[1]}/.worktrees/{project}")
         if named is not None:
-            borrowed = shelf or dashed or _LENT.fullmatch(folder)
-            return Repository(named if borrowed else _called(folder, None), remote, folder)
+            return Repository(named or _called(folder, None), remote, folder)
         if (above := self._above(folder)) is not None:
             return above
         if not sure or shelf or dashed or _LENT.fullmatch(folder):
             return None  # Of a worktree's own name nobody could say what it is a worktree of.
         return Repository(_called(folder, None), None, folder)
+
+    def home_of(self, remote: str) -> tuple[str, str | None] | None:
+        """What the repository with this address is called where git found it on this machine, and the folder it is at,
+        if that is one. A place where things do not stay is none; and where several are called differently, nobody can
+        say as which it goes."""
+        homes = self._homes.get(repository_address(remote) or "", set())
+        if len({_called(at, remote) for at in homes}) != 1:
+            return None
+        at = next(iter(homes))
+        return _called(at, remote), at if len(homes) == 1 else None
+
+    def remotes_of(self, folder: str) -> Sequence[str]:
+        """Those that logs name for ``folder``: several, where it was the checkout of one and then of another."""
+        return self._remotes.get(folder, ())
+
+    def _remote_of(self, folder: str) -> str | None:
+        return next(iter(self.remotes_of(folder)), None)
 
     def repositories(self) -> Iterator[Repository]:
         """Every repository that a log says there is."""
@@ -414,21 +439,24 @@ class _Placing:
 
     def _place_of(self, one: Facts) -> Placed | None:
         """What is said of where a conversation ran, else the repository it ran in."""
-        folder = one.folder or one.repository
+        folder, folders = one.folder or one.repository, self._folders[one.device]
         if one.remote is not None and (one.old or folder is None):
             address = repository_address(one.remote)
-            name, at = remote_name(one.remote), repository_ref(address) if address else None
-            rule = self._said.of_folder(one.folder) if one.folder is not None else None
-            rule = rule or self._said.of_repository(one.remote)
+            name, home = folders.home_of(one.remote) or (remote_name(one.remote), None)
+            at = folder_ref(home) if home else repository_ref(address) if address else None
+            rules = (self._said.of_folder(path) for path in (one.folder, home) if path is not None)
+            rule = next(filter(None, rules), None) or self._said.of_repository(one.remote)
             return rule or (Placed(name, "repository", at) if name else None)
         if folder is None:
             return None
-        found = None
-        if not one.outside:
-            found = self._folders[one.device].repository_of(
-                folder, remote=one.remote, at=one.repository, sure=one.in_repository is True
-            )
-        return self._place(folder, found)
+        if one.outside:
+            return self._said.of_folder(folder)
+        places: dict[str | None, Placed | None] = {}
+        for remote in [one.remote] if one.remote is not None else folders.remotes_of(folder) or [None]:
+            found = folders.repository_of(folder, remote=remote, at=one.repository, sure=one.in_repository is True)
+            place = self._place(folder, found)
+            places.setdefault(place.project if place is not None else None, place)
+        return next(iter(places.values())) if len(places) == 1 else None  # Of two repositories nobody knows which.
 
     def _place(self, folder: str, found: Repository | None) -> Placed | None:
         if (rule := self._said.of_folder(folder)) is not None or found is None:

@@ -55,6 +55,7 @@ from siftd.index._query_stats import UnreadLog, unread_logs
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
     OldNames,
+    OldPlace,
     SessionRank,
     Unsaid,
     count_unsaid,
@@ -388,7 +389,7 @@ class AccountBuild:
     legacy_derived: dict[str, set[str]] = field(default_factory=dict)
     legacy_tags: list[AnnotationEvent] = field(default_factory=list)
     legacy_aliases: dict[str, str] = field(default_factory=dict)
-    old_remotes: dict[str, str] = field(default_factory=dict)  # that siftd.db had, by canonical ref
+    old_places: dict[str, OldPlace] = field(default_factory=dict)  # that siftd.db had, by canonical ref
     old_names: list[OldNames] = field(default_factory=list)  # what its vault has of siftd.db's
     old_names_erased: set[str] = field(default_factory=set)  # those this machine imported, by canonical ref
     old_texts_erased: set[str] = field(default_factory=set)  # what anybody imported beside a log, by canonical ref
@@ -407,7 +408,7 @@ class AccountBuild:
         """Drop what only the reading of its sources needed."""
         for held in (self.erased_refs, self.ranks, self.nothing_in, self.legacy_aliases, self.old_names):
             held.clear()
-        self.old_remotes.clear()
+        self.old_places.clear()
 
 
 class _StagingIndex:
@@ -547,8 +548,10 @@ def _read_legacy_session(
     if is_taken or cref not in account.old_names_erased:
         if ls.legacy_id and ls.legacy_id != sess_id:
             account.legacy_aliases[ls.legacy_id] = sess_id
-        if (remote := ls.git_remote) is not None:
-            account.old_remotes[cref] = min(remote, account.old_remotes.get(cref, remote))
+        if any(there := OldPlace(ls.git_remote, ls.conversation.branch)):
+            had = account.old_places.get(cref, OldPlace())
+            both = (min(filter(None, said), default=None) for said in zip(there, had, strict=True))
+            account.old_places[cref] = OldPlace(*both)
         if ls.derived_tags:
             account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)
     for tag in ls.user_tags:
@@ -620,13 +623,12 @@ def _resolve_lineage(conn: sqlite3.Connection, account: AccountBuild) -> None:
 
 def _put_old_names(conn: sqlite3.Connection, account: AccountBuild, *, device: str) -> None:
     """Have each conversation found by the ids it had in ``siftd.db``, tagged as 0.17 tagged it by itself, and known by
-    the git remote that was noted there."""
-    aliases, remotes = list(account.legacy_aliases.items()), account.old_remotes
+    the git remote and the branch that were noted there."""
+    aliases, places = list(account.legacy_aliases.items()), account.old_places
     for ref, said in join_old_names(account.old_names).items():
         if (rank := account.ranks.get(ref)) is not None:
             aliases += [(alias, rank.session_id) for alias in said.ids]
-            if ref not in remotes and (remote := said.remote(device)) is not None:
-                remotes[ref] = remote
+            places[ref] = places.get(ref, OldPlace()).or_else(said.place(device))
             if said.tags:
                 account.derived.setdefault(rank.session_id, set()).update(said.tags)
     conn.executemany(
@@ -634,8 +636,8 @@ def _put_old_names(conn: sqlite3.Connection, account: AccountBuild, *, device: s
         filter_aliases(aliases, {rank.session_id for rank in account.ranks.values()}),
     )
     conn.executemany(
-        "UPDATE sessions SET old_remote = ? WHERE id = ?",
-        [(remotes[ref], account.ranks[ref].session_id) for ref in sorted(remotes.keys() & account.ranks.keys())],
+        "UPDATE sessions SET old_remote = ?, old_branch = ? WHERE id = ?",
+        [(*places[ref], account.ranks[ref].session_id) for ref in sorted(places.keys() & account.ranks.keys())],
     )
 
 

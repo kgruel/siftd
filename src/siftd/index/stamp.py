@@ -28,7 +28,9 @@ from siftd.pricing import PriceEntry
 # 14: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
 #     siftd.db say of its repository; and an event without an id of its own goes by its time, no longer by its place.
 #     What came from a server that is sent some projects only comes after every other copy, and says which that was.
-FOLD_VERSION = 14
+# 15: a folder that was gone when git was asked is in the project of the repository at its address, and what siftd.db
+#     says of the branch where nothing else does.
+FOLD_VERSION = 15
 
 
 def canonical_json(obj: Any) -> str:
