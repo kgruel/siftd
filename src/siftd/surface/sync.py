@@ -108,7 +108,7 @@ class Pulled:
 
 
 def choose(
-    logs: Iterable[CapturedLog],
+    logs: Collection[CapturedLog],
     conversations: Mapping[str, OwnConversation],
     names: Collection[str],
     *,
@@ -148,6 +148,12 @@ def choose(
 
     of: dict[str, list[OwnConversation]] = defaultdict(list)
     refs = {ref for ref, one in conversations.items() if server in one.given_by}
+
+    def decide(of: Iterable[str]) -> frozenset[str]:
+        """What the project of these goes by: what is said of them, of where they ran and of what sent them."""
+        ones = [conversations[ref] for ref in of if ref in conversations]
+        return frozenset(of).union(*(one.ran_in | one.sent_by for one in ones))
+
     for ref, one in conversations.items():
         if one.place.project in names and one.place.by in KNOWN:
             of[one.place.project].append(one)
@@ -158,6 +164,7 @@ def choose(
             refs=frozenset(refs),
             projects=frozenset(names),
             places=frozenset(ref for ones in of.values() for one in ones for ref in one.ran_in),
+            about={(device, log.source): decide(log.refs) for log in logs},
         ),
         projects=tuple(
             Project(

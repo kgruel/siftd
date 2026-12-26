@@ -501,7 +501,7 @@ def build_projects_list(
         kind, called = parse_target(str(row["target"]))
         if kind == "project":
             project(called)["tags"].append({"tag": str(row["tag"]), **_owned(row["owner"])})
-        else:
+        elif row["project"] is not None:  # else in one that this siftd is not to hear of
             project(str(row["project"]))["rules"].append({kind: called, **_owned(row["owner"])})
     projects = [one for called, one in found.items() if name is None or called == name]
     without = conn.execute(f"SELECT COUNT(*) FROM sessions WHERE project IS NULL{whose}", params).fetchone()

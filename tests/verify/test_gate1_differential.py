@@ -129,7 +129,7 @@ def test_gate1a_live_raw_logs_differential_vs_legacy(tmp_path: Path) -> None:
 
     for h in HARNESSES:
         found = [p for p in sorted(discover(h)) if p.is_file()]
-        if not found:
+        if not found or h.name == "pi_roam":  # which siftd 0.17 does not know
             continue
         chosen: list[Path] = []
         # Include 2 real colliding journal.jsonl files for claude_code (Defect #1 regression on live data!)

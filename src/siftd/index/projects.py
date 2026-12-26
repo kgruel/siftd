@@ -136,7 +136,8 @@ def places_over(folder: str | None, repository: str | None, remote: str | None) 
 @dataclass(frozen=True, slots=True)
 class Placed:
     """The project of a conversation and by what it is known; ``at`` is the reference of what says so: the conversation
-    or the place that something was said of, the repository, or the conversation that sent this one."""
+    or the place that something was said of, the repository, or the conversation that sent this one. Where it is known
+    and there is no ``project``, it is in one that this siftd is not to hear of."""
 
     project: str | None = None
     by: By | None = None
@@ -145,17 +146,17 @@ class Placed:
 
 @dataclass(frozen=True, slots=True)
 class Said:
-    """What people say of projects, the last word on each thing."""
+    """What people say of projects, the last word on each thing. None is a project that is not named here."""
 
-    sessions: Mapping[str, str] = field(default_factory=dict)  # the project, by the conversation's reference
-    folders: Mapping[str, str] = field(default_factory=dict)
-    repositories: Mapping[str, str] = field(default_factory=dict)  # by address
+    sessions: Mapping[str, str | None] = field(default_factory=dict)  # by the conversation's reference
+    folders: Mapping[str, str | None] = field(default_factory=dict)
+    repositories: Mapping[str, str | None] = field(default_factory=dict)  # by address
     tags: Mapping[str, Mapping[str, AnnotationEvent]] = field(default_factory=dict)  # by project
     rules: tuple[AnnotationEvent, ...] = ()  # of the folders and the repositories
 
     @classmethod
     def of(cls, events: Iterable[AnnotationEvent]) -> Said:
-        placed: dict[str, dict[str, str]] = {"session": {}, "folder": {}, "repository": {}}
+        placed: dict[str, dict[str, str | None]] = {"session": {}, "folder": {}, "repository": {}}
         tags: dict[str, dict[str, AnnotationEvent]] = {}
         rules: list[AnnotationEvent] = []
         last = (ev for ev in fold_annotations(events).values() if ev.state == "present")
@@ -165,7 +166,7 @@ class Said:
             kind, name = parse_target(ev.target)
             if ev.tag is not None:
                 tags.setdefault(name, {})[ev.tag] = ev
-            elif ev.project is not None:
+            else:
                 placed[kind][name] = ev.project
                 rules += [ev] if kind != "session" else []
         return cls(placed["session"], placed["folder"], placed["repository"], tags, tuple(rules))
@@ -393,8 +394,8 @@ class _Placing:
 
     def _known(self, sid: str, one: Facts) -> Placed | None:
         """What is known of a conversation, or None when only a guess is left."""
-        if (project := self._said.sessions.get(one.ref)) is not None:
-            return Placed(project, "said", one.ref)
+        if one.ref in self._said.sessions:
+            return Placed(self._said.sessions[one.ref], "said", one.ref)
         found, doubtful = self._said_of_senders(sid)
         found = found or self._by_folder(one)
         return replace(found, by="elsewhere") if found is not None and (doubtful or one.elsewhere) else found
@@ -468,7 +469,7 @@ class _Placing:
         if one.folder is not None and _SHELVES.fullmatch(one.folder) and (named := self._by_name(one, self._folders)):
             return named
         if (up := self._senders[sid].sid) is not None and (sender := placed.get(up)) is not None:
-            if sender.project is not None:
+            if sender.by is not None:
                 return Placed(sender.project, "sender", self._facts[up].ref)
         project = self._by_files(one.device, touched)
         return Placed(project, "files") if project is not None else self._by_name(one, self._all_folders) or Placed()

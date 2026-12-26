@@ -579,9 +579,10 @@ def _plan_incremental_vault(
         }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
-        noted = (prev_info[key].fingerprint for key in modified if logs[key].received is not None)
-        if any(before and not was_received(before) for before in noted):  # one that could not be read has no "before"
-            return None  # A copy in siftd.db goes before it now.
+        left = {ref for ref, (rank, _) in winners.items() if rank.received}
+        gone = (prev_info[key] for key in (*modified, *removed) if prev_info[key].fingerprint)
+        if any(not was_received(was.fingerprint) and not left.isdisjoint(was.refs) for was in gone):
+            return None  # Of what only such a server vouches for now, a copy in siftd.db goes before it.
         spoke = [(was, split_source_key(key)[1]) for key, was in prev_info.items() if not received.isdisjoint(was.refs)]
         for ref in (ref for ref in received & winners.keys() if not winners[ref][0].received):
             before = [was_received(was.fingerprint) for was, src in spoke if ref in was.refs and not beside_a_log(src)]

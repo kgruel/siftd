@@ -61,7 +61,7 @@ _Heard = Mapping[str | None, Sequence[AnnotationEvent]]  # all that is said in e
 
 class _Word(NamedTuple):
     """What is to be said of one thing, all of it at one instant: of tags, each with whether it is there, and which one
-    it ``was`` before that is not; or of the projects that it is in and, by None, that it is in no more."""
+    it ``was`` before that is not; or which of the ``projects`` it is in, None for what takes back what was said."""
 
     account: str | None
     target: str
@@ -462,20 +462,13 @@ def apply_tag_mutation(
         return _mutate_global_tag(conn, logs, eff_action, old_name, new_name, tag_name)
 
 
-def _said_directly(heard: _Heard, account: str | None, target: str) -> str | None:
-    """The project that is said of ``target`` itself."""
-    last = fold_annotations(event for event in heard[account] if event.target == target).get((target, None))
-    return last.project if last is not None else None
-
-
 def _placing(heard: _Heard, account: str | None, target: str, project: str | None) -> _Word | None:
     """What is to be said so that ``target`` is in ``project``, or with None in none by a word of its own; None when
-    that is said already. Whatever was said before is taken back at the same instant, also by a machine that has not
-    heard of it: a server that is not to hear of this project still hears that another is over
-    (:mod:`siftd.capture.exchange`)."""
-    if _said_directly(heard, account, target) == project:
-        return None
-    return _Word(account, target, projects=(None,) if project is None else (None, project))
+    that is said already."""
+    last = fold_annotations(event for event in heard[account] if event.target == target).get((target, None))
+    now = {last.project} if last is not None and last.state == "present" else set()  # None is one without its name
+    is_so = now == {project} if project is not None else not now
+    return _Word(account, target, projects=(project,)) if not is_so else None
 
 
 def _found(conn: sqlite3.Connection, ids: Iterable[str], only_of: str | None) -> list[sqlite3.Row]:

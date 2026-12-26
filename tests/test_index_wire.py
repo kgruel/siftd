@@ -85,6 +85,7 @@ from siftd.index.query import (
     get_stats_economy,
     get_workspace_detail,
     list_conversations,
+    list_projects,
     list_tags,
     list_workspaces,
     places_of_running,
@@ -2183,6 +2184,15 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
         "agent": ("org", "sender", boss, [], []),
         "lone": ("x", "repository", {"folder": "/notes/x"}, [], []),  # its log names a branch
     }
+    # A server for some projects hears that something is in another, and not in which.
+    unnamed = [line(refs["boss"], "secret", 3), line(folder_ref("/notes"), "secret", 3)]
+    assert told(*map(AnnotationEvent.without_the_name, unnamed)) == {
+        "boss": (None, "said", None, ["own", "spring"], []),
+        "agent": (None, "said", boss, [], []),
+        "lone": (None, "place", {"folder": "/notes"}, [], []),
+    }
+    found = list_projects(index)
+    assert ({one["name"] for one in found["projects"]}, found["without"]) == ({"diary", "one team", "org"}, 3)
 
 
 def test_one_folder_of_two_repositories_and_what_would_go_with_a_rule(tmp_path: Path) -> None:

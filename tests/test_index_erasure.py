@@ -544,6 +544,13 @@ _OF_OLD_ST = st.tuples(
 @example([[_of_old("put", "new", "bench", OLD_NAMES)], [_of_old("log", "new", "hub")]], True)
 @example([[_of_old("log", "new", "hub")], [_of_old(what, "bob-shared", "hub") for what in ("put", _GAVE)]], True)
 @example([[_of_old(what, "new", "hub") for what in ("put", _GAVE)], [_of_old("put", "new", "bench", old_id="b")]], True)
+@example(  # the copy of such a server alone is left, and siftd.db's goes before that
+    [
+        [*(_of_old(what, "bob-shared", "hub") for what in ("log", _GAVE)), _of_old("log", "bob-shared", "bench")],
+        [_of_old("goes", "bob-shared", "bench")],
+    ],
+    True,
+)
 @settings(max_examples=25, deadline=None)
 def test_what_an_old_database_called_conversations_is_the_same_after_an_update_as_after_a_rebuild(
     turns: list[list[_OfOld]], beside: bool
