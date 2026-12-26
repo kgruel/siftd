@@ -11,8 +11,9 @@ one line, so whatever cuts a rename off, each thing has the one tag or the other
 Or which one project it is in:
     {"at": ..., "by": ..., "edge": "edge:placed:<target>", "project": "<name>", "state": "present",
      "target": "session:<h>/<sid>" | "folder:/home/ada/work" | "repository:github.com/acme"}
-What takes that back is ``"absent"`` with ``"project": null``: it names no project, so that it can be told to a server
-that is to hear of some projects only (:mod:`siftd.capture.exchange`).
+What takes that back is ``"absent"`` with ``"project": null``. And ``"present"`` with ``"project": null`` says that it
+is in one that is not named here. That is what a server hears that is to hear of some projects only, about what it
+knows and is in another by now (:mod:`siftd.capture.exchange`).
 
 What is said of a folder or a repository holds for all that is below it, and what is said of a project for every
 conversation in it (:mod:`siftd.index.projects`).
@@ -57,7 +58,7 @@ class AnnotationLogError(ValueError):
 @dataclass(frozen=True)
 class AnnotationEvent:
     """One line of a log: that ``target`` has a ``tag`` or not, or, with no ``tag``, which ``project`` it is in. None is
-    what takes that back."""
+    one that is not named, and with ``absent`` what takes back what was said."""
 
     target: str  # canonical ref: session:<harness>/<sid>, folder:..., repository:... or project:...
     tag: str | None
@@ -77,8 +78,8 @@ class AnnotationEvent:
             raise ValueError(f"invalid annotation state: {self.state!r}")
         if self.project is not None and (self.tag is not None or not is_project_name(self.project)):
             raise ValueError(f"invalid project: {self.project!r:.200}")
-        if self.tag is None and (self.project is None) != (self.state == "absent"):
-            raise ValueError(f"a line says which project, or takes one back and names none: {self.state!r}")
+        if self.project is not None and self.state == "absent":
+            raise ValueError(f"a line that takes a project back names none: {self.project!r:.200}")
         parse_utc_instant(self.at)
         if not self.by or not self.by.isprintable():
             raise ValueError(f"invalid annotation actor 'by': {self.by!r}")
@@ -87,6 +88,10 @@ class AnnotationEvent:
     def placing(cls, target: str, project: str | None, *, at: str, by: str) -> AnnotationEvent:
         """That ``target`` is in ``project``, or with None in none by what was said of it."""
         return cls(target, None, "absent" if project is None else "present", at, by, project)
+
+    def without_the_name(self) -> AnnotationEvent:
+        """What this says of a project, for one who is not to hear which that is."""
+        return replace(self, project=None)
 
     def each(self) -> tuple[AnnotationEvent, ...]:
         """What it says, of a tag at a time."""
@@ -282,9 +287,10 @@ def read_annotations(
 
 
 def _event_rank(ev: AnnotationEvent) -> tuple[datetime, int, str, str]:
-    """Total order for LWW fold: later instant wins, then 'present' > 'absent', then actor, then the name of the project
-    or of the tag that it was."""
-    return (parse_utc_instant(ev.at), 1 if ev.state == "present" else 0, ev.by, ev.project or ev.was or "")
+    """Total order for LWW fold: later instant wins, then 'present' > 'absent', and a project with its name > one
+    without, then actor, then the name of the project or of the tag that it was."""
+    is_there = 0 if ev.state == "absent" else 1 if ev.tag is None and ev.project is None else 2
+    return (parse_utc_instant(ev.at), is_there, ev.by, ev.project or ev.was or "")
 
 
 def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str | None], AnnotationEvent]:

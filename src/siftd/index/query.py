@@ -90,6 +90,7 @@ from siftd.index.fingerprints import (
 )
 from siftd.index.folds import FoldedSession, said_in
 from siftd.index.ledger import UNREAD
+from siftd.index.lineage import candidate_parent_refs
 from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
 from siftd.index.projects import Facts, Placed, Said, place_all, places_over
 from siftd.index.rebuild import ERASED_UP_TO, docs_without_vectors, refused_texts, tag_events
@@ -1241,6 +1242,7 @@ class OwnConversation:
     folder: str | None = None
     remote: str | None = None
     ran_in: frozenset[str] = frozenset()  # the references of the folders and repositories that a rule may name
+    sent_by: frozenset[str] = frozenset()  # what its log calls the conversation that sent it, by reference
     given_by: frozenset[str] = frozenset()  # the servers that all there is of it here came from, by their names here
 
 
@@ -1313,6 +1315,7 @@ def captured_logs(
             one.folder,
             one.remote,
             _ran_in(one, places[sid]),
+            frozenset(candidate_parent_refs(one.harness, one.sent_by) if one.sent_by and not one.elsewhere else ()),
             given_by.get(one.ref, frozenset()),
         )
         for sid, one in facts.items()

@@ -366,7 +366,7 @@ def _project_and_why(conv: Mapping[str, Any]) -> str | None:
     """The project of a conversation, by what that is known, and what follows for a server that is sent this project
     alone: a guess is not sent. None without one, or where the title says it and nobody knows more."""
     if not (project := conv.get("project")):
-        return None
+        return "another than those that come here" if is_known(conv) else None
     if not conv.get("project_by"):
         return str(project) if conv.get("title") else None
     held_back = "" if is_known(conv) else "; not sent to a server for this project"
