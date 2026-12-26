@@ -2245,14 +2245,15 @@ class ExchangeMachine(RuleBasedStateMachine):
                 assert not kept & (self.erased - spared - self.not_for_sure)
 
     def _work_heard_what_is_for_it(self, open_: bool) -> None:
-        """All the tags of the open project, and of its session; and what it has of that one it has in that project if
-        it is there, whoever said so, and else in none: but for what is said on its own page."""
+        """All the tags of the open project, and of its session; and what it has of that one, if not all is erased, it
+        has in that project if it is there, whoever said so, and else in none: but for what is said on its own page."""
         work = self.stores["work"]
         at_work = {line for line in read_annotations(work.annotations) if line.by != "work"}
         said = [line for by, line in self.lines if by in _SPOKES]
         for_it = {project_ref("open"), *([f"session:{_OPEN}"] if open_ else [])}
         assert {line for line in said if line.tag is not None and line.target in for_it} <= at_work
-        if any(at.source in _SHARED for at in Reader(work.vault).sources()):
+        vault = Reader(work.vault)
+        if any(text is not None for at in vault.sources() for text in self._texts(vault, at)):
             assert self._takes_for_open(at_work) == self._is_open("laptop")
 
     def _erased_by_name(self) -> set[str]:
