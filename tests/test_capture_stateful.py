@@ -2041,11 +2041,14 @@ class ExchangeMachine(RuleBasedStateMachine):
         name, other = ("hub", spoke) if of_hub else (spoke, "hub")
         here, chunks = Reader(self.stores[name].vault), [self.stores[one].vault / "chunks" for one in (name, other)]
         gens = [here.generation(at) for at in self._sources(name) if at.device == spoke or not of_hub]
+        there = Reader(self.stores[other].vault)  # who was killed while taking a log in may have its chunks alone
+        held = {(at.source, at.device, chunk) for at in there.sources() for chunk in there.generation(at).chunks}
         named = {
             f"{chunk.sha256[:2]}/{chunk.sha256}.zst"
             for gen in gens
             for chunk in gen.chunks
             if chunk.sha256 not in self.forged
+            and (gen.address.source, gen.address.device, chunk) in held
             and not any(a < chunk.first_byte + chunk.bytes and chunk.first_byte < a + n for a, n in gen.erased)
         }
         both = [part for part in sorted(named) if all((folder / part).is_file() for folder in chunks)]
