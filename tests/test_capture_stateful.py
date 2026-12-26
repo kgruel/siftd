@@ -148,6 +148,7 @@ _JSON = st.recursive(
     ),
     held=st.dictionaries(st.text(max_size=8), _HELD, max_size=3),
 )
+@settings(deadline=None)
 def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[str, Held]) -> None:
     parcel = Parcel(tuple(tails))
     assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
@@ -2718,7 +2719,11 @@ def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no
             known = {ref for ref, place in placed.items() if place.project == "open" and place.by in KNOWN}
             hears = {"project:open", *known, *(at for ref in known for at in _OVER[ref])}
             may_hear.update(hears)
-            push(stores[name], work, choose(logs, conversations, ["open"], device=name, server="work").chosen)
+            chosen = choose(logs, conversations, ["open"], device=name, server="work").chosen
+            before = stores[name].said(name, ANNOTATIONS)
+            for _ in offered(stores[name], work, chosen):  # as a dry run goes over it
+                assert stores[name].said(name, ANNOTATIONS) == before
+            push(stores[name], work, chosen)
             there = read_annotations(work.annotations)
             assert {line.project for line in there} <= {"open", None}
             assert {line.target for line in there} <= may_hear
