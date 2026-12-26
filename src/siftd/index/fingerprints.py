@@ -313,8 +313,9 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
             said[key] = item.said
     for key in [key for key, log in logs.items() if log.cut]:
         # An older generation may be what was erased from, which the current one does not show. Nor does it show what
-        # stands in for a chunk with something erased in it, which is another once the chunk itself comes in.
-        read_from = hashlib.sha256("".join(sorted(said.get(key, ()))).encode()).hexdigest()
+        # stands in for a chunk with something erased in it, which is another once the chunk itself comes in. Either may
+        # be the text of another place too, so it counts how often each is read.
+        read_from = hashlib.sha256(repr(sorted(said.get(key, {}).items())).encode()).hexdigest()
         fingerprints[key] = f"{fingerprints[key]}:cut:{read_from[:16]}"
     fingerprints |= {
         key: f"{fingerprints[key]}{_RECEIVED}{log.received}" for key, log in logs.items() if log.received is not None

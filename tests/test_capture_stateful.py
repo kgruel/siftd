@@ -340,6 +340,11 @@ def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes
 @example([b"bb\n", b"dddd\n", b"bb\n", b"a\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
 @example([b"a\n", b"bb\n", b"cc\n", b"a\n", b"\n", b"cc\n"], {1, 3}, 1, "honest", "nothing", "silent", False)
 @example([b"bb\n", b"dddd\n", b"bb\n", b"cccc\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
+@example(  # what stood in for it, and it itself, are both the text of other places
+    [b"bb\n", b"a\n", b"bb\n", b"bb\n", b"a\n", b"bb\n", b"a\n", b"a\n", b"cc\n"],
+    {0, 3, 6},
+    *(1, "the next chunk", "nothing", "lying", False),
+)
 @settings(max_examples=250, deadline=None)
 def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
     lines: list[bytes], gone: set[int], pick: int, how: str, here: str, sender: str, apart: bool
