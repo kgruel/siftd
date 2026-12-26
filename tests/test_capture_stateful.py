@@ -1757,8 +1757,8 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.lines: list[tuple[str, AnnotationEvent]] = []
         self.may_go: set[bytes] = set()  # what there was of the shared session when all of a copy was erased
         self.own_whole: set[tuple[str, str]] = set()  # what a machine had captured of it and erased, all of it
-        self.went_on: dict[tuple[str, str], int] = {}  # what was gone altogether, and as far as where when more came
         self.whole_at = 0.0  # and when it last did
+        self.went_on: dict[tuple[str, str], int] = {}  # of a log that went on after all of it was erased, how much
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
         self.is_honest, self.work_calls_itself = True, "work"  # whoever keeps work
@@ -1805,14 +1805,22 @@ class ExchangeMachine(RuleBasedStateMachine):
                 said.append(f"text-{self.count:05d}\n".encode())
         path = self.root / device / "logs" / f"{source.rpartition('/')[2]}.jsonl"
         path.write_bytes(b"".join(said))
+        if (captured := self.captured.get((device, source))) and self._is_gone(device, source, captured[-1][1]):
+            self.went_on.setdefault((device, source), captured[-1][1])
         vault = Vault(self.stores[device].vault, device)
         sealed = vault.capture(source, path, target=30, force=True).address
-        before = self.captured[device, source][-1][1] if (device, source) in self.captured else 0
-        if before and not any(self._texts(vault, sealed)[:before]):
-            self.went_on.setdefault((device, source), before)
         if all(line.data is not None for line in vault.lines(sealed)):
             note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
         self._note_captured(device, source)
+
+    def _is_gone(self, device: str, source: str, lines: int) -> bool:
+        """Whether all that a machine has captured of a log is erased by now, in whatever store: when it hears of that
+        makes no difference."""
+        for vault in (Reader(store.vault) for store in self.stores.values()):
+            for at in (at for at in vault.sources(device=device) if at.source == source):
+                if len(said := self._texts(vault, at)) >= lines and not any(said[:lines]):
+                    return True
+        return False
 
     def _note_captured(self, device: str, source: str) -> None:
         self.captured.setdefault((device, source), []).append((self.now, len(self.written[device, source])))
