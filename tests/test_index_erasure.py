@@ -505,7 +505,12 @@ def _old_rows(sid: str, old_id: str, remote: str | None, *, says: bool) -> bytes
     tables = {
         "harnesses": {"id": "h", "name": "claude_code", "source": None, "log_format": None, "display_name": None},
         "workspaces": {"id": "w", "path": "/work/x", "git_remote": remote},
-        "conversations": {**ran, "ended_at": None, "workspace_id": "w", "branch": None},
+        "conversations": {
+            **ran,
+            "ended_at": None,
+            "workspace_id": "w",
+            "branch": {"b": "fix", "c": "main"}.get(old_id),
+        },
         "events": none | said,
         "event_content": {"id": "c", "event_id": "e", "block_index": 0, "block_type": "text", "content": text},
     }
