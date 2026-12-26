@@ -1,5 +1,6 @@
 import type { Sources } from '../app.contract.d.ts';
-import { calledOf, getFile, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
+import { calledOf, putTag, oreOf, rowSince, tagsWith, toConversation, type Conversation } from './corpus';
+import { getFile, postJson, Refusal } from './http';
 import { inSight, toTranscript, turnsOpened, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { barredBy } from './auth';
 import { personSaid, whoSaid } from './people';
@@ -15,7 +16,10 @@ export interface Deps {
   getFile(path: string): Promise<{ name: string; text: string }>;
   postJson<T>(path: string, body: unknown): Promise<T>;
   findConversation(id: string): Promise<Conversation | undefined>;
-  setTags(id: string, tags: string[]): void;
+  /** After siftd has put a tag on or taken it off: the list has it from now on. */
+  putTag(id: string, tag: string, on: boolean): void;
+  /** Asked for as siftd is asked for a conversation: its row, once a list that came later is shown. */
+  rowSince(): (id: string) => Conversation | undefined;
   oreOf(vendor: string): string;
   /** Where the sift's words are in a conversation: everywhere, and (sooner) the passage its row shows. */
   soughtIn(id: string, stack: string): Promise<Sought>;
@@ -171,21 +175,64 @@ export function took(startedAt: string, completedAt: string): string {
 }
 
 export function makeReader(deps: Deps) {
-  const bases = new Map<string, Promise<any>>();
+  /**
+   * A conversation as siftd answers it, `said` once it has, and what the list has heard of it since. Until it has come
+   * nobody knows whose another name is, so `overtaken` holds each that was erased, grew or was written to meanwhile.
+   */
+  interface Read { answer: Promise<any>; said?: any; since: (id: string) => Conversation | undefined; overtaken: Set<string> }
+  const bases = new Map<string, Read>();
   const blocks = new Map<string, Promise<any[]>>();
   const calls = new Map<string, Remembered>();
 
-  const base = (id: string): Promise<any> => {
-    let p = bases.get(id);
-    if (!p) {
-      p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
-      const asked = p;
-      bases.set(id, asked);
-      // Asked by another of its names, it is known by its own from here on, which the address is about to say.
-      asked.then((c) => { const own = String(c?.id ?? ''); if (own !== '' && !bases.has(own)) bases.set(own, asked); }, () => { if (bases.get(id) === asked) bases.delete(id); });
-    }
-    return p;
+  /** A later list has other tags on it, or has it in another project: somebody else changed it, and which of its tags come with a project only siftd can say. */
+  const outdated = ({ said, since }: Read): boolean => {
+    const row = said ? since(String(said.id ?? '')) : undefined;
+    if (!row) return false;
+    const tags = new Set<string>(said.tags ?? []);
+    return row.name !== String(said.project ?? '') || row.tags.length !== tags.size || row.tags.some((t) => !tags.has(t));
   };
+
+  /** `before` is what it takes the place of: that stays where siftd does not answer. */
+  const ask = (id: string, before?: Read): Read => {
+    const asked = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`);
+    const mine: Read = { since: deps.rowSince(), overtaken: new Set(), answer: asked.then(({ conversation }) => {
+      mine.said = conversation;
+      // Asked by another of its names, it is known by its own from here on, which the address is about to say. One that
+      // was forgotten on its way is known by none.
+      const own = String(conversation?.id ?? '');
+      if (own !== '' && !bases.has(own) && bases.get(id) === mine) bases.set(own, mine);
+      return conversation;
+    }, (e) => {
+      if (bases.get(id) === mine) { if (before) bases.set(id, before); else bases.delete(id); }
+      if (before) return before.answer;
+      throw e;
+    }) };
+    bases.set(id, mine);
+    return mine;
+  };
+
+  /**
+   * What siftd says of a conversation: asked for once, however many want it, and again when it is outdated. That is looked
+   * at when it has come, for a list may have come while it was on its way. By whichever name it was asked for, what goes by
+   * its own is what counts: this page's writes are in that one, and another may have asked for it anew. One that was
+   * overtaken is asked for by its own, so that happens to it once.
+   */
+  const base = async (id: string): Promise<any> => {
+    for (let read = bases.get(id) ?? ask(id); ;) {
+      const said = await read.answer;
+      // siftd did not answer, and this is what was read before.
+      if (!read.said) return said;
+      const own = String(read.said.id ?? ''), now = bases.get(own);
+      if (now && now !== read) read = now;
+      else if (read.overtaken.has(own)) read = ask(own);
+      else if (outdated(read)) read = ask(own, read);
+      else return said;
+    }
+  };
+  const ownOf = (id: string): string => String(bases.get(id)?.said?.id ?? id);
+  const overtake = (own: string): void => { for (const read of bases.values()) if (!read.said) read.overtaken.add(own); };
+  /** By every name it goes by. */
+  const forgetBase = (own: string): void => { overtake(own); for (const name of [...bases.keys()]) if (name === own || ownOf(name) === own) bases.delete(name); };
 
   const block = (id: string, start: number, total: number): Promise<any[]> => {
     const key = `${id}:${start}`;
@@ -196,6 +243,8 @@ export function makeReader(deps: Deps) {
         `/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&include_tool_content=true&anchor=at_turn&anchor_value=${start}&window_start=0&window_end=${end}`,
       ).then((r) => {
         const turns: any[] = Array.isArray(r.conversation?.turns) ? r.conversation.turns : [];
+        // One that was forgotten on its way answers whoever waits for it, and nothing of it is kept.
+        if (blocks.get(key) !== p) return turns;
         for (const turn of turns) for (const b of Array.isArray(turn?.narrative) ? turn.narrative : []) {
           if (b?.type === 'tool_call' && b.tool_call_id) {
             calls.set(String(b.tool_call_id), { name: String(b.name ?? 'tool'), status: String(b.status ?? ''), input: asText(b.input), result: asText(b.result), timestamp: '', completedAt: '', agent: asText(b.agent_id) });
@@ -236,7 +285,7 @@ export function makeReader(deps: Deps) {
     if (wanted.size > 0) {
       turns = plain.slice();
       await Promise.all([...wanted].map(async (start) => {
-        const rich = await block(id, start, plain.length).catch(() => []);
+        const rich = await block(String(conv?.id ?? id), start, plain.length).catch(() => []);
         rich.forEach((turn, i) => { if (start + i < plain.length) turns[start + i] = turn; });
       }));
     }
@@ -341,11 +390,12 @@ export function makeReader(deps: Deps) {
       if (results.length > 0 && results.every((x) => x?.status === 'not_found')) {
         return { ok: false, error: action === 'remove' ? 'That tag is not on this conversation.' : 'That tag could not be put on.' };
       }
-      const cached = await bases.get(id)?.catch(() => undefined);
-      const current: string[] = cached ? cached.tags : ((await deps.findConversation(id))?.tags ?? []);
-      const next = action === 'remove' ? current.filter((t) => t !== label) : current.includes(label) ? current.slice() : [...current, label];
-      if (cached) cached.tags = next;
-      deps.setTags(id, next);
+      const on = action !== 'remove';
+      const own = ownOf(id);
+      deps.putTag(own, label, on);
+      overtake(own);
+      // What was read of it, or is on its way, was asked for before: it takes this change and no other.
+      void bases.get(own)?.answer.then((conv) => { if (conv) conv.tags = tagsWith(conv.tags ?? [], label, on); }, () => {});
       return { ok: true, error: '' };
     } catch (e) {
       if (e instanceof Refusal && e.status === 403) return { ok: false, error: barredBy('This sign-in does not permit tagging.', e.message) };
@@ -355,18 +405,18 @@ export function makeReader(deps: Deps) {
 
   /** Its log has grown: ask again for all of it but the blocks whose turns are over. */
   const forget = (id: string): void => {
-    void bases.get(id)?.then((conv) => {
+    void bases.get(id)?.answer.then((conv) => {
       const open = Math.max(0, (Array.isArray(conv?.turns) ? conv.turns.length : 0) - 1);
       for (const key of blocks.keys()) if (key.startsWith(`${id}:`) && Number(key.slice(id.length + 1)) + BLOCK > open) blocks.delete(key);
     }, () => {});
-    bases.delete(id);
+    forgetBase(id);
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
   /** They are erased: nothing that was read of them stays here. Whose a call was is not known, so all of those go. */
   const drop = (ids: readonly string[]): void => {
     for (const id of ids) {
-      bases.delete(id);
+      forgetBase(id);
       for (const key of blocks.keys()) if (key.startsWith(`${id}:`)) blocks.delete(key);
     }
     calls.clear();
@@ -378,7 +428,7 @@ export function makeReader(deps: Deps) {
   return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget, renew, drop };
 }
 
-const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
+const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, putTag, rowSince, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
 export const dropReader: (ids: readonly string[]) => void = reader.drop;
 export const renewReader: (id: string) => Promise<void> = reader.renew;

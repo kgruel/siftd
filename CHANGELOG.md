@@ -14,17 +14,17 @@ siftd now keeps your agents' logs themselves, in a vault of its own, and makes f
 In this order; the README has [the details](https://github.com/kgruel/siftd#upgrading-from-017).
 
 1. **Copy `config.toml` and, if you have prices of your own, `pricing.toml`** from `~/.config/siftd`. Both go on being read, and `siftd db backup` leaves them out. `siftd.db` needs no copy: no command writes to it.
-2. **Upgrade a server before the machines that push to it.** Between 0.17 and 0.18 nothing is sent, and `siftd db push` says which end is behind.
-3. **Run `siftd ingest`.** The first run captures the logs and makes the index from them and from `siftd.db`, which takes many minutes with thousands of conversations. With `embed.backend` set, it takes over the vectors in the old `embeddings.db` and embeds only what is not there.
-4. **Run `siftd db import`, once.** It takes into the vault what only `siftd.db` has: conversations whose logs are gone, your tags, and the old IDs. Until then those conversations can be read, but not erased or pushed. At the end it says whether siftd still needs `siftd.db`.
-5. **Run `siftd doctor`.** It names what your `config.toml` sets and siftd no longer has, and what took its place. Such a key stops nothing, but for those in 6 and 7.
-6. **Say what each server gets that you push to:** `push = "everything"`, or projects such as `push = ["siftd", "notes"]`, under `[sync.remotes.NAME]`. Without it `siftd db push` fails, also in a timer. `path` has to be an `http(s)` address, and `filters` and `host` have to go.
-7. **A server with sign-in does not start until it says who reads and what it is called:** `read_scopes` under `[serve.auth]`, in the place of `read_all_scopes`, and `name` under `[device]`. Whoever may read now reads every conversation there, where 0.17 showed them their own, so tell the people who push to it. It shows the sessions running on it only with `serve.live = true`.
-8. **A server without sign-in answers only to names it knows,** as since 0.17.1: list others under `serve.hosts`.
-9. **Look at the scripts that read what siftd prints.** The printed text is another. With `--json`, `query` has its list under `conversations` (it was `result`), `show` has the conversation under `conversation`, `export` its list under `conversations`, and `search` lists conversations where it listed passages; `peek`, `doctor` and `ingest` have other fields. `siftd db backup` writes a folder, not a file. `-t` is a tag, not a tool. `siftd query` leaves out warm-ups and prompts without an answer, and `--set-aside` lists them.
+2. **Upgrade a server before the machines that push to it,** and settle 3 and 4 before you start it. Between 0.17 and 0.18 nothing is sent, and `siftd db push` says which end is behind.
+3. **A server with sign-in does not start until it says who reads and what it is called:** `read_scopes` under `[serve.auth]`, in the place of `read_all_scopes`, and `name` under `[device]`. Whoever may read now reads every conversation there, where 0.17 showed them their own, so tell the people who push to it. It shows the sessions running on it only with `serve.live = true`.
+4. **A server without sign-in answers only to names it knows,** as since 0.17.1: list others under `serve.hosts`.
+5. **Say what each server gets that you push to:** `push = "everything"`, or projects such as `push = ["siftd", "notes"]`, under `[sync.remotes.NAME]`. Without it `siftd db push` fails, also in a timer. `path` has to be an `http(s)` address, and `filters` and `host` have to go.
+6. **Run `siftd ingest`.** The first run captures the logs and makes the index from them and from `siftd.db`, which takes minutes: about 5 for 1,800 conversations. With `embed.backend` set, it takes over the vectors in the old `embeddings.db` and embeds only what is not there.
+7. **Run `siftd db import`, once;** on a server that others push to, after each of them has pushed with 0.18 (`siftd db push NAME`), or it keeps twice what they push after that. It takes into the vault what only `siftd.db` has: conversations whose logs are gone, your tags, and the old IDs. A tag with a space in it has a dash there now: `two words` is `two-words`. Until then those conversations can be read, but not erased or pushed. At the end it says whether siftd still needs `siftd.db`.
+8. **Run `siftd doctor`.** It names what your `config.toml` sets and siftd no longer has, and what took its place. Such a key stops nothing, but for those in 3 and 5.
+9. **Look at the scripts that read what siftd prints.** The printed text is another. With `--json`, `query` has its list under `conversations` (it was `result`), `show` has the conversation under `conversation`, `export` its list under `conversations`, and `search` lists conversations where it listed passages; `peek`, `doctor` and `ingest` have other fields. `siftd db backup` writes a folder, not a file. `siftd export` without an ID writes the newest 10 conversations, not one (`-n 1`), and leaves out what tools did and what the model thought (`--tools --thinking`); in the place of `-o FILE` comes `> FILE`, which empties the file also when nothing is found. `-t` is a tag, not a tool. `siftd query` leaves out warm-ups and prompts without an answer, and `--set-aside` lists them.
 10. **If you had the plugin for Claude Code,** remove it: `claude plugin uninstall siftd@siftd`, or delete `~/.claude/plugins/siftd` if `siftd install plugin` put it there. Its hooks call commands that are gone. `siftd install skill` takes its place.
 
-**To go back,** install 0.17.1 again. As long as you keep `siftd.db`, it goes on from there and takes in the logs since. It does not know what you tagged or erased with 0.18.
+**To go back,** install 0.17.2 again. As long as you keep `siftd.db`, it goes on from there and takes in the logs since. It does not know what you tagged or erased with 0.18.
 
 ### Added
 
@@ -54,6 +54,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 - `siftd tag remove ID NAME` takes the place of `--remove`. `siftd tag rename` and `delete` on a server reach everybody's conversations.
 - `--since` and `--before` mean the days of this machine, and let through what went on in that time, not only what began in it.
 - IDs begin with `s_`. An old one still finds its conversation.
+- At a terminal, `siftd ingest`, `siftd rebuild` and `siftd db import` say how far they are.
 - `siftd doctor` is one report: what could not be read, what is set and not read, what siftd did last. It changes nothing and exits with 0; a script reads `ok` in `--json`.
 - When whoever makes the vectors for search by meaning takes no key or cannot be reached, `siftd ingest` finishes, says so, and goes on from there the next time. A command can print the key: `embed.api_key_command`. No key goes over `http://` any more, except to this machine and your own network.
 - `siftd config` shows a secret as `(set)`, and `siftd config get auth.token` the secret itself. `set` refuses a value of the wrong kind, and writes a list whole: `siftd config set serve.hosts '["siftd.lan"]'`.
@@ -128,6 +129,12 @@ What it did not:
 | `/api/v1/sync/…` | in the place of `/api/v1/push` and `/api/v1/pull`, which are gone |
 | `/api/v1`, `/api/v1/sessions/{id}/tags` | gone |
 | any | gone: `tool`, `tool_tag`, `tag_kind`, `oldest`, `sort`, `view=thread`, the tuning options of the search, and `caveats` and `block_id` in answers |
+
+## [0.17.2] - 2026-12-25
+
+### Changed
+
+- siftd asks for `painted` below 0.16. That version renames the functions siftd draws its tables with, so a new install would have found `siftd query`, `siftd peek` and other tables failing.
 
 ## [0.17.1] - 2026-12-23
 
@@ -2600,7 +2607,10 @@ Initial public release.
 
 ---
 
-[Unreleased]: https://github.com/kgruel/siftd/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/kgruel/siftd/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/kgruel/siftd/compare/v0.17.1...v0.17.2
+[0.17.1]: https://github.com/kgruel/siftd/compare/v0.17.0...v0.17.1
+[0.17.0]: https://github.com/kgruel/siftd/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/kgruel/siftd/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/kgruel/siftd/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/kgruel/siftd/compare/v0.14.0...v0.15.0

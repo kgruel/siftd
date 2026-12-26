@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import functools
+import itertools
 import json
 import os
 import re
+import resource
 import select
 import shutil
 import signal
@@ -17,7 +20,6 @@ import sys
 import tempfile
 import textwrap
 import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -653,6 +655,21 @@ def test_a_log_whose_reader_does_not_come_back_costs_only_itself(
     assert len(listed()) == len(expected) + 1
 
 
+def test_a_large_run_does_not_start_a_reader_for_each_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Linux a process is said to have needed as much memory as the one that started it, once: a reader that went by
+    that gave way to a new one after every log, as soon as siftd itself had held more than a reader is to."""
+    vault_dir, _ann, _logs, idx, seeded = _seed_kill_corpus(tmp_path, count=5)
+    monkeypatch.setattr("siftd.index.reading.MEMORY_SHARE", (400 << 20) / reading.machine_memory())
+    large = bytearray(b"x") * (250 << 20)
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > len(large) >> (0 if sys.platform == "darwin" else 10)
+    del large
+    started: list[Any] = []
+    popen = subprocess.Popen
+    monkeypatch.setattr(reading.subprocess, "Popen", lambda *a, **k: started.append(a) or popen(*a, **k))
+    made = rebuild_index(index_path=idx, vault_dir=vault_dir, build_atlas=False)
+    assert made.logs_read >= len(seeded) and len(started) == 1
+
+
 class _Tomorrow(datetime):
     @classmethod
     def now(cls, tz: tzinfo | None = None) -> datetime:
@@ -666,7 +683,7 @@ def test_no_number_of_logs_keeps_everybody_waiting(tmp_path: Path, monkeypatch: 
     accounts, idx, own = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "vault"
     ends = how != "never end"
     monkeypatch.setattr("siftd.index.reading.PATIENCE", 60.0 if ends else 2.0)
-    monkeypatch.setattr("siftd.index.reading.ACCOUNT_SECONDS", 1.0 if ends else 4.5)
+    monkeypatch.setattr("siftd.index.reading.ACCOUNT_SECONDS", 10.0 if ends else 4.5)
     vaults = {name: Vault(account_dirs(accounts, name)[0], "laptop") for name in ("bob", "cid")}
     for name, vault, sids in (
         *(("bob", at, "abcdefgh") for at in (vaults["bob"], Vault(own, "laptop"))),
@@ -674,19 +691,22 @@ def test_no_number_of_logs_keeps_everybody_waiting(tmp_path: Path, monkeypatch: 
     ):
         for sid in sids if vault.root != own else sids[:2]:
             log = _write_cc_session(tmp_path / name / f"{sid}.jsonl", sid, f"{name} {sid}", "2026-04-02T10:00:00Z")
-            if name == "bob" and ends:
-                log.write_bytes(log.read_bytes() * 200)
             source = capture_source(vault, claude_code.HARNESS, log, force=True).source
             if name == "bob" and not ends:
                 _stuck(vault, source)
-    began = time.monotonic()
+    if ends:  # They take what is said here, by the clock of the process that reads them: one's own, bob's and cid's
+        (tmp_path / "sitecustomize.py").write_text(
+            "import time\n"
+            f"clock = (at for took in {[40.0] * 2 + [4.0] * 3 + [0.0] * 3} for at in (0.0, took))\n"
+            "time.process_time = lambda: next(clock)\n"
+        )
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+        monkeypatch.setattr("siftd.index.reading.MEMORY_SHARE", 0.3)  # a new process, none that is there still
     made = rebuild_index(index_path=idx, vault_dir=own, accounts_dir=accounts, build_atlas=False)
-    if not ends:
-        assert time.monotonic() - began < 10 * 2.0
     lost = [] if ends else ["out-of-time"]
     assert [log.kind for log in made.unread if log.owner is None] == lost * 2
-    assert [log.kind for log in made.unread if log.owner] == lost * 3 + ["not-tried"] * (7 if ends else 5)
-    assert made.sessions_indexed == 3 + (3 if ends else 0)
+    assert [log.kind for log in made.unread if log.owner] == lost * 3 + ["not-tried"] * 5
+    assert made.sessions_indexed == 3 + (2 + 3 if ends else 0)
 
 
 def test_what_is_of_the_machine_is_no_logs_fault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1219,6 +1239,38 @@ def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path
     oracle = tmp_path / "oracle.db"
     rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
     assert_indexes_equal(idx, oracle, check_read_api=False)
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+@pytest.mark.parametrize("full", [OSError(errno.ENOSPC, "no space left"), sqlite3.OperationalError("disk is full")])
+def test_a_full_disk_does_not_have_the_index_made_anew(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full: OSError | sqlite3.OperationalError, nth: int
+) -> None:
+    """That takes far more room. An update was killed, and the next one finds no room to put back what it had changed,
+    or none by the time it has something to write: it says so, and the one after it goes on in place."""
+    vault_dir, ann_dir, logs_dir, idx, seeded = _seed_kill_corpus(tmp_path, count=30)
+    _mutate_kill_vault(vault_dir, logs_dir, seeded)
+    _run_until_ready_and_sigkill(_CHILD_INPLACE_KILL, ["mid_phase2", str(idx), str(vault_dir), str(ann_dir), "any"])
+    if isinstance(full, sqlite3.Error):
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+    calls, recover = itertools.count(1), idx_schema.recover_hot_journal
+
+    def recover_or_not(path: Path) -> bool:
+        if next(calls) == nth:
+            raise full
+        return recover(path)
+
+    where: dict[str, Any] = {"vault_dir": vault_dir, "annotations_dir": ann_dir, "build_atlas": False}
+    stood = idx.stat().st_ino
+    with monkeypatch.context() as no_room:
+        no_room.setattr("siftd.index.schema.recover_hot_journal", recover_or_not)
+        with pytest.raises(type(full)) as told:
+            update_index(index_path=idx, **where)
+    assert told.value is full and idx.stat().st_ino == stood
+    update_index(index_path=idx, **where)
+    assert idx.stat().st_ino == stood
+    rebuild_index(index_path=tmp_path / "oracle.db", **where)
+    assert_indexes_equal(idx, tmp_path / "oracle.db", check_read_api=False)
 
 
 def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None:

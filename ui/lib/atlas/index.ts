@@ -2,7 +2,7 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { drawOver, drawSheet } from './draw';
 import { drawDays, drawStrip } from './draw-time';
 
-export { atlasView, atlasLens, atlasProbe, atlasDial, atlasLaid } from './sources';
+export { atlasView, atlasLens, atlasProbe, atlasDial, atlasLaid, atlasNews } from './sources';
 export { atlasTime } from './source-time';
 
 /** Surface name to its number of arguments. */

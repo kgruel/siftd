@@ -1,5 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { dropConversations, findConversation, getJson, postJson, Refusal, type Conversation } from './corpus';
+import { dropConversations, findConversation, type Conversation } from './corpus';
+import { getJson, postJson, Refusal } from './http';
 import { dropReader } from './reader';
 import { barredBy } from './auth';
 import { personSaid } from './people';

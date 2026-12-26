@@ -2,8 +2,10 @@
 // counted. It is the filter `-is:aside`, which stands unwritten (lib/filter.ts).
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { configure, seedCorpus, SET_ASIDE, sifted, toConversation, type Conversation } from '../lib/corpus';
+import { seedCorpus, SET_ASIDE, sifted, toConversation, type Conversation } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { allRows, toRow } from '../lib/list';
+import { makeBoard } from '../lib/board';
 import { makeLive } from '../lib/live';
 import { ASIDE_SAID, ASIDE_TAGS, tagSaid, parseFilter, taggedAside } from '../lib/filter';
 import { hintsFor } from '../lib/sift';
@@ -94,7 +96,8 @@ test('one that is open says so, however it was come to; one that is kept, or onl
 test('a running one is never set aside: the board says which of them are tagged so, and that is a new question when it changes', async () => {
   const tagged = conv({ id: 'w1', tags: [WARM] }), known = new Map([['a', conv({ id: 'a' })], ['w1', conv({ id: 'w1' })]]), wire = (id: string) => ({ id, rev: '1', state: 'working', harness: 'claude_code', turns: 1, updated_at: new Date(NOW).toISOString() });
   let sessions = [wire('w1'), wire('a')];
-  const live = makeLive({ getJson: async () => ({ live: true, sessions }), findConversation: async () => undefined, conversationNow: (id: string) => known.get(id), sifted } as never);
+  const getJson = async () => ({ live: true, sessions });
+  const live = makeLive({ board: makeBoard(getJson), getJson, findConversation: async () => undefined, conversationNow: (id: string) => known.get(id), sifted } as never);
   const board = async () => (await live.lane(['', 'UTC', NOW, 'visible', ''], {} as never, {} as never)) as { marks: string; spared: string };
   expect(await board()).toMatchObject({ marks: 'a w1', spared: '' });
   // The archive has it now, and siftd tagged it: the board itself did not change.

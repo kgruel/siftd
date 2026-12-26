@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import {
-  answerStack, configure, findConversation, loadCorpus, postJson, seedCorpus, setTags, sifted, toConversation, type Conversation,
-} from '../lib/corpus';
+import { answerStack, findConversation, loadCorpus, putTag, seedCorpus, sifted, toConversation, type Conversation } from '../lib/corpus';
+import { configure, postJson } from '../lib/http';
 import { allRows, foldChoices, listRows, threadsOf, OPEN_BELOW } from '../lib/list';
 import { plainPassage, toQuote } from '../lib/search';
 import { hintsFor, level, passages, pct, readDraft, sift } from '../lib/sift';
@@ -107,7 +106,7 @@ group('the corpus', () => {
 
   test('a tag write is seen by the next sift', async () => {
     expect((await ask({ stack: '#urgent' })).kept).toBe(0);
-    setTags('01B', ['urgent']);
+    putTag('01B', 'urgent', true);
     const after = await ask({ stack: '#urgent' });
     expect(after.kept).toBe(1);
     expect(after.rows[0]!.tags).toEqual(['urgent']);
@@ -370,7 +369,7 @@ group('the sieve', () => {
     expect(await why('by:openai')).toEqual([['01A', 'Anthropic'], ['01C', 'Anthropic'], ['01D', 'Google']]);
     expect(await why('model:gpt')).toEqual([['01A', 'claude-fable-5-2'], ['01C', 'claude-opus-5-5'], ['01D', 'gemini-4-neon']]);
     expect((await why('#review'))[0]).toEqual(['01B', 'no tag']);
-    setTags('01A', ['review', 'keep']);
+    putTag('01A', 'keep', true);
     expect(await why('-#review')).toEqual([['01A', 'review, keep']]);
     expect(await why('sqlite')).toEqual([['01B', 'no mention'], ['01C', 'no mention'], ['01E', 'no mention']]);
     expect(await why('-sqlite')).toEqual([['01A', 'mentions it'], ['01D', 'mentions it']]);

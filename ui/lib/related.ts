@@ -1,5 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { findConversation, getJson, type Conversation } from './corpus';
+import { findConversation, type Conversation } from './corpus';
+import { getJson } from './http';
 import { projectSaid } from './columns';
 import { shortWhen } from './format';
 import { harnessKey } from './table';

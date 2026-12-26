@@ -7,6 +7,8 @@ interface Turn { calls: Call[] }
 export interface Host {
   all: () => Fx[];
   find: (id: string) => Fx | undefined;
+  /** The project somebody said it is in, by which its place on the map is called. */
+  saidOf: (c: Fx) => { project: string } | null;
   turnsOf: (c: Fx) => Turn[];
   stamp: (c: Fx, t: number) => string;
   send: (body: unknown, status?: number) => Response;
@@ -18,7 +20,7 @@ const FILE_TOOLS: Record<string, 'r' | 'e' | 'w'> = { 'file.read': 'r', 'file.ed
 export function wave2(host: Host) {
   const index = { on: true };
   const handlers = atlasHandlers({
-    convs: () => host.all().map((c): AtlasConv => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent ?? null })),
+    convs: () => host.all().map((c): AtlasConv => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent ?? null, project: host.saidOf(c)?.project })),
     seed: 7,
     get noIndex() { return !index.on; },
     json: (b, s) => host.send(b, s),

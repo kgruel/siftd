@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import socket
@@ -252,6 +253,18 @@ def serve_config(path: Path | None = None) -> dict[str, Any]:
     """Return the ``[serve]`` table (or empty dict)."""
     val = load_config(path).get("serve")
     return dict(val) if isinstance(val, dict) else {}
+
+
+def lacks_a_name(device: str | None, *, path: Path | None = None) -> str | None:
+    """What to say of a server with sign-in that would go by its host name, for ``device`` was not given either."""
+    if auth_config(path) is None or given_device_name(device, path=path) is not None:
+        return None
+    named = device_name(path=path)
+    return (
+        "a server with sign-in needs a name that stays. What is tagged and erased on it is kept under that name, and "
+        f"says who did it only while the server still has it; now it would be the host name, {named!r}. Write name = "
+        f"{json.dumps(named)} under [device], or another, and keep it"
+    )
 
 
 def auth_config(path: Path | None = None) -> dict[str, Any] | None:

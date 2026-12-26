@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -87,11 +88,11 @@ from siftd.index.fingerprints import (
     scan_account,
     scan_vault_fingerprints,
 )
-from siftd.index.folds import said_in
+from siftd.index.folds import FoldedSession, said_in
 from siftd.index.ledger import UNREAD
 from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
 from siftd.index.projects import Facts, Placed, Said, place_all, places_over
-from siftd.index.rebuild import docs_without_vectors, refused_texts, tag_events
+from siftd.index.rebuild import ERASED_UP_TO, docs_without_vectors, refused_texts, tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
@@ -171,6 +172,7 @@ class IndexState:
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
     unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
     without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
+    erased_up_to: str | None = None  # what was erased and is gone from its pages too (rebuild.told_to_erase)
 
 
 def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
@@ -266,6 +268,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 without_vectors=len(docs_without_vectors(conn, space, refused_texts(meta)))
                 if (space := meta.get("vectors_space"))
                 else 0,
+                erased_up_to=meta.get(ERASED_UP_TO, "0"),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
@@ -1345,6 +1348,7 @@ class OldShare:
     empty: frozenset[str]  # nobody said anything in them or tagged them, so they are not in the index
     imported: frozenset[str]  # the vault sources that this machine imported, also those erased since
     unread: frozenset[str]  # what it imported of them cannot be read
+    logs: Mapping[tuple[str, str], tuple[str, ...]]  # the sources, by device and name, each with what it is about
     tags: tuple[AnnotationEvent, ...]  # what it says of the tags of all but the last
 
 
@@ -1405,6 +1409,7 @@ def shares_of_old_database(
                 for (by, source), entry in entries.items()
                 if by == device and (ref := imported_ref(source)) and not entry.erased and not entry.refs
             ),
+            logs={at: tuple(entry.refs) for at, entry in entries.items() if not entry.erased},
             tags=tuple(e for e in legacy_tags_to_events(state["legacy_tags"]) if e.target in there | in_vault),
         )
     return shares
@@ -1418,24 +1423,37 @@ def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], So
             yield ref
 
 
+_Rows = Sequence[Mapping[str, Any] | sqlite3.Row]
+
+
 def only_in_old_database(
     index_path: Path,
     copies: Iterable[LegacySession],
     *,
     account: str | None,
-    besides: Callable[[str], Sequence[Saying]],
+    besides: Callable[[str], Sequence[LegacySession]],
 ) -> Iterator[str]:
-    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say something
-    that the index does not, nor what the vault has ``besides`` of the conversation: the reference of each. That is so
-    where a harness cut its log, or wrote it anew, before siftd kept it."""
+    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say or count
+    something that the index does not, nor what the vault has ``besides`` of the conversation: the reference of each.
+    That is so where a harness cut its log, or wrote it anew, before siftd kept it."""
     with ro_connection(index_path) as conn:
         for copy in copies:
             ref = session_ref(copy.harness, canonical_sid(copy.harness, copy.conversation.external_id))
-            said, shown = [*said_in(copy.conversation)], _said_in_index(conn, session_id(ref, account=account))
-            if said_only_in(said, shown) and said_only_in(said, shown, besides(ref)):
-                old = fold_old_conversation(copy, _NO_PRICES, ref=ref, kind="legacy", at=(None, ""), account=account)
-                if not old.nothing_in:
-                    yield ref
+
+            def fold(one: LegacySession, ref: str = ref) -> FoldedSession:
+                return fold_old_conversation(one, _NO_PRICES, ref=ref, kind="legacy", at=(None, ""), account=account)
+
+            old = fold(copy)
+            said, counts = [*said_in(copy.conversation)], _counted_in_fold(old)
+            shown, known = _said_in_index(conn, old.session_id), _counted_in_index(conn, old.session_id)
+            if old.nothing_in or not (said_only_in(said, shown) or counts - known):
+                continue
+            before = besides(ref)
+            for one in before:
+                known |= _counted_in_fold(fold(one))
+            told = [saying for one in before for saying in said_in(one.conversation)]
+            if said_only_in(said, shown, told) or counts - known:
+                yield ref
 
 
 def _said_in_index(conn: sqlite3.Connection, sess_id: str) -> list[Saying]:
@@ -1453,6 +1471,44 @@ def _said_in_index(conn: sqlite3.Connection, sess_id: str) -> list[Saying]:
         Saying(name, at, kind == "prompt", (*blocks.get(eid, ()), *(told for told in tool if told is not None)))
         for eid, name, at, kind, *tool in events
     ]
+
+
+def _counted(catalog: _Rows, usage: _Rows, events: _Rows, links: _Rows, attributes: _Rows) -> Counter[tuple[str, str]]:
+    """What the index notes of a conversation besides what is said in it: how much, or how often, of what, by what that
+    is about. So two copies are told apart by subtraction. Not what it costs, which is made from the rest."""
+    counts: Counter[tuple[str, str]] = Counter()
+    tokens = ("input_tokens", "output_tokens")
+    for rows, about, numbers in (
+        (catalog, "id", ("cache_write_5m", "cache_write_1h", "reasoning_tokens")),
+        (usage, "model", (*tokens, "cache_read_tokens", "cache_write_tokens")),
+        (events, "timestamp", (*tokens, "cache_read", "cache_creation")),
+    ):
+        for row in rows:
+            counts.update({(row[about], number): row[number] or 0 for number in numbers})
+    counts.update((said["timestamp"], said["model"]) for said in events if said["model"])
+    counts.update((link["kind"], link["parent_external_id"]) for link in links)
+    counts.update((said["scope"], said["key"]) for said in attributes if said["scope"] != "internal")
+    return counts
+
+
+def _counted_in_fold(copy: FoldedSession) -> Counter[tuple[str, str]]:
+    replies = [event for event in copy.events if event["kind"] == "response"]
+    return _counted([copy.catalog], copy.model_usage, replies, copy.links, copy.attributes)
+
+
+def _counted_in_index(conn: sqlite3.Connection, sess_id: str) -> Counter[tuple[str, str]]:
+    return _counted(
+        *(
+            conn.execute(f"SELECT * FROM {table} WHERE {which}", (sess_id,)).fetchall()
+            for table, which in (
+                ("sessions", "id = ?"),
+                ("session_model_usage", "session_id = ?"),
+                ("events", "session_id = ? AND kind = 'response'"),
+                ("session_links", "session_id = ?"),
+                ("session_attributes", "session_id = ?"),
+            )
+        )
+    )
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:

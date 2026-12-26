@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { oreOf, projectsAmong, sifted, splitStack, type Conversation } from './corpus';
+import { oreOf, projectsAmong, sifted, type Conversation } from './corpus';
 import { projectSaid } from './columns';
 import { daysOf, isoWeek, PAGE_DAYS, rangeFacts, rangeToken, hitDays, type Days, type Dot } from './days';
 import { dayToken, dialOf, hitDial, hourToken, weekdayName, type Dial } from './dial';
@@ -7,7 +7,7 @@ import { KIND_HATCH, ledger, weigh as weighUsage, type Economy, type Usage } fro
 import { compact, dollars } from './format';
 import { toRow } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
-import { ASIDE_KINDS, exactly, inProject, parseFilter } from './filter';
+import { ASIDE_KINDS, exactly, inProject, parseFilter, splitStack } from './filter';
 import { plates } from './plates';
 import { CARD_DAYS, CARD_W, type CardData, type Lead } from './plates/card';
 import { CROP, onFigure } from './plates/frame';

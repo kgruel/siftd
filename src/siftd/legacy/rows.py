@@ -7,7 +7,13 @@ reader of ``siftd.db`` over that (:func:`siftd.legacy.reader.read_legacy_convers
 gives for the whole file.
 
 Left out is what 0.17 made of these rows and could make again (``content_fts``, ``conversation_stats``,
-``usage_by_conv_model``) and what is about no one conversation (its search log, pins, prices, tool aliases).
+``usage_by_conv_model``) and what is about no one conversation (its search log, pins, prices, tool aliases, tags on
+folders, and those that waited for a session it never took in).
+
+Of a conversation whose log says and counts all that these rows do, only the names are taken: its own row with the ids,
+the branch and the times, its folder, whose it is and its tags. Then this stays behind: the ids of single messages, and
+the tags on them; which files it was read from; and what a log has said since in another way, or was guessed: who
+served a model, what a reply cost by its harness, and the value of an attribute, a title say, that both have.
 
 The form is JSON: ``{"v": 1, "user_version": ..., "tables": {name: {"columns": [...], "rows": [[...]]}}}``. A table or a
 column the file does not have is not there. NULL, whole numbers, REAL and text are JSON's own; what JSON cannot say is

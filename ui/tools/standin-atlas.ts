@@ -1,5 +1,6 @@
 
-export interface AtlasConv { id: string; workspace: string; harness: string; title: string; parent?: string | null }
+/** `project`: what its place is called by, where that is not its folder's name. */
+export interface AtlasConv { id: string; workspace: string; harness: string; title: string; parent?: string | null; project?: string }
 
 export function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -241,9 +242,9 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     const [wsPath, wsK] = topOf(wsN), [hName, hK] = topOf(hN);
     const ranked = [...tf[id]!].map(([w, f]) => [w, f * Math.log(Math.max(1, live.length) / (df.get(w) ?? 1)) + f * 1e-6] as const)
       .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([w]) => w);
-    const share = wsK / size, dominant = share >= 0.6;
-    let terms = ranked.slice(0, 2), name = dominant ? (terms[0] ? `${leafOf(wsPath)} / ${terms[0]}` : leafOf(wsPath)) : terms.join(' / ') || leafOf(wsPath);
-    if (used.has(name) && ranked[2]) { terms = [terms[0]!, ranked[2]]; name = dominant ? `${leafOf(wsPath)} / ${terms[1]}` : terms.join(' / '); }
+    const share = wsK / size, dominant = share >= 0.6, called = p.members.map((i) => convs[i]!).find((c) => c.workspace === wsPath)!.project ?? leafOf(wsPath);
+    let terms = ranked.slice(0, 2), name = dominant ? (terms[0] ? `${called} / ${terms[0]}` : called) : terms.join(' / ') || called;
+    if (used.has(name) && ranked[2]) { terms = [terms[0]!, ranked[2]]; name = dominant ? `${called} / ${terms[1]}` : terms.join(' / '); }
     while (used.has(name)) name += ' II';
     used.add(name);
     mxx /= size; myy /= size;
@@ -252,7 +253,7 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     const byCentre = p.members.map((i) => [i, (x[i]! - x[c0]!) ** 2 + (y[i]! - y[c0]!) ** 2] as const).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     return {
       id, size, name, terms,
-      workspace: { name: leafOf(wsPath), path: wsPath, share: Math.round(share * 100) / 100 },
+      workspace: { name: called, path: wsPath, share: Math.round(share * 100) / 100 },
       harness: { name: hName, share: Math.round((hK / size) * 100) / 100 },
       centre: [x[c0]!, y[c0]!], exemplars: byCentre.slice(0, 3).map(([i]) => ids[i]!),
     };
@@ -344,7 +345,7 @@ export function atlasHandlers(host: AtlasHost) {
   let kept: { sig: string; atlas: Atlas } | null = null;
   const get = () => {
     const cs = host.convs(), held = host.held ?? { empty: 0, pending: 0 };
-    const sig = `${cs.length}:${cs[0]?.id}:${cs[cs.length - 1]?.id}:${held.empty}:${held.pending}`;
+    const sig = `${cs.length}:${cs[0]?.id}:${cs[cs.length - 1]?.id}:${held.empty}:${held.pending}:${cs.map((c) => c.project ?? '').join()}`;
     if (!kept || kept.sig !== sig) kept = { sig, atlas: buildAtlas(cs, host.seed, held) };
     return kept.atlas;
   };

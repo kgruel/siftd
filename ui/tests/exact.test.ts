@@ -3,8 +3,8 @@
 // enumerated: one that is new belongs here.
 import { afterEach, expect, test } from 'bun:test';
 import { assay } from '../lib/assay';
-import { projectsAmong, seedCorpus, splitStack, type Conversation } from '../lib/corpus';
-import { ASIDE_TAGS, asksAside, exactly, NAMING, parseFilter, passes, splitDraft, type Naming } from '../lib/filter';
+import { projectsAmong, seedCorpus, type Conversation } from '../lib/corpus';
+import { ASIDE_TAGS, asksAside, exactly, NAMING, parseFilter, passes, splitDraft, type Naming, splitStack } from '../lib/filter';
 import { hintsFor, sharesOf } from '../lib/sift';
 import { conv } from './fixtures';
 import { NOW, sieve } from './field-kit';

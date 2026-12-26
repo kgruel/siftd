@@ -2,11 +2,11 @@
 import { beforeAll, beforeEach, describe as group, expect, test, setDefaultTimeout } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { DIAMOND, targetsFor, type Targets } from '../lib/field/store';
-import { fieldLens, took } from '../lib/field/sources';
+import { fieldLens } from '../lib/field/sources';
 import { LOUPE_R, LOUPE_W, LOUPE_ZONE, PANE_CLEAR, REACH, inBand, magnification, pick, resetLens, reveal } from '../lib/field/lens';
 import { GAP_HOVER, GAP_KEPT, RETICLE, RULE, loupeLeft } from '../lib/field/draw';
 import { readingOf } from '../lib/field/clock';
-import { ATLAS_FACT_PX, CARD, eyebrowWidth, figuresWidth, fitCard, lineageWidth, metaWidth, roomOf, titleLines, type CardFacts } from '../lib/field/card';
+import { ATLAS_FACT_PX, CARD, eyebrowWidth, figuresWidth, fitCard, lineageWidth, metaWidth, roomOf, titleLines, took, type CardFacts } from '../lib/field/card';
 import { floorOf as floorInk } from '../lib/field/palette';
 import { stampWidth } from '../lib/type';
 import { seedCorpus } from '../lib/corpus';

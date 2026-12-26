@@ -740,14 +740,24 @@ shape ProjectAt
   // Where it ran, of which one may say that all there is in a project: a folder with those below it, or the address of
   // a repository; '' for nowhere that one may speak of.
   place: string
-  // How many ran there, this one included; how many of these are in other projects than this one, and which ("siftd",
-  // "3 other projects").
-  ran: number
-  away: number
-  others: string
   // Projects to pick from, for what is typed; and nothing is called that yet.
   names: string[]
   fresh: bool
+
+// What a word about the whole of a place would do, before it is said (`projectGoes`, lib/project.ts); `known` is false
+// where siftd did not say.
+shape ProjectGoes
+  id: string
+  ask: number
+  place: string
+  known: bool
+  // How many ran there, and how many would go. Not all that ran there need: more may be said of one than of the place.
+  // Others go with them, such as an agent that nothing else is known of.
+  ran: number
+  go: number
+  // How many of those are in other projects than this one, and which ("siftd", "3 other projects").
+  away: number
+  others: string
 
 // What came of saying it (`sayProject`, lib/project.ts).
 shape ProjectSaid
@@ -1116,6 +1126,10 @@ shape DialSaid
 shape DialLaid
   asked: bool
   laid: bool
+
+// How many maps have taken the place of the one there was, while the page was open.
+shape AtlasNews
+  came: number
 
 // Time on the atlas (lib/atlas/time.ts): the days there are, the span on the strip (`to` before `from`: none) and the
 // filter that says it, `said` in words with how many it keeps. `standing` is that filter where it stands in the sift,

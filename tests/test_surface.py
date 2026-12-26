@@ -75,6 +75,7 @@ from siftd.capture.exchange import ANNOTATIONS, ERASURES, ExchangeError, Held, P
 from siftd.capture.vault import in_bytes, note_received
 from siftd.capture.wire import MAX_HELD, MAX_PACKED, MAX_PARCEL, MAX_WORDS, PROTOCOL, held_to_json, parcel_to_json
 from siftd.cli import main as cli_main
+from siftd.cli.progress import Line
 from siftd.config import device_name
 from siftd.ids import session_id, session_ref
 from siftd.index import (
@@ -96,10 +97,22 @@ from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
 from siftd.keys import KEYS, dotted, key_for, misread, parts_of, unknown_keys
-from siftd.paths import account_dirs, config_file, credential_file, data_dir, log_file, pricing_override_file, vault_dir
+from siftd.legacy.reader import read_legacy_db
+from siftd.legacy.rows import read_rows
+from siftd.paths import (
+    account_dirs,
+    config_file,
+    credential_file,
+    data_dir,
+    list_accounts,
+    log_file,
+    pricing_override_file,
+    vault_dir,
+)
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.pricing import load_pricing_reference
+from siftd.progress import each
 from siftd.surface import journal, mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
@@ -218,6 +231,10 @@ def test_translate_error_domain_mapping() -> None:
     assert isinstance(translate_error(VaultError("address-invalid", "x")), BadInput)
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
     assert str(translate_error(OSError(errno.ENOSPC, "no room", "/there"))) == "no room: /there"
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn, pytest.raises(sqlite3.OperationalError) as full:
+        conn.execute("PRAGMA max_page_count = 1")
+        conn.executescript("CREATE TABLE a (b); CREATE TABLE c (d);")
+    assert str(translate_error(full.value)) == "database or disk is full"
     assert isinstance(translate_error(FileNotFoundError("no such session")), NotFound)
     assert isinstance(translate_error(ValueError("bad query")), BadInput)
     boxed = translate_error(OSError(errno.EROFS, "Read-only file system", "/data/index.db.lock"))
@@ -723,6 +740,7 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(tmp_path: Path, mon
     assert [(f["kind"], f"cap:bench/{odd}@1" in f["note"]) for f in found] == [
         ("erasure-waits", True),
         ("not-an-account", False),
+        ("erased-in-index", False),
     ]
     ingest()
     told = json.loads(ask("--json"))
@@ -995,15 +1013,15 @@ def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest
     assert render.resolve_ansi(stream=buf) is True
 
     # Verify explicit ANSI emission vs zero ANSI escapes through print_rendered
-    block = render.markdown_to_block("# Heading\n\nSome **bold** and `code` text.")
+    lines = render.markdown_lines("# Heading\n\nSome **bold** and `code` text.")
     plain_buf = io.StringIO()
-    render.print_rendered(block, stream=plain_buf, use_ansi=False)
+    render.print_rendered(lines, stream=plain_buf, use_ansi=False)
     plain_out = plain_buf.getvalue()
     assert "\x1b[" not in plain_out
     assert "Heading" in plain_out and "bold" in plain_out and "code" in plain_out
 
     ansi_buf = io.StringIO()
-    render.print_rendered(block, stream=ansi_buf, use_ansi=True)
+    render.print_rendered(lines, stream=ansi_buf, use_ansi=True)
     ansi_out = ansi_buf.getvalue()
     assert "\x1b[" in ansi_out
     assert "Heading" in ansi_out
@@ -1015,12 +1033,27 @@ def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest
         seen_calls.append({"use_ansi": use_ansi, "no_color": no_color})
 
     monkeypatch.setattr(render, "print_block", spy_print_block)
-    render.print_rendered(block, stream=plain_buf, use_ansi=False)
-    render.print_rendered(block, stream=plain_buf, use_ansi=True)
+    render.print_rendered(lines[:1], stream=plain_buf, use_ansi=False)
+    render.print_rendered(lines[:1], stream=plain_buf, use_ansi=True)
     assert seen_calls == [
         {"use_ansi": False, "no_color": True},
         {"use_ansi": True, "no_color": False},
     ]
+
+
+def test_one_long_line_does_not_make_the_others_long() -> None:
+    """What is printed takes the memory of its text. As one block it took so many cells a line as the longest has, and
+    a tool that gave back 100 kB in a line took all that the machine had."""
+    said = f"```\n{'x' * 20_000}\n" + "short\n" * 2_000 + "```"
+    out = io.StringIO()
+    tracemalloc.start()
+    try:
+        render.print_rendered(render.markdown_lines(said), stream=out, use_ansi=False)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out.getvalue().split() == ["x" * 20_000, *["short"] * 2_000]
+    assert peak < 1 << 24
 
 
 def _log_read(source: str = "claude_code/s1", *, lines: int = 0, held: int = 0) -> dict[str, Any]:
@@ -1176,7 +1209,7 @@ def test_render_markdown_terminal_json_and_mistune_elements() -> None:
         "---\n"
     )
     buf = io.StringIO()
-    render.print_rendered(render.markdown_to_block(md_text), stream=buf, use_ansi=False)
+    render.print_rendered(render.markdown_lines(md_text), stream=buf, use_ansi=False)
     out = buf.getvalue()
     for needle in (
         "# Title",
@@ -1509,6 +1542,103 @@ def issuer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_SignInS
 def _siftd(*argv: str) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     return cli_main(list(argv), stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+
+_FOLLOWS = "Putting what only siftd.db has in the vault, then bringing the index up to date with it."
+
+
+class _Terminal(io.StringIO):
+    """Where a person sits. ``shows`` is what stands there by now, line by line."""
+
+    def isatty(self) -> bool:
+        return True
+
+    def shows(self) -> list[str]:
+        lines = []
+        for line in self.getvalue().split("\n"):
+            cells: list[str] = []
+            for written in line.split("\r"):  # each time from the start of the line, over what is there
+                cells[: len(written)] = written
+            lines.append("".join(cells).rstrip())
+        return lines
+
+
+@given(
+    done=st.lists(
+        st.tuples(st.sampled_from(["reading logs", "making vectors"]), st.integers(0, 10**6), st.integers(0, 10**6))
+        | st.text(st.characters(codec="ascii", categories=["L", "N"]), min_size=1, max_size=70),
+        max_size=12,
+    ),
+    waits=st.booleans(),
+)
+def test_the_line_that_says_how_far_it_is_stands_alone_and_is_gone_at_the_end(
+    done: list[tuple[str, int, int] | str], waits: bool
+) -> None:
+    """Nothing of an earlier one is left beside it, nor beside a line that stays. One that comes too soon after another
+    about the same is passed over, and a new one of something else never is."""
+    seconds = itertools.count(step=1 if waits else 0)
+    stay, now = list[str](), ("", "")
+    with patch("siftd.cli.progress.time.monotonic", lambda: next(seconds)), Line(screen := _Terminal()) as line:
+        for one in done:
+            if isinstance(one, str):
+                line.tell(one)
+                stay, now = [*stay, one], (now[0], "")
+            else:
+                line.step(*one)
+                what, count, of = one
+                if waits or what != now[0]:
+                    now = what, f"{what}: {count:,} of {of:,}" if of else f"{what}: {count:,}" if count else what
+            assert screen.shows() == [*stay, now[1]]
+    assert screen.shows() == [*stay, ""]
+
+
+@given(these=st.lists(st.integers()), taken=st.integers(0, 8), known=st.booleans())
+def test_no_more_is_said_to_be_done_than_is_done(these: list[int], taken: int, known: bool) -> None:
+    """Whoever goes through a stream with the count beside it gets all of it, in order, and nothing of it is asked for
+    before its turn. One counts as done when the next is asked for, so not the last of those that somebody stops at."""
+    asked, said = list[int](), list[tuple[str, int, int]]()
+    of = len(these) if known else 0
+    noted = (asked.append(one) or one for one in these)
+    stream = each(noted, lambda *step: said.append(step), "reading", of=of)
+    for nth in range(taken + 1):
+        assert next(stream, None) == (these[nth] if nth < len(these) else None)
+        assert asked == these[: nth + 1] and said == [("reading", n, of) for n in range(min(nth, len(these)) + 1)]
+
+
+def test_a_person_at_a_terminal_sees_how_far_an_import_is_and_nobody_else_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ingest too. What is in the way of a program, a pipe or a timer is not printed there."""
+    monkeypatch.setattr("siftd.cli.progress.EVERY", 0.0)
+    build_rich_v16_db(old := tmp_path / "siftd.db")
+    log = Path("~/.claude/projects/w/bob-shared.jsonl").expanduser()
+    log.parent.mkdir(parents=True)
+    _worked(log, "bob-shared", datetime(2026, 1, 1, tzinfo=UTC), [("Look for a zebra.", [("There is none.", None)])])
+    os.utime(log, (0, 0))
+
+    def run(where: str, screen: io.StringIO, *argv: str) -> str:
+        paths = [f"--{name}={tmp_path / where / name}" for name in ("index", "vault", "annotations", "vectors")]
+        assert cli_main([*argv, *paths, f"--legacy-db={old}"], stdout=io.StringIO(), stderr=screen) == 0
+        return screen.getvalue()
+
+    compares, imports = "comparing siftd.db with the logs: 1 of 1", ("db", "import")
+    steps = {
+        ("ingest", "--no-atlas"): [
+            "capturing logs of claude_code: 1 of 1",
+            "reading logs: 1 of 1",
+            "reading siftd.db: 7",
+        ],
+        (*imports, "--dry-run"): [compares],
+        imports: [compares, "importing from siftd.db: 6 of 6", "reading logs: 7 of 7", "writing the index: 6 of 6"],
+    }
+    for command, says in steps.items():
+        written = run("seen", screen := _Terminal(), *command)
+        assert [step for step in says if f"\r{step}" not in written] == [], (command, written.split("\r"))
+        assert screen.shows() == ([_FOLLOWS, ""] if command == imports else screen.shows()[:-1] + [""])
+        piped = run("piped", io.StringIO(), *command)
+        assert "\r" not in piped and piped.splitlines() == screen.shows()[:-1]
+        for silent in ("--json", "--quiet"):
+            assert run(f"no {silent}", _Terminal(), *command, silent) == ""
 
 
 def test_auth_login_waits_for_the_person_and_logout_forgets(
@@ -1873,6 +2003,83 @@ def test_a_database_that_cannot_be_read_is_named_and_stops_no_other_capture(tmp_
             faceplate_call(catalog, capture, asked, source="json", caller=Caller("python", context=ctx))
 
 
+#: What siftd 0.17 may have noted of a conversation, besides its texts; the log says it otherwise, or not at all.
+_ATTRIBUTE = "INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES"
+_NOTED_IN_OLD = {
+    "nothing": "SELECT 1",
+    "less": "UPDATE event_response SET output_tokens = 44",
+    "tokens read": "UPDATE event_response SET input_tokens = 121",
+    "tokens written": "UPDATE event_response SET output_tokens = 46",
+    "tokens cached": "UPDATE attributes SET value = '8' WHERE key = 'cache_read_input_tokens'",
+    "tokens thought": f"{_ATTRIBUTE} ('a2', 'response', 'r', 'reasoning_output_tokens', '5', 'provider')",
+    "a model": "UPDATE models SET raw_name = 'claude-opus-4-1'",
+    "an account of the session": "INSERT INTO conversation_model_usage VALUES ('01OLD', 'm', 900, 90, NULL, NULL)",
+    "who sent it": "INSERT INTO conversation_links VALUES ('01OLD', 'subagent', 'claude_code::boss', NULL)",
+    "what it was sent for": f"{_ATTRIBUTE} ('a3', 'conversation', '01OLD', 'agent_description', 'Sound it', '')",
+}
+
+
+@pytest.mark.parametrize("noted", _NOTED_IN_OLD)
+def test_nothing_that_0_17_had_of_a_conversation_goes_with_its_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, noted: str
+) -> None:
+    """Held against what siftd.db says by itself, and not against the index, which goes by the log: the import keeps all
+    rows of a conversation that anything is noted of in there alone. Its id and its tags are there in any case, also one
+    whose name no tag may have now."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    old, log = tmp_path / "siftd.db", tmp_path / "talk.jsonl"
+    asked, answered = "2026-06-05T14:00:00Z", "2026-06-05T14:00:09Z"
+    with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+        conn.executescript((Path(__file__).parent / "fixtures" / "schemas" / "v16.sql").read_text(encoding="utf-8"))
+        conn.executescript(f"""
+            INSERT INTO harnesses (id, name, source) VALUES ('h', 'claude_code', 'anthropic');
+            INSERT INTO models (id, raw_name, name) VALUES ('m', 'claude-sonnet-4-5', 'claude-sonnet-4-5');
+            INSERT INTO conversations (id, external_id, harness_id, started_at)
+                VALUES ('01OLD', 'claude_code::talk', 'h', '{asked}');
+            INSERT INTO events VALUES ('p', 'prompt', '01OLD', NULL, 'u1', '{asked}', 0);
+            INSERT INTO events VALUES ('r', 'response', '01OLD', 'p', 'a1', '{answered}', 1);
+            INSERT INTO event_content VALUES ('c1', 'p', 0, 'text', '{{"text": "How deep?"}}');
+            INSERT INTO event_content VALUES ('c2', 'r', 0, 'text', '{{"text": "Four metres."}}');
+            INSERT INTO event_response VALUES ('r', 'm', NULL, 120, 45);
+            INSERT INTO attributes VALUES ('a1', 'response', 'r', 'cache_read_input_tokens', '7', 'provider');
+            INSERT INTO tags VALUES ('t1', 'two words', NULL, '{asked}'), ('t2', 'one-word', NULL, '{asked}');
+            INSERT INTO tag_assignments VALUES ('1', 'conversation', '01OLD', 't1', '{asked}');
+            INSERT INTO tag_assignments VALUES ('2', 'conversation', '01OLD', 't2', '{asked}');
+        """)
+        conn.execute(_NOTED_IN_OLD[noted])
+    usage = {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 7}
+    reply = {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-5", "usage": usage}
+    said = [
+        {"type": "user", "uuid": "u1", "timestamp": asked, "message": {"role": "user", "content": "How deep?"}},
+        {"type": "assistant", "uuid": "a1", "timestamp": answered, "message": reply},
+    ]
+    reply["content"] = [{"type": "text", "text": "Four metres."}]
+    log.write_text("".join(json.dumps({"sessionId": "talk", **line}) + "\n" for line in said))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths = [f"{flag}={tmp_path / name}" for flag, name in named.items()]
+    ingest = ("ingest", "--skip-capture", "--no-atlas", "--quiet")
+
+    def by_its_old_id() -> tuple[str, list[str]]:
+        shown = json.loads(_siftd(*paths, "show", "01OLD", "--json")[1])["conversation"]
+        return shown["id"], shown["tags"]
+
+    assert _siftd(*paths, *ingest) == (0, "", "")
+    alone, was = by_its_old_id(), [*read_legacy_db(old)]
+    assert alone[1] == ["one-word", "two-words"]
+    assert _siftd(*paths, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    assert _siftd(*paths, *ingest) == (0, "", "")
+    rc, out, _err = _siftd(*paths, "db", "import", "--json")
+    done, all_rows = json.loads(out), noted not in ("nothing", "less")
+    assert rc == 0 and (done["fuller"], done["names"], done["tags"]) == (all_rows, not all_rows, 2)
+    old.unlink()
+    (tmp_path / "index.db").unlink()
+    assert _siftd(*paths, *ingest) == (0, "", "") and by_its_old_id() == alone
+    vault = Reader(tmp_path / "vault")
+    [kept] = [read_rows(vault.read(at)) for at in vault.sources() if at.source.startswith("siftd.db")]
+    assert (kept == was) == all_rows
+
+
 def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1939,7 +2146,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     )
     assert _everything_under(tmp_path) == stores
     rc, out, err = run("db", "import")
-    assert (rc, err) == (0, "") and re.fullmatch(
+    assert (rc, err) == (0, f"{_FOLLOWS}\n") and re.fullmatch(
         r"Imported 6 conversations that nothing but siftd.db had\n"
         r"Imported 1 conversation that siftd.db says more of than the log, [\d.]+ KiB\n"
         r"Imported the old ids and project of 1 conversation that siftd has already\nImported 4 tags\n"
@@ -1950,6 +2157,19 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     done, stores = (0, f"Nothing to import\n{out.splitlines()[-1]}\n", ""), _everything_under(tmp_path / "vault")
     assert run("db", "import", "--dry-run") == done and run("db", "import") == done
     assert _everything_under(tmp_path / "vault") == stores and run("db", "import", "--quiet") == (0, "", "")
+
+    # Not even then may siftd.db go when a log is damaged that the index has read: nothing else might say what it said
+    held = Reader(tmp_path / "vault")
+    [its] = [at for at in held.sources() if at.source == "claude_code/bob-shared"]
+    chunk = held.generation(its).chunks[0].sha256
+    whole = (part := held.root / "chunks" / chunk[:2] / f"{chunk}.zst").read_bytes()
+    for damage in (part.unlink, lambda: part.write_bytes(bytes(len(whole)))):
+        damage()
+        for again in (("--dry-run",), ()):
+            rc, out, err = run("db", "import", *again)
+            assert (rc, out) == (1, "Nothing to import\n") and "warning: 1 conversation stays in siftd.db" in err
+        part.write_bytes(whole)
+    assert run("db", "import") == done
 
     # A tag that is taken off stays off, and what is erased stays away, though siftd.db still says otherwise
     [one, *_] = ids["alice_legacy_ids"]
@@ -1977,7 +2197,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     assert run(*ingest) == (0, "", "")
     for _ in range(2):
         rc, out, err = run("db", "import")
-        assert rc == 1 and set(err.splitlines()) == {
+        assert rc == 1 and set(err.splitlines()[1:]) == {
             f"warning: 1 conversation stays in siftd.db alone: {why}"
             for why in (
                 "an id that is too long for the name of a file",
@@ -2009,7 +2229,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
             for change in changes:
                 conn.execute(change)
         assert run(*ingest) == (0, "", "")
-        assert run("db", "import") == (0, done[1].replace("Nothing to import", again), ""), changes
+        assert run("db", "import") == (0, done[1].replace("Nothing to import", again), f"{_FOLLOWS}\n"), changes
         assert run("db", "import") == done
     late, _ = bobs = [session_id(session_ref("claude_code", sid)) for sid in ("bob-shared", "bob-private")]
     for row in (row for row in left if row["id"] in bobs):  # the last word on the folder's remote is siftd.db's
@@ -2173,6 +2393,35 @@ def test_siftd_db_import_on_a_server_says_whose_it_could_not_take(
     assert {place.name for place in accounts.iterdir()} == {"alice", "bob"}
     sources = {name: Reader(account_dirs(accounts, name)[0]).sources(prefix="siftd.db/") for name in ("alice", "bob")}
     assert {name: len([*found]) for name, found in sources.items()} == {"alice": 4, "bob": 2}
+
+
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_an_upgraded_server_knows_whose_its_conversations_are_before_it_ever_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: bool
+) -> None:
+    """Whoever upgrades it takes the old database in with the same two commands as on any machine, and `siftd serve`
+    comes after that. Where nobody signs in, all is of one person, and there are no accounts."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("SIFTD_DEVICE", raising=False)
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths, config = [f"{flag}={tmp_path / name}" for flag, name in named.items()], tmp_path / "config/siftd/config.toml"
+    build_rich_v16_db(tmp_path / "siftd.db")
+    config.parent.mkdir(parents=True)
+    auth = '[serve.auth]\nstatic_token = "x"\nread_scopes = "everyone"\n' if sign_in else ""
+    config.write_text(auth)
+    assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet")[0] == 0
+    if sign_in:
+        code, _, err = _siftd(*paths, "db", "import")
+        assert code != 0 and "needs a name that stays" in err and not (tmp_path / "vault").exists()
+        config.write_text(f'{auth}[device]\nname = "hub"\n')
+    assert _siftd(*paths, "db", "import", "--quiet")[0] == 0
+    listed = json.loads(_siftd(*paths, "query", "-n", "0", "--json")[1])["conversations"]
+    owners = {"alice", "bob"} if sign_in else {None}
+    assert {row.get("owner") for row in listed} == owners
+    accounts = tmp_path / "accounts"
+    assert (set(list_accounts(accounts)[0]) or {None}) == owners and accounts.is_dir() is sign_in
+    assert (tmp_path / "vault").exists() is not sign_in
 
 
 _HOME = '[sync.remotes.home]\npath = "https://home.example"\n'
@@ -5709,7 +5958,7 @@ def a_log_of_each(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[
 
 def _written(logs: Iterable[dict[str, Path]], *, hours_ago: float) -> None:
     at = time.time() - hours_ago * 3600
-    for log in itertools.chain.from_iterable(each.values() for each in logs):
+    for log in itertools.chain.from_iterable(of_one.values() for of_one in logs):
         os.utime(log, (at, at))
 
 

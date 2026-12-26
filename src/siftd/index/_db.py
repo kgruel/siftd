@@ -14,6 +14,7 @@ from typing import Any
 import harnesslog
 
 from siftd import __version__
+from siftd.capture.vault import RAN_OUT
 from siftd.index import schema as idx_schema
 from siftd.index.schema import INDEX_SCHEMA_VERSION, open_index_ro, read_schema_version
 from siftd.index.stamp import FOLD_VERSION, made_with_newer
@@ -80,6 +81,14 @@ def is_sqlite_busy(exc: BaseException) -> bool:
         return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
     msg = str(exc).lower()
     return "locked" in msg or "busy" in msg
+
+
+def ran_out(exc: BaseException) -> bool:
+    """Whether the machine ran out of something, such as room on the disk. That is nothing an index is at fault for, and
+    to make it anew takes more of it."""
+    if isinstance(exc, sqlite3.Error):
+        return (getattr(exc, "sqlite_errorcode", 0) & 0xFF) == sqlite3.SQLITE_FULL
+    return isinstance(exc, OSError) and exc.errno in RAN_OUT
 
 
 def _open_read_snapshot(index_path: Path) -> sqlite3.Connection:

@@ -7,10 +7,10 @@ tags of both are written in the tag log, at the time they were set. So the index
 it did with it.
 
 A log may say less than ``siftd.db`` does: a harness cuts some, or writes them anew. So the two are compared, message by
-message (:func:`siftd.index._rules.said_only_in`), and where something is said in ``siftd.db`` alone, all its rows go in
-beside the log. The index still goes by the log, but nothing
-is lost with the file. Only what was erased stays behind there: where something was erased from a conversation, nobody
-can tell whether that is what the log lacks, and it is not to come back.
+message, by what each says (:func:`siftd.index._rules.said_only_in`) and what it used, and where something is in
+``siftd.db`` alone, all its rows go in beside the log. The index still goes by the log, but nothing is lost with the
+file, except what :mod:`siftd.legacy.rows` says it leaves there, and what was erased: where something was erased from a
+conversation, nobody can tell whether that is what the log lacks, and it is not to come back.
 
 siftd 0.17 may go on after an import, and call a conversation by another id, give it a tag of its own, or learn the git
 remote of its folder. The next import takes that in too, together with what the first one did.
@@ -23,19 +23,17 @@ an import that is cut off has taken in whole ones. The others still come from ``
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from faceplate import Remainder
-from rawcask import Address, Vault, VaultError, normalize_device
+from rawcask import Address, Reader, Vault, VaultError, normalize_device
 
 from siftd.annotations import append_annotations, device_log_path, read_device_log
 from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, imported_source
 from siftd.index import require_stores
-from siftd.index._rules import Saying
-from siftd.index.fingerprints import reading
-from siftd.index.folds import said_in
+from siftd.index.fingerprints import lacking_a_part, reading
 from siftd.index.query import (
     OldShare,
     get_index_state,
@@ -44,14 +42,19 @@ from siftd.index.query import (
     shares_of_old_database,
 )
 from siftd.index.rebuild import StoreDirs, store_dirs
-from siftd.legacy.reader import read_legacy_db
+from siftd.legacy.reader import LegacySession, read_legacy_db
 from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
 from siftd.paths import list_accounts
-from siftd.surface.backup import MARKER, in_backup
-from siftd.surface.ops import CallContext, update_index_of
+from siftd.progress import Step, each
+from siftd.surface.backup import MARKER, in_backup, packed
+from siftd.surface.ops import CallContext, begin_accounts, update_index_of
 
 _NO_FILE_NAME = "an id that is too long for the name of a file"
 _SAYS_MORE = "it says more there than in what was imported before"
+_DAMAGED = (
+    "what the vault has of its log is damaged, or a part of it is gone: `siftd db backup` says which log that is, and "
+    "the next push or pull brings the part from where it is whole"
+)
 _UNREAD = "what was imported of it before cannot be read any more, and `siftd doctor` says why"
 
 
@@ -98,6 +101,7 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
         accounts_dir=ctx.accounts_dir,
         legacy_db=legacy_db,
     )
+    begin_accounts(ctx)
     require_none_newer(ctx.index_path)
     shares = None
     if get_index_state(ctx.index_path).standing == "current":
@@ -122,7 +126,10 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
             _compare(plan, ctx, legacy_db, old, unseen)
         tags = sum(_import_tags(plan, ctx.device, dry_run=dry_run) for plan in plans)
         if not dry_run:
-            size = sum(_import_rows(plan, old, normalize_device(ctx.device), left, unseen) for plan in plans)
+            if ctx.tell is not None and any(plan.rows or plan.fuller or plan.names for plan in plans):
+                ctx.tell("Putting what only siftd.db has in the vault, then bringing the index up to date with it.")
+            device = normalize_device(ctx.device)
+            size = sum(_import_rows(plan, old, device, left, unseen, ctx.step) for plan in plans)
     if not dry_run:
         notes = update_index_of(ctx)
         if (more := get_index_state(ctx.index_path).from_old_database - left.total()) > 0:
@@ -168,6 +175,7 @@ def _plans(
         account: _Plan(account, store_dirs(account, own=own, accounts_dir=over), share)
         for account, share in shares.items()
     }
+    damaged = {plan.account: set(_damaged(plan, ctx.step)) for plan in plans.values()}
     cannot_be_read = set(list_accounts(over)[0]) - plans.keys() if over is not None else set()
     for one in found:
         for account in (one.owners if over is not None else ()) or (None,):
@@ -180,11 +188,29 @@ def _plans(
                 (left if one.ref in plan.share.only_there else unseen)[_UNREAD] += 1
             elif one.ref in plan.share.only_there:
                 plan.rows.setdefault(one.ref, []).append(one.id)
+            elif one.ref in damaged[account]:
+                unseen[_DAMAGED] += 1
             elif one.ref in plan.share.in_vault:
                 plan.names.setdefault(one.ref, []).append(one.id)
             elif one.ref in plan.share.erased:
                 plan.erased.add(one.ref)
     return list(plans.values())
+
+
+def _damaged(plan: _Plan, step: Step) -> Iterator[str]:
+    """The conversations of ``plan`` of which a log is not whole in the vault. The index does not know, for it read them
+    when they were; and without ``siftd.db`` nothing else might say what they said. So every one is read once more."""
+    read: dict[str, bool] = {}
+
+    def is_whole(vault: Reader, sha256: str) -> bool | None:
+        if sha256 not in read:
+            read[sha256] = packed(vault.root / "chunks" / sha256[:2] / f"{sha256}.zst") is not None
+            step("reading what the vault has", len(read), 0)
+        return read[sha256] or None
+
+    with reading(plan.account, plan.dirs.vault or Path()):
+        for at in lacking_a_part(plan.dirs.vault, is_whole):
+            yield from plan.share.logs.get((at.device, at.source), ())
 
 
 def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, unseen: Counter[str]) -> None:
@@ -194,22 +220,24 @@ def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, u
     if not plan.names or plan.dirs.vault is None:
         return
     vault, imported = Vault(plan.dirs.vault, normalize_device(ctx.device)), plan.share.imported
-    copies = read_legacy_db(legacy_db, only={old_id for ids in plan.names.values() for old_id in ids})
+    old_ids = {old_id for ids in plan.names.values() for old_id in ids}
+    copies = each(
+        read_legacy_db(legacy_db, only=old_ids), ctx.step, "comparing siftd.db with the logs", of=len(old_ids)
+    )
     still_more: set[str] = set()
 
     def before(ref: str) -> list[Address]:
-        """Where what was said in it is, as far as that was imported before."""
+        """Where all its rows are, if they were imported before."""
         sources = (imported_source(ref, kind) for kind in (OLD_ROWS, OLD_MORE))
         return [Address(vault.device, source) for source in sources if source in imported]
 
-    def said_before(ref: str) -> list[Saying]:
+    def had_before(ref: str) -> list[LegacySession]:
         if ref in plan.share.erased:
             return []
         with reading(plan.account, vault.root):
-            rows = [row for at in before(ref) for row in read_rows(vault.read(at))]
-        return [said for row in rows for said in said_in(row.conversation)]
+            return [row for at in before(ref) for row in read_rows(vault.read(at))]
 
-    for ref in only_in_old_database(ctx.index_path, copies, account=plan.account, besides=said_before):
+    for ref in only_in_old_database(ctx.index_path, copies, account=plan.account, besides=had_before):
         if ref in plan.share.erased:
             plan.erased.add(ref)
         elif before(ref):
@@ -260,7 +288,9 @@ def _import_tags(plan: _Plan, device: str, *, dry_run: bool) -> int:
     return len(new)
 
 
-def _import_rows(plan: _Plan, old: OldDatabase, device: str, left: Counter[str], unseen: Counter[str]) -> int:
+def _import_rows(
+    plan: _Plan, old: OldDatabase, device: str, left: Counter[str], unseen: Counter[str], step: Step
+) -> int:
     """Put the conversations of ``plan`` in the vault, those it already has first; the bytes that were new to it."""
     if plan.dirs.vault is None or not (plan.rows or plan.fuller or plan.names):
         return 0
@@ -272,7 +302,7 @@ def _import_rows(plan: _Plan, old: OldDatabase, device: str, left: Counter[str],
             (OLD_MORE, plan.fuller, unseen),
             (OLD_ROWS, plan.rows, left),
         ):
-            for ref, ids in list(taken.items()):
+            for ref, ids in each(list(taken.items()), step, "importing from siftd.db", of=len(taken)):
                 source, names_only = imported_source(ref, kind), kind == OLD_NAMES
                 rows = old.rows_of(ids, owner=plan.account, names_only=names_only)
                 if names_only and source in plan.share.imported:

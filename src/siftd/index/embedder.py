@@ -31,6 +31,7 @@ from ftsvec.keys import chunk_key
 from siftd.config import SecretError, load_config, printed_by, referred
 from siftd.keys import as_address, as_count
 from siftd.paths import fastembed_cache_dir
+from siftd.progress import Step, nobody
 
 if TYPE_CHECKING:
     import numpy as np
@@ -531,10 +532,12 @@ class Making:
 
     Each answer is in the store before the next is asked for, so a run that is cut off has lost none but the one on its
     way. The first trouble ends the making, not the run: ``why`` says what it was, nothing is asked for after it, and
-    the next run goes on from there. A text that is ``refused`` is remembered by its key, and not asked for again."""
+    the next run goes on from there. A text that is ``refused`` is remembered by its key, and not asked for again.
+    How far it is goes by what it was told to :meth:`expect`."""
 
-    def __init__(self, store: VectorStore, *, refused: Collection[bytes] = ()) -> None:
+    def __init__(self, store: VectorStore, *, refused: Collection[bytes] = (), step: Step = nobody) -> None:
         self.store, self.made, self.taken = store, 0, 0
+        self._step, self._expected = step, 0
         self.why: str | None = None
         self.old_vectors_note: str | None = None
         self.refused, self.newly_refused = set(refused), 0
@@ -542,12 +545,17 @@ class Making:
     def lacking(self, texts: Iterable[str]) -> list[str]:
         return [text for text in self.store.missing(texts) if chunk_key(text) not in self.refused]
 
+    def expect(self, texts: Iterable[str]) -> None:
+        """Count those of ``texts`` that the store lacks, which are to be made."""
+        self._expected += len(self.lacking(texts))
+
     def make(self, texts: Iterable[str]) -> None:
         """Have those of ``texts`` made that the store lacks."""
         if self.why is not None:
             return
         embedder = self.store.embedder
         for some in itertools.batched(self.lacking(texts), getattr(embedder, "batch", 64)):
+            self._step("making vectors", self.made, self._expected)
             with self._alone():
                 asked = self.lacking(some)  # another run may have had them made since
                 got: set[str] = set()

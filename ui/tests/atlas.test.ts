@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAtlas, toSheet } from '../lib/atlas/data';
+import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAtlas } from '../lib/atlas/data';
+import { toSheet } from '../lib/atlas/view';
 import { atlasLens, atlasProbe, placesOf, sayOf, sheetView } from '../lib/atlas/sources';
 import { atlasSurfaces, drawAtlas } from '../lib/atlas';
 import { blankTargets, HELD } from '../lib/field/store';
-import { configure, seedCorpus } from '../lib/corpus';
+import { seedCorpus } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { ATLAS_WIRE as WIRE, shapeFields } from './fixtures';
 
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));

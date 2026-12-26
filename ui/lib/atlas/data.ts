@@ -1,6 +1,6 @@
-import { getJson } from '../corpus';
+import { getJson } from '../http';
 import { group } from '../format';
-import { extentOf, type Extent } from './view';
+import { extentOf, toSheet, type Extent } from './view';
 import { sigmaOf } from './relief';
 import { dialOf, laidOf, turned, type Dial } from './dial';
 
@@ -57,8 +57,6 @@ export interface AtlasData {
   pull: number;
 }
 
-/** A coordinate on the wire (-1 to 1) in sheet units (0 to 1000), to a thousandth. */
-export const toSheet = (v: number): number => Math.round((v + 1) * 500 * 1000) / 1000;
 export const SHEET = 1000;
 
 const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
@@ -133,6 +131,9 @@ let seqs = 0;
 /** The last few settings it was turned to. A canvas may still draw the one before. */
 const settings: AtlasData[] = [];
 let laying: Promise<boolean> | null = null;
+/** Whether siftd may have drawn the map anew since it was asked for; and how many such have come and taken its place. */
+let old = false, came = 0;
+let renewing: Promise<number> | null = null;
 
 /** A sheet as the survey's one: it is on show, and what was made of another is let go. */
 function take(a: AtlasData): AtlasData {
@@ -142,7 +143,9 @@ function take(a: AtlasData): AtlasData {
 }
 
 export function loadAtlas(): Promise<AtlasData> {
-  atlas ??= getJson<any>('/api/v1/atlas').then(
+  if (atlas) return atlas;
+  old = false;
+  return atlas = getJson<any>('/api/v1/atlas').then(
     (body) => {
       const a = take(toAtlas(body, ++seqs));
       if (a.status === 'building') atlas = null;
@@ -154,7 +157,38 @@ export function loadAtlas(): Promise<AtlasData> {
       return take({ ...emptyAtlas('missing'), seq: ++seqs });
     },
   );
-  return atlas;
+}
+
+/** The index is another one than the sheet was asked for of, and siftd draws the map from it in its own time. */
+export const atlasMayBeOld = (): void => { old = true; };
+
+/** Whether two say the same of everything, the dial's other settings aside: those are of the survey. */
+function alike(a: AtlasData, b: AtlasData): boolean {
+  const said = ({ seq, index, extent, dial, pull, x, y, cluster, nn, ...rest }: AtlasData) => JSON.stringify(rest);
+  return said(a) === said(b) && (['x', 'y', 'cluster', 'nn'] as const).every((k) => a[k].every((v, i) => v === b[k][i]));
+}
+
+/**
+ * Ask again for a sheet that may be old. The one on show stays until another has come, and where that is the same or
+ * does not come; it comes with its dial laid out if that was. Answers how many have taken another's place so far.
+ */
+export function renewAtlas(): Promise<number> {
+  if (!old || atlas === null) return Promise.resolve(came);
+  return (renewing ??= anew().finally(() => { renewing = null; }));
+}
+async function anew(): Promise<number> {
+  const known = await atlas!;
+  old = false;
+  const body = await getJson<any>(known.dial?.laid ? '/api/v1/atlas?dial=1' : '/api/v1/atlas').catch(() => null);
+  const a = toAtlas(body, seqs + 1);
+  if (a.status === 'missing') { old = true; return came; }
+  // Turning the dial brought another meanwhile, or this is the one there is.
+  if (loaded !== known || alike(a, known)) return came;
+  seqs++;
+  if (a.dial && known.dial?.laid) a.dial.laid = laidOf(a, body);
+  atlas = a.status === 'building' ? null : Promise.resolve(a);
+  take(a);
+  return ++came;
 }
 
 /**
@@ -208,6 +242,7 @@ export const latestAtlas = (): AtlasData => shown;
 
 /** For tests: answer from this body instead of the network (null forgets it). */
 export function seedAtlas(body: unknown | null): void {
+  old = false;
   if (body === null) { atlas = null; take(emptyAtlas('')); return; }
   atlas = Promise.resolve(take(toAtlas(body, ++seqs)));
 }

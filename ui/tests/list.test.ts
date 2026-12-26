@@ -1,7 +1,7 @@
 // The list as the view asks for it: the rows round a scroll, and what folds into one row.
 import { afterAll, afterEach, beforeAll, describe as group, expect, test } from 'bun:test';
 import type { Result, Sources } from '../app.contract.d.ts';
-import { answerStack, seedCorpus, setTags, toConversation, type Conversation } from '../lib/corpus';
+import { answerStack, putTag, seedCorpus, toConversation, type Conversation } from '../lib/corpus';
 import { RUN, allRows, keepPassages, listRowWith, listRows } from '../lib/list';
 import { sift } from '../lib/sift';
 import { LIST_HEAD, ROW } from '../lib/table';
@@ -124,8 +124,8 @@ group('a run', () => {
 
   test('it is a view of what is kept: a filter leaves the kept of it one row, however far apart, and two of it two rows', async () => {
     seed(run(12, 10));
-    for (const id of ['r2', 'r6', 'r11']) setTags(id, ['x']);
-    for (const id of ['r0', 'r11']) setTags(id, [...(id === 'r11' ? ['x'] : []), 'y']);
+    for (const id of ['r2', 'r6', 'r11']) putTag(id, 'x', true);
+    for (const id of ['r0', 'r11']) putTag(id, 'y', true);
     const rows = async (stack: string) => allRows((await sieve({ stack })).listSeq).map((r) => [r.id, r.swarm, r.swarmOf, r.said]);
     expect(await rows('#x')).toEqual([['r2', 3, 12, '3 of a batch of 12 conversations, folded']]);
     expect(await rows('#y')).toEqual([['r11', 0, 0, ''], ['r0', 0, 0, '']]);

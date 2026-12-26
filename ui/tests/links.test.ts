@@ -1,7 +1,8 @@
 // An address someone kept opens the sift it always opened. What is written is an interface: the words on the page may
 // change, and these may not. The table was made by the page before its words changed (commit a219721d).
 import { afterEach, expect, test } from 'bun:test';
-import { answerStack, configure, seedCorpus, sifted, type Conversation } from '../lib/corpus';
+import { answerStack, seedCorpus, sifted, type Conversation } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { conv } from './fixtures';
 
 const NOW = Date.parse('2026-11-28T12:00:00Z'), at = (s: string) => Date.parse(`${s}Z`);

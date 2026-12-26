@@ -1,23 +1,25 @@
-// This machine's running sessions: the lane over the list, the ring on a live grain, the `is:live`
-// filter, the bar's key to what waits for the person, and the reader's own copy of a session the
-// archive has an older cut of, or none.
+// This machine's running sessions: the lane over the list, the ring on a live grain, the bar's key to
+// what waits for the person, and the reader's own copy of a session the archive has an older cut of, or
+// none.
 //
-// Everything here follows from one answer, `GET /api/v1/live`, asked by the App every two seconds
+// Everything here follows from one answer, the board (lib/board.ts), asked for by the App every two seconds
 // while the page is looked at (and every 15 while it is not, for the count in its title). Asked again
 // and told the same, it answers the same, so nothing is drawn; every duration in it is the server's,
 // in whole minutes, for the same reason.
 //
-// Three sources, because the sift reads the board (`is:live`) and the lane reads the sift. `lane` is the
-// board: what runs, what waits, the open conversation's state. `drawLane` is told by the sift that a
+// Three sources, because the sift reads the board (`is:live`) and the lane reads the sift. `lane` is what the
+// board says: what runs, what waits, the open conversation's state. `drawLane` is told by the sift that a
 // list is being drawn, and says in the same answer how many lines the lane has for it, so the two
 // change place together. `running` is that lane, for that list, and answers at once.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
-import { projectSaid } from './columns';
+import { board as theBoard, type Board, type Wire } from './board';
+import { conversationNow, findConversation, sifted, type Sifted } from './corpus';
+import { calledOf, projectSaid, toConversation, type Conversation } from './columns';
 import { compact, plural } from './format';
 import { S } from './field/sim';
 import { harnessMark, vendorOf } from './marks';
-import { parseFilter, passes, taggedAside } from './filter';
+import { parseFilter, passes, splitStack, taggedAside } from './filter';
+import { getJson, Refusal } from './http';
 import { plainPassage } from './search';
 import { harnessKey } from './table';
 
@@ -26,42 +28,13 @@ type Running = Result<'running'>;
 type Line = Running['lines'][number];
 type Open = Lane['open'];
 
-/** One session as the server says it is (`GET /api/v1/live`, src/siftd/surface/live.py). */
-export interface Wire {
-  id: string;
-  title: string;
-  harness: string;
-  workspace: string | null;
-  /** What its project is called; null when it is in none. */
-  project: string | null;
-  git_remote: string | null;
-  model: string | null;
-  state: 'ended' | 'asked' | 'working' | 'quiet' | 'grew';
-  /** Whole minutes it has been so. */
-  minutes: number;
-  since: string;
-  started_at: string | null;
-  rev: string;
-  turns: number;
-  tokens: number;
-  running: number;
-  said: string;
-  /** A program asked (`claude -p`, `codex exec`): nobody is at it, so its turn's end is not a wait for the person. */
-  headless?: boolean;
-  parent_id?: string;
-  branch?: string;
-  agent_type?: string;
-  agent_description?: string;
-  tool?: { name: string; input: string };
-}
-
 export interface Deps {
+  board: Board;
   getJson<T>(path: string): Promise<T>;
   findConversation(id: string): Promise<Conversation | undefined>;
   conversationNow(id: string): Conversation | undefined;
   sifted: typeof sifted;
 }
-interface Said { live?: boolean; sessions?: Wire[] }
 
 /** A line shows this many of its agents as diamonds, then `+N`; the reader links this many. */
 export const DIAMONDS = 8, LINKS = 12;
@@ -221,12 +194,7 @@ const CONVERSATION = /^\/api\/v1\/conversations\/([^/?]+)(\?.*)?$/;
 const missing = (e: unknown): boolean => e instanceof Refusal && e.status === 404;
 
 export function makeLive(deps: Deps) {
-  /** null until the server has answered once; then what it last said. */
-  let board: { rows: Wire[]; key: string } | null = null;
-  let off = false, lost = false;
-  let first: Promise<void> | null = null;
-  /** Every session seen running since the page opened, as it last was: a reader's copy does not end when the lane drops it. */
-  const seen = new Map<string, Wire>();
+  const { board } = deps, { seen } = board;
   /** The cut of a session's log the reader last asked for. */
   const asked = new Map<string, string>();
   const listeners: ((id: string) => void)[] = [];
@@ -241,33 +209,13 @@ export function makeLive(deps: Deps) {
   let lastRunning: { key: string; seq: number; running: Running } | null = null;
   let heldFor = 0;
 
-  /**
-   * Asked before the view does, with the corpus: the first list is then drawn with the lane's room known. Only the
-   * question goes early. Its answer is read by the first look, when the App has said what was opened before.
-   */
-  let early: Promise<Said> | null = null;
-  const lookEarly = (): void => { early = deps.getJson<Said>('/api/v1/live'); early.catch(() => {}); };
-
-  async function look(): Promise<void> {
-    try {
-      const asking = early ?? deps.getJson<Said>('/api/v1/live');
-      early = null;
-      const said = await asking;
-      off = said?.live !== true;
-      lost = false;
-      const rows = off ? [] : said.sessions ?? [];
-      waits = waitsAfter(waits, seen, rows, metBefore ?? new Map());
-      board = { rows, key: JSON.stringify(rows) };
-      for (const row of rows) {
-        seen.set(row.id, row);
-        const cut = asked.get(row.id);
-        if (cut !== undefined && cut !== row.rev) { asked.delete(row.id); for (const tell of listeners) tell(row.id); }
-      }
-    } catch (e) {
-      // A server that has no such route, or will not say, has no lane; one that is out of reach keeps its last answer, marked.
-      if (e instanceof Refusal && e.status < 500) { off = true; board = { rows: [], key: '' }; } else lost = true;
+  board.onLook((rows) => {
+    waits = waitsAfter(waits, seen, rows, metBefore ?? new Map());
+    for (const row of rows) {
+      const cut = asked.get(row.id);
+      if (cut !== undefined && cut !== row.rev) { asked.delete(row.id); for (const tell of listeners) tell(row.id); }
     }
-  }
+  });
 
   /** The sessions a sift lets through: a line stands for its agents too, so any of them lets it through. */
   function letThrough(stack: string, s: Pick<Sifted, 'specs' | 'found'>, zone: string, epoch: number, rows: readonly Wire[]): Set<string> {
@@ -306,7 +254,7 @@ export function makeLive(deps: Deps) {
     const key = `${stack}\n${order}`, before = drawings[drawings.length - 1];
     if (s === null) return { laneSeq: before?.seq ?? 0, laneLines: before?.lines ?? -1 };
     if (before?.key === key && before.all === s.all) return { laneSeq: before.seq, laneLines: before.lines };
-    const now = board, on = now && { ...now, through: letThrough(stack, s, zone, epoch, now.rows) };
+    const now = board.now(), on = now && { ...now, through: letThrough(stack, s, zone, epoch, now.rows) };
     const drawing: Drawing = { seq: nextSeq++, key, all: s.all, stack, lines: on ? groupsIn(on).kept.length : -1, on };
     drawings.push(drawing);
     if (drawings.length > KEEP) drawings.shift();
@@ -315,7 +263,7 @@ export function makeLive(deps: Deps) {
 
   /** Judge the lists that may be on the page by the board as it stands. */
   async function judge(zone: string, epoch: number): Promise<void> {
-    const now = board;
+    const now = board.now();
     for (const d of new Set([drawings.find((x) => x.seq === shown), drawings[drawings.length - 1]])) {
       if (!d || !now || d.on?.key === now.key) continue;
       const s = splitStack(d.stack).length === 0 ? { specs: [], found: [] } : await deps.sifted(d.stack, '', epoch, zone);
@@ -334,13 +282,14 @@ export function makeLive(deps: Deps) {
 
   /** The board as it stands, for the conversation that is open. */
   function answer([openId, , epoch, page]: Parameters<Sources['lane']>[0], args: string): Lane {
-    if (board === null) return { ...UNKNOWN, lost };
+    const now = board.now(), off = board.off(), lost = board.lost();
+    if (now === null) return { ...UNKNOWN, lost };
     // What is open in front of the person is not waiting to be found.
     const open = page === 'hidden' ? undefined : waits.get(openId);
     if (open) open.met = true;
-    const { rows } = board, spared = rows.filter((r) => { const c = deps.conversationNow(r.id); return c !== undefined && taggedAside(c); }).map((r) => r.id).sort().join(' ');
+    const { rows } = now, spared = rows.filter((r) => { const c = deps.conversationNow(r.id); return c !== undefined && taggedAside(c); }).map((r) => r.id).sort().join(' ');
     const waiting = off ? [] : counted(waits, epoch), met = metOf(waits);
-    const key = off ? 'off' : JSON.stringify([openId, lost, board.key, spared, waiting.map((w) => w.id), met]);
+    const key = off ? 'off' : JSON.stringify([openId, lost, now.key, spared, waiting.map((w) => w.id), met]);
     if (last?.key !== key) {
       const next = waiting[0] ? seen.get(waiting[0].id) : standing(rows, openId);
       last = { key, args, page, lane: {
@@ -359,9 +308,9 @@ export function makeLive(deps: Deps) {
     // Another conversation is no news: the board is as it was, and the answer lands with the question. The page come back to is.
     if (last && !again && !(last.page === 'hidden' && page !== 'hidden')) return answer(given, args);
     return (async () => {
-      await (first = look());
+      await board.look();
       // News in the middle of a flight would stall it; the next poll brings it. A flight is on the pan, where nothing is open.
-      if (again && last && !off && openId === '' && S.awakeN > 0 && heldFor < HOLDS) { heldFor++; return last.lane; }
+      if (again && last && !board.off() && openId === '' && S.awakeN > 0 && heldFor < HOLDS) { heldFor++; return last.lane; }
       heldFor = 0;
       await judge(zone, epoch);
       return answer(given, args);
@@ -371,7 +320,7 @@ export function makeLive(deps: Deps) {
   /** The lane of one list drawn: its lines at their places, for as many as it has room, and what the sift lets through and holds. */
   const running: Sources['running'] = ([seq, room, , hand]) => {
     shown = seq;
-    const on = off ? null : drawings.find((d) => d.seq === seq)?.on;
+    const on = board.off() ? null : drawings.find((d) => d.seq === seq)?.on;
     if (!on) return lastRunning?.key === '' ? lastRunning.running : (lastRunning = { key: '', seq, running: { ...NOTHING } }).running;
     const key = JSON.stringify([seq, room, hand, on.key]);
     if (lastRunning?.key === key) return lastRunning.running;
@@ -384,17 +333,10 @@ export function makeLive(deps: Deps) {
     return lastRunning.running;
   };
 
-  /** The ids of what runs now, for `is:live`; the first form answers at once, null before the server has. */
-  const liveIdsNow = (): Set<string> | null => (board === null ? null : new Set(board.rows.map((r) => r.id)));
-  const liveIds = async (): Promise<Set<string>> => {
-    if (board === null) await (first ??= look());
-    return liveIdsNow() ?? new Set();
-  };
-
   /** A conversation the reader asks for: from its log while it runs (or ran since the page opened), else from the archive, else from its log after all. */
   async function getLively<T>(path: string): Promise<T> {
     const m = path.match(CONVERSATION);
-    if (!m || off) return deps.getJson<T>(path);
+    if (!m || board.off()) return deps.getJson<T>(path);
     const id = decodeURIComponent(m[1]!);
     const fromLog = async (): Promise<T> => {
       const row = seen.get(id);
@@ -411,7 +353,7 @@ export function makeLive(deps: Deps) {
   /** A conversation's facts from the archive, brought up to date by its row on the board; from the row alone when the archive has none. */
   async function findLively(id: string): Promise<Conversation | undefined> {
     const known = await deps.findConversation(id);
-    if (known === undefined && !seen.has(id) && !off) await (first ??= look());
+    if (known === undefined && !seen.has(id) && !board.off()) await board.looked();
     const row = seen.get(id);
     return row ? conversationOf(row, known) : known;
   }
@@ -419,7 +361,7 @@ export function makeLive(deps: Deps) {
   /** Told the id of a session the reader has read, once its log has grown past that. */
   const onGrown = (tell: (id: string) => void): void => { listeners.push(tell); };
 
-  return { lane, lookEarly, drawLane, running, liveIds, liveIdsNow, getLively, findLively, onGrown };
+  return { lane, drawLane, running, getLively, findLively, onGrown };
 }
 
-export const { lane, lookEarly, drawLane, running, liveIds, liveIdsNow, getLively, findLively, onGrown } = makeLive({ getJson, findConversation, conversationNow, sifted });
+export const { lane, drawLane, running, getLively, findLively, onGrown } = makeLive({ board: theBoard, getJson, findConversation, conversationNow, sifted });

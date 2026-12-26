@@ -5,6 +5,9 @@
 import { LOUPE_W } from './lens';
 import { MONO_EM, sansWidth, stampWidth } from '../type';
 import { STAMP_PX } from '../plates/ink';
+import { calledOf, type Conversation } from '../columns';
+import { compact, dollars, longWhen, plural } from '../format';
+import { harnessName } from '../table';
 
 export const CARD = {
   widths: [256, 288, 320] as const,
@@ -30,6 +33,37 @@ export interface CardFacts {
   tokens: string; cost: string; cache: string;
   agents: string; errors: string; branch: string;
 }
+
+/** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d". */
+export function took(ms: number): string {
+  if (!(ms > 0)) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
+  return `${Math.round(h / 24)} d`;
+}
+
+/** The share of its input read from the cache (`96% cached`), or '' when unknown. */
+const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cached` : '');
+
+/** What the card says of a conversation, over the pan and on the atlas. `agents`: how many it sent out itself (`agentsSent`, lib/corpus.ts); with none, what it is to the one that sent it. */
+export const factsOf = (c: Conversation, agents: number, zone: string): CardFacts => ({
+  title: calledOf(c).slice(0, 120),
+  via: c.harness === 'unknown' ? '' : harnessName(c.harness),
+  model: c.model === 'unknown' ? '' : c.model,
+  workspace: c.name,
+  when: longWhen(c.at, zone),
+  took: took(c.ended - c.at),
+  tokens: `${compact(c.tokens)} tokens`,
+  cost: c.cost === null ? '–' : dollars(c.cost),
+  cache: cacheShare(c.usage),
+  agents: agents > 0 ? `◆${plural(agents, 'sub-agent')}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
+  errors: c.errors > 0 ? plural(c.errors, 'failed call') : '',
+  branch: c.branch,
+});
 
 const join = (parts: number[], gap: number) => parts.reduce((s, w) => s + w, 0) + gap * Math.max(0, parts.length - 1);
 /** The telemetry's size: 10 px on the pan's card; the atlas's card sets it at 11 (R5-5), the sheet's small text. */

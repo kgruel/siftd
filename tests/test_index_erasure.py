@@ -14,22 +14,27 @@ import contextlib
 import json
 import shutil
 import sqlite3
+import tempfile
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from harnesslog.decoders import HARNESSES, aider, pi_roam
+from ftsvec import VectorStore
+from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from rawcask import Address, Span, Vault, VaultError
 from rawcask.address import disk_name
 from test_index_oracle import OPENS, assert_indexes_equal
-from verify.helpers import RoamSession, build_rich_v16_db
+from verify.helpers import ConceptStubEmbedder, RoamSession, build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
-from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
+from siftd.capture.vault import note_received
+from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, canonical_sid, imported_source, session_id, session_ref
 from siftd.index.query import (
     captured_logs,
     get_conversation_detail,
@@ -490,6 +495,87 @@ def test_an_old_id_is_there_for_as_long_as_something_says_it(tmp_path: Path, bes
         assert told == ids | ours and ("siftd:derivative" in tags) is derived
 
 
+def _old_rows(sid: str, old_id: str, remote: str | None, *, says: bool) -> bytes:
+    """What ``siftd db import`` puts in a vault: what siftd 0.17 called a conversation, and with ``says`` all of it."""
+    text = json.dumps({"text": "Said before"})
+    none = dict.fromkeys(("id", "conversation_id", "kind", "timestamp", "external_id", "parent_id", "sequence"))
+    said = {"id": "e", "conversation_id": old_id, "kind": "prompt", "timestamp": "2026-01-01T00:00:00Z"}
+    ran = {"id": old_id, "external_id": f"claude_code::{sid}", "harness_id": "h", "started_at": "2026-01-01T00:00:00Z"}
+    of = {"kind": "conversation", "target_kind": "conversation", "target_id": old_id, "tag_id": "t", "applied_at": None}
+    tables = {
+        "harnesses": {"id": "h", "name": "claude_code", "source": None, "log_format": None, "display_name": None},
+        "workspaces": {"id": "w", "path": "/work/x", "git_remote": remote},
+        "conversations": {**ran, "ended_at": None, "workspace_id": "w", "branch": None},
+        "events": none | said,
+        "event_content": {"id": "c", "event_id": "e", "block_index": 0, "block_type": "text", "content": text},
+    }
+    if old_id == "b":  # which siftd 0.17 had tagged by itself
+        tables |= {"tags": {"id": "t", "name": "siftd:derivative"}, "tag_assignments": {"id": "a", **of}}
+    rows = {name: {"columns": [*row], "rows": [[*row.values()]]} for name, row in tables.items()}
+    if not says:
+        rows["events"]["rows"] = rows["event_content"]["rows"] = []
+    return json.dumps({"v": 1, "user_version": 16, "tables": rows}).encode()
+
+
+type _OfOld = tuple[str, str, str, str, str, str | None]
+
+
+def _of_old(what: str, sid: str, device: str, kind: str = OLD_ROWS, old_id: str = "a") -> _OfOld:
+    return what, sid, device, kind, old_id, "git.example/a/one"
+
+
+_GAVE = "a server for some projects gave it"
+_OF_OLD_ST = st.tuples(
+    st.sampled_from(["put", "put", "put", "log", _GAVE, "is erased", "goes"]),
+    st.sampled_from(["bob-shared", "quiet", "new"]),  # one that siftd.db has too, and one that says nothing
+    st.sampled_from(["hub", "bench", "phone"]),
+    st.sampled_from(OLD_KINDS),
+    st.sampled_from("abc"),
+    st.sampled_from([None, "git.example/a/one", "git.example/b/two"]),
+)
+
+
+@given(st.lists(st.lists(_OF_OLD_ST, min_size=1, max_size=4), min_size=2, max_size=5), st.booleans())
+@example([[_of_old("put", "new", "bench", OLD_NAMES)], [_of_old("log", "new", "hub")]], True)
+@example([[_of_old("log", "new", "hub")], [_of_old(what, "bob-shared", "hub") for what in ("put", _GAVE)]], True)
+@example([[_of_old(what, "new", "hub") for what in ("put", _GAVE)], [_of_old("put", "new", "bench", old_id="b")]], True)
+@settings(max_examples=25, deadline=None)
+def test_what_an_old_database_called_conversations_is_the_same_after_an_update_as_after_a_rebuild(
+    turns: list[list[_OfOld]], beside: bool
+) -> None:
+    """Whichever machines imported it, of a conversation that has a log or none, before its log or after, and whether
+    or not siftd.db is still there. What a server for some projects gave counts only where it gave the conversation."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, index, whole = Path(tmp), Path(tmp, "index.db"), Path(tmp, "whole.db")
+        vaults = {device: Vault(root / "vault", device) for device in ("hub", "bench", "phone")}
+        where: dict[str, Any] = {"vault_dir": root / "vault", "device": "hub", "build_atlas": False}
+        if beside:
+            build_rich_v16_db(root / "siftd.db")
+            where["legacy_db"] = root / "siftd.db"
+        for turn in turns:
+            for what, sid, device, kind, old_id, remote in turn:
+                source = imported_source(session_ref("claude_code", sid), kind)
+                noted = root / "vault" / "devices" / device / "sources"
+                there = [one for one in (source, f"claude_code/{sid}") if (noted / f"{disk_name(one)}.jsonl").is_file()]
+                if what == "put":
+                    vaults[device].put(source, _old_rows(sid, old_id, remote, says=kind != OLD_NAMES))
+                elif what == "log":
+                    text = "<command-name>/clear</command-name>" if sid == "quiet" else f"Said on {device}"
+                    log = root / device / f"{sid}.jsonl"
+                    log.parent.mkdir(exist_ok=True)
+                    log.write_text(json.dumps({**_record("user", text), "sessionId": sid}) + "\n")
+                    capture_source(vaults[device], CLAUDE, log, force=True)
+                elif what == _GAVE:
+                    note_received(root / "vault", "hub", {(device, one): "work" for one in there})
+                elif there and what == "is erased":
+                    erase_source(vaults["hub"], Address(device, there[0]), reason="gone")
+                elif there:
+                    (noted / f"{disk_name(there[0])}.jsonl").unlink()
+            update_index(index_path=index, **where)
+            rebuild_index(index_path=whole, **where)
+            assert_indexes_equal(index, whole)
+
+
 @pytest.mark.parametrize("whence", ["siftd.db", "what was imported of it", "another machine"])
 @pytest.mark.parametrize(
     "steps",
@@ -644,3 +730,40 @@ def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goe
     assert told() == set(ids)
     vault.put(imported_source(cref), rows)
     assert told() == set(ids)
+
+
+@pytest.mark.parametrize("anew", [False, True], ids=["updated in place", "made anew"])
+def test_nothing_on_the_disk_says_what_was_erased(tmp_path: Path, anew: bool) -> None:
+    """Neither a page of the index that is free again, nor its search tables, nor a vector, whoever made that."""
+    vault = Vault(tmp_path / "vault", "laptop")
+    logs = {name: tmp_path / f"{name}.jsonl" for name in ("gone", "kept", "agent")}
+
+    def says(name: str, nth: int) -> None:
+        said = " ".join(f"{name}{word}{nth}" for word in ("quokka", "xylophone", "zeppelin")) + " and more " * 300
+        with logs[name].open("a") as log:
+            log.write(json.dumps(_record("user", said) | {"sessionId": name, "uuid": f"{name}-{nth}"}) + "\n")
+            log.write(json.dumps(_record("assistant", said) | {"sessionId": name, "uuid": f"{name}-r{nth}"}) + "\n")
+        capture_source(vault, claude_code.HARNESS, logs[name], force=True)
+
+    index, vectors, texts = tmp_path / "index.db", tmp_path / "vectors", set[str]()
+    stores = {"index_path": index, "vault_dir": vault.root, "vectors_dir": vectors}
+    before, now = ConceptStubEmbedder("before"), ConceptStubEmbedder("now")
+    for nth in range(4):
+        for name in logs:
+            says(name, nth)
+        update_index(**stores, embedder=before if nth < 2 else now)
+        with contextlib.closing(open_index_ro(index)) as conn:
+            texts |= {text for (text,) in conn.execute("SELECT text FROM searchidx_chunks")}
+
+    def left_of(name: str) -> set[str]:
+        words = [f"{name}{word}{nth}".encode() for word in ("quokka", "xylophone", "zeppelin") for nth in range(4)]
+        read = {path.name for path in (index, *vectors.glob("*/*")) if any(w in path.read_bytes() for w in words)}
+        about = [text for text in texts if words[0][:-1].decode() in text]
+        made = {who.identity for who in (before, now) if len(VectorStore(vectors, who).missing(about)) < len(about)}
+        return read | made
+
+    assert left_of("gone") == left_of("kept") == {"index.db", "before", "now"}
+    erase_source(vault, Address("laptop", "claude_code/gone"))
+    (rebuild_index if anew else update_index)(**stores, embedder=now)
+    assert left_of("gone") == set()
+    assert left_of("kept") == {"index.db", "before", "now"}

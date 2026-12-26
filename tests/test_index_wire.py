@@ -20,7 +20,7 @@ import time
 import tracemalloc
 import types
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,14 +39,17 @@ from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Respons
 from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import ConceptStubEmbedder, EmbeddingServer, free_port
+from test_index_oracle import assert_indexes_equal
+from verify.helpers import ConceptStubEmbedder, EmbeddingServer, build_rich_v16_db, free_port
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import HostFacts
 from siftd.ids import (
+    OLD_NAMES,
     canonical_sid,
     folder_ref,
+    imported_source,
     project_ref,
     repository_ref,
     session_id,
@@ -88,12 +91,14 @@ from siftd.index.query import (
     resolve_session_id,
     search_index,
 )
+from siftd.index.reading import LogReader
 from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import open_index_rw
-from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
+from siftd.index.tagmut import apply_tag_mutation, if_said_of, say_project, tag_project
 from siftd.index.tags import TagFilter
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
+from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs
 
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
@@ -1901,6 +1906,53 @@ def test_an_update_that_would_hold_too_much_makes_the_index_anew(
         assert len(search_index(where["index_path"], f"turn {count}", mode="fts")["results"]) >= count
 
 
+def test_what_an_old_database_called_conversations_is_put_to_them_and_no_log_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As ``siftd db import`` puts it beside the log of each, however many they are. Where it says something else than
+    before, only the log tells which tags are its own: so many logs are read again, and that may be too many."""
+    vault, index, whole = Vault(tmp_path / "vault", "d"), tmp_path / "index.db", tmp_path / "whole.db"
+    where: dict[str, Any] = {"vault_dir": vault.root, "build_atlas": False}
+    refs = {sid: session_ref("claude_code", sid) for sid in ("a", "b", "c", "d")}
+    for sid in refs:
+        log = _write_vault_cc_log(tmp_path / f"{sid}.jsonl", sid, workspace="/w", topic=sid, ts="2026-06-01T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+    names = {imported_source(ref, OLD_NAMES) for ref in refs.values()}
+    rebuild_index(index_path=index, **where)
+    build_rich_v16_db(old_db := tmp_path / "siftd.db")
+    asked, read = list[str](), LogReader.read
+
+    def told_of(self: LogReader, logs: Iterable[Any], *given: Any, **named: Any) -> Any:
+        these = list(logs)
+        asked.extend(log.address.source for log in these)
+        return read(self, these, *given, **named)
+
+    monkeypatch.setattr(LogReader, "read", told_of)
+    for turn, limits in enumerate(({"MOST_IN_PLACE": 3, "MOST_HELD": 1}, {"MOST_IN_PLACE": 3}, {"MOST_HELD": 1})):
+        called = {sid: f"old-{turn}-{sid}" for sid in refs}
+        with contextlib.closing(sqlite3.connect(old_db)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?1, ?1, 'h_cc', ?2)",
+                [(old_id, "2026-06-01T10:00:00Z") for old_id in called.values()],
+            )
+        with open_old_database(old_db) as old:
+            for sid, old_id in called.items():
+                vault.put(imported_source(refs[sid], OLD_NAMES), old.rows_of([old_id], names_only=True))
+        asked.clear()
+        stood, why = index.stat().st_ino, []
+        with monkeypatch.context() as small:
+            for name, value in limits.items():
+                small.setattr(f"siftd.index.update.{name}", value)
+            update_index(index_path=index, **where, on_whole=why.append)
+        if turn == 0:
+            assert (set(asked), len(asked), why, index.stat().st_ino) == (names, 4, [], stood)
+        else:
+            assert why == ["many-logs"] and index.stat().st_ino != stood
+        rebuild_index(index_path=whole, **where)
+        assert_indexes_equal(index, whole)
+        assert {resolve_session_id(index, called[sid]) for sid in refs} == {session_id(ref) for ref in refs.values()}
+
+
 def test_two_people_s_copies_of_one_session_are_two_conversations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2087,6 +2139,15 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
     def line(target: str, project: str | None, second: int) -> AnnotationEvent:
         return AnnotationEvent.placing(target, project, at=f"2026-05-01T10:00:{second:02d}Z", by="ada")
 
+    told()
+    where = {
+        name: (get_conversation_detail(index, session_id(ref)) or {})["conversation"] for name, ref in refs.items()
+    }
+    assert {name: tuple(conversation["ran_in"].values()) for name, conversation in where.items()} == {
+        "boss": ("/w/api", "github.com/org/api"),
+        "agent": (None, None),
+        "lone": ("/notes/x", None),
+    }
     api = {"repository": "github.com/org/api"}
     boss = {"conversation": session_id(refs["boss"])}
     assert told() == {
@@ -2118,12 +2179,69 @@ def test_a_conversation_says_which_project_it_is_in_and_why(tmp_path: Path, monk
     }
 
 
+def test_one_folder_of_two_repositories_and_what_would_go_with_a_rule(tmp_path: Path) -> None:
+    """A folder that was the checkout of one repository, and then of another. Each conversation says which it ran in,
+    and not which another one did; and what would move by a rule for that is told before, and moves."""
+    index, vault, said_in = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop"), tmp_path / "tags"
+    remotes = {"first": "one", "second": "two", "third": "two", "beside": None, "apart": "two", "inner": "three"}
+    remotes["silent"] = None  # its own log names no repository, and another's says which that folder is of
+    folders = {"apart": "/elsewhere/two", "inner": "/w/api/sub", "beside": "/w/api-notes", "silent": "/elsewhere/two"}
+    for hour, (name, remote) in enumerate(remotes.items()):
+        log = tmp_path / f"{name}.jsonl"
+        line = {"type": "user", "uuid": name, "cwd": folders.get(name, "/w/api"), "message": {"content": f"Ask {name}"}}
+        log.write_text(json.dumps(line | {"timestamp": f"2026-04-02T1{hour}:00:00Z"}) + "\n")
+        host = HostFacts(git_remote=f"git@git.test:me/{remote}.git") if remote else HostFacts()
+        capture_source(vault, claude_code.HARNESS, log, host_facts=host, force=True)
+    update_index(index_path=index, vault_dir=tmp_path / "vault", annotations_dir=said_in, build_atlas=False)
+    ids = {name: session_id(session_ref("claude_code", name)) for name in remotes}
+    to: dict[str, Any] = {"index_path": index, "annotations_dir": said_in, "device": "laptop", "actor": "me"}
+
+    def ran_in(name: str) -> dict[str, str | None]:
+        return (get_conversation_detail(index, ids[name]) or {})["conversation"]["ran_in"]
+
+    def projects() -> dict[str, str | None]:
+        rows = {row["id"]: row["project"] for row in list_conversations(index, n=0)["conversations"]}
+        return {name: rows[one] for name, one in ids.items()}
+
+    one, two = ({"folder": "/w/api", "repository": f"git.test/me/{name}"} for name in ("one", "two"))
+    assert {name: ran_in(name) for name in remotes} == {
+        "first": one,
+        "second": two,
+        "third": two,
+        "beside": {"folder": "/w/api-notes", "repository": None},
+        "apart": two | {"folder": "/elsewhere/two"},
+        "inner": {"folder": "/w/api/sub", "repository": "git.test/me/three"},
+        "silent": {"folder": "/elsewhere/two", "repository": None},
+    }
+    say_project(**to, project="mine", conversations=[ids["third"]])
+    places = {
+        repository_ref("git.test/me/two"): (4, {"second", "apart", "silent"}),
+        folder_ref("/w/api"): (4, {"first", "second", "inner"}),
+    }
+    for place, (ran, go) in places.items():
+        before, lines = projects(), read_annotations(said_in)
+        told = if_said_of(place, **to, project="team")
+        assert (told["changed"], told["moved"], told["ran"]) == (1, len(go), ran)
+        assert {row["project"]: row["conversations"] for row in told["from"]} == Counter(before[name] for name in go)
+        assert projects() == before and read_annotations(said_in) == lines
+        assert say_project(**to, project="team", places=[place])["moved"] == len(go)
+        after = projects()
+        assert {name for name in ids if after[name] != before[name]} == go and {after[name] for name in go} == {"team"}
+        again = if_said_of(place, **to, project="team")
+        assert (again["changed"], again["moved"], again["ran"]) == (0, 0, ran)
+        back = if_said_of(place, **to, project=None)
+        assert (back["changed"], back["moved"]) == (1, len(go))
+        assert say_project(**to, project=None, places=[place])["moved"] == len(go) and projects() == before
+
+
 @pytest.mark.parametrize("action", ["rename", "delete"])
 def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: Path, action: str) -> None:
     """After any line, or in the middle of one, on this machine or on another that heard of it by then, and whether or
-    not the index has read of it since. Until then each has the old name or the new one."""
+    not the index has read of it since. Until then each has the old name or the new one, but for one that the old name
+    was taken off: it has neither, whatever its project is tagged."""
     vault, tags, index = Vault(tmp_path / "vault", "laptop"), tmp_path / "tags", tmp_path / "index.db"
-    ids = {name: session_id(session_ref("claude_code", name)) for name in ("api-1", "api-2", "web-1", "web-2")}
+    names = ("api-1", "api-2", "api-let-off", "web-1", "web-2")
+    ids = {name: session_id(session_ref("claude_code", name)) for name in names}
     for name in ids:
         asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": f"/w/{name[:3]}", "gitBranch": "x"}
         log = tmp_path / f"{name}.jsonl"
@@ -2134,7 +2252,10 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
     rebuild_index(**where, build_atlas=False)
     for name in ("web-1", "web-2"):
         apply_tag_mutation(**who, device="laptop", action="apply", entity_id=ids[name], tags=["old"])
+    apply_tag_mutation(**who, device="laptop", action="apply", entity_id=ids["api-2"], tags=["new"])
+    apply_tag_mutation(**who, device="laptop", action="remove", entity_id=ids["api-2"], tags=["new"])
     tag_project(**who, device="laptop", project="api", tags=["old"])
+    apply_tag_mutation(**who, device="laptop", action="remove", entity_id=ids["api-let-off"], tags=["old"])
     log, before, before_said = tags / "laptop.jsonl", index.read_bytes(), (tags / "laptop.jsonl").read_bytes()
     change: dict[str, Any] = {"action": "delete", "tag_name": "old"}
     if action == "rename":
@@ -2146,10 +2267,13 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
 
     apply_tag_mutation(**who, device="laptop", **change)
     done = named()
-    assert done == dict.fromkeys(ids.values(), {"new"} if action == "rename" else set())
+    assert done == {
+        one: {"new"} if action == "rename" and name != "api-let-off" else set() for name, one in ids.items()
+    }
     after = log.read_bytes()
     ends = [n + 1 for n in range(len(before_said) - 1, len(after)) if after[n : n + 1] == b"\n"]
-    assert len(ends) == 4  # the project has one line, and each of the others
+    # The project has one line, and each of the others; and a rename one for each that said something of either name
+    assert len(ends) == (6 if action == "rename" else 4)
     for cut, device, was_read in itertools.product(
         {*ends, *(end + 30 for end in ends[:-1])}, ("laptop", "bench"), (0, 1)
     ):
@@ -2158,7 +2282,9 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
         log.write_bytes(after[:cut])
         if was_read:
             update_index(**where, build_atlas=False)
-            assert all(len(one) == 1 for one in named().values()) or action == "delete"
+            assert action == "delete" or {one: len(has) for one, has in named().items()} == {
+                one: len(has) for one, has in done.items()
+            }
         if was_read and cut == ends[-1]:
             with pytest.raises(FileNotFoundError):  # nothing is left to do
                 apply_tag_mutation(**who, device=device, **change)
@@ -2166,6 +2292,11 @@ def test_a_tag_change_that_was_cut_off_is_finished_by_the_same_change(tmp_path: 
             apply_tag_mutation(**who, device=device, **change)
         assert named() == done
         rebuild_index(**where, build_atlas=False)
+        assert named() == done
+
+    # It is let off for good, wherever it is
+    for project in ("web", None):
+        say_project(**who, device="laptop", project=project, conversations=[ids["api-let-off"]])
         assert named() == done
 
     # What came in since with the old name goes the same way. A tag that somebody set by itself is another.

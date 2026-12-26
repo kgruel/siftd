@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits, AtlasTime, DialSaid, DialLaid, Erased, May, Erasure, ProjectAt, ProjectSaid from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits, AtlasTime, DialSaid, DialLaid, AtlasNews, Erased, May, Erasure, ProjectAt, ProjectGoes, ProjectSaid from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, ListHead, listHead, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -318,6 +318,8 @@ component App
   state dial = -1
   state dialAsked = -1
   state dialTries = 0
+  // How many of the maps that came in another's place the view has taken.
+  state mapsSeen = 0
   // Time on the atlas (lib/atlas/time.ts). `tmode` is what has the strip: "hand" from a press to its release, "play", a
   // key's name until its span is written; "" is nothing. It moves the span `tfrom`..`tto`: by what `tx0` is on, to `tx`,
   // or as Play number `tplay` does. `tlift` is a filter that stands and is being moved: out of the sift until it is put back.
@@ -441,6 +443,8 @@ component App
   derive projectAsked = openId != "" and projectFor == openId and not gone
   derive projectRuns = pending(projecting) and projectSent == openId
   resource projectIs = projectAt(openId, projectAsks, projectDraft, may.signed) when projectAsked as shape ProjectAt else empty()
+  // siftd goes over all there is for this, so it comes after the question is open.
+  resource projectGo = projectGoes(openId, projectAsks, projectIs.place) when projectAsked and projectIs.id == openId and projectIs.ask == projectAsks and projectIs.place != "" as shape ProjectGoes else empty()
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
   derive refusal = match failure(pour) { case some(f) => f.code, case none => pour.trouble }
   derive signinAsked = failed(pour) and refusal == "signin"
@@ -471,6 +475,7 @@ component App
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, sifts, draft, aheed, (anamed ? arest : aheed), time.timeZone, dialAsked) when mapping as shape AtlasView else empty()
+  resource atlasNew = atlasNews(edition) when mapping and atlas.seq > 0 as shape AtlasNews else empty()
   resource dialLaid = atlasLaid(atlas.survey, dialTries) when mapping and dialTries > 0 and atlas.dial.on as shape DialLaid else empty()
   derive dialTo = dial >= 0 ? dial : atlas.dial.opens
   resource dialSaid = atlasDial(atlas.seq, dialTo) when mapping and atlas.dial.on as shape DialSaid else empty()
@@ -719,6 +724,7 @@ component App
   action takeThem
     sel = -1
     takeNews()
+    refresh script
     toTop()
   action keepCount
     counted = sieve.total
@@ -1422,7 +1428,7 @@ component App
       focus("project-ask")
       projectTyping = false
       projectSent = openId
-      send projecting = sayProject(openId, projectAsks, name, about)
+      send projecting = sayProject(openId, projectAsks, name, about, projectIs.place)
   action afterProject
     if projectTold.error == "" and projectFor == projectTold.id
       projectFor = ""
@@ -1444,6 +1450,14 @@ component App
     every(4000, atlasAsk)
   action atlasAsk
     refresh atlas
+  // siftd draws the map again in its own time, after a project was said or once enough has come in. It is asked for as
+  // the list of that index is shown, and a filter that goes by the map with it.
+  task atlasComes when mapping and atlasNew.came > mapsSeen key=atlasNew.came
+    after(1, atlasTake)
+  action atlasTake
+    mapsSeen = atlasNew.came
+    refresh atlas
+    refresh sieve
   task atlasSettles when mapping and (acx != avx or acy != avy or azc != avz) key=`${acx}|${acy}|${azc}|${aw}|${ah}`
     after(180, atlasSettle)
   action atlasSettle
@@ -2013,7 +2027,7 @@ component App
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         Reader(script=script, cover=cover, id=openId, missing=(gone or failed(script)), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, tagging=tagging, openTag=openTag, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, may=may, asking=eraseAsked, erasure=erasure, asks=eraseAsks, told=(erased.id == openId and eraseSentAt == eraseAsks), erasing=eraseRuns, erased=erased, gone=gone, why=why, askErase=askErase, keepIt=keepIt, eraseIt=eraseIt, editWhy=editWhy, whyOn=whyOn, whyOff=whyOff, projectAsking=projectAsked, projectIs=projectIs, projectAsks=projectAsks, projectDraft=projectDraft, projectRuns=projectRuns, projectTold=projectTold, askProject=askProject, leaveProject=leaveProject, editProject=editProject, projectOn=projectOn, projectOff=projectOff, pickProject=pickProject, sayProjectOf=sayProjectOf, takeProjectBack=takeProjectBack,
+                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, may=may, asking=eraseAsked, erasure=erasure, asks=eraseAsks, told=(erased.id == openId and eraseSentAt == eraseAsks), erasing=eraseRuns, erased=erased, gone=gone, why=why, askErase=askErase, keepIt=keepIt, eraseIt=eraseIt, editWhy=editWhy, whyOn=whyOn, whyOff=whyOff, projectAsking=projectAsked, projectIs=projectIs, projectGo=projectGo, projectAsks=projectAsks, projectDraft=projectDraft, projectRuns=projectRuns, projectTold=projectTold, askProject=askProject, leaveProject=leaveProject, editProject=editProject, projectOn=projectOn, projectOff=projectOff, pickProject=pickProject, sayProjectOf=sayProjectOf, takeProjectBack=takeProjectBack,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, tucked=tucked, across=855, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                           XRay(open=(xrayOpen and not gone), script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
@@ -2237,7 +2251,7 @@ component App
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
                     Reader(script=script, cover=cover, id=openId, missing=(gone or failed(script)), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, tagging=tagging, openTag=openTag, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, may=may, asking=eraseAsked, erasure=erasure, asks=eraseAsks, told=(erased.id == openId and eraseSentAt == eraseAsks), erasing=eraseRuns, erased=erased, gone=gone, why=why, askErase=askErase, keepIt=keepIt, eraseIt=eraseIt, editWhy=editWhy, whyOn=whyOn, whyOff=whyOff, projectAsking=projectAsked, projectIs=projectIs, projectAsks=projectAsks, projectDraft=projectDraft, projectRuns=projectRuns, projectTold=projectTold, askProject=askProject, leaveProject=leaveProject, editProject=editProject, projectOn=projectOn, projectOff=projectOff, pickProject=pickProject, sayProjectOf=sayProjectOf, takeProjectBack=takeProjectBack, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
+                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, may=may, asking=eraseAsked, erasure=erasure, asks=eraseAsks, told=(erased.id == openId and eraseSentAt == eraseAsks), erasing=eraseRuns, erased=erased, gone=gone, why=why, askErase=askErase, keepIt=keepIt, eraseIt=eraseIt, editWhy=editWhy, whyOn=whyOn, whyOff=whyOff, projectAsking=projectAsked, projectIs=projectIs, projectGo=projectGo, projectAsks=projectAsks, projectDraft=projectDraft, projectRuns=projectRuns, projectTold=projectTold, askProject=askProject, leaveProject=leaveProject, editProject=editProject, projectOn=projectOn, projectOff=projectOff, pickProject=pickProject, sayProjectOf=sayProjectOf, takeProjectBack=takeProjectBack, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers=papers, tucked=tucked, across=(viewport.width - 58), files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping
                   column padding="32px 16px" flex=1 testId="atlas-narrow"

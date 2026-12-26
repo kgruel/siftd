@@ -3,7 +3,7 @@
 
 Scope: models under the models.dev providers ``anthropic``, ``openai`` and
 ``google`` whose ``cost`` has numeric ``input`` and ``output``, not both zero. Each upstream id is
-canonicalized with ``siftd.model_names.parse_model_name`` (the function ingest uses),
+canonicalized with ``siftd.index._rules.parse_model_name`` (the function ingest uses),
 so dated aliases and ``-preview`` ids land on the name responses are stored under.
 
 Ownership, per ``(model, provider)`` entry in the file:
@@ -22,7 +22,7 @@ The file is split at a marker line. Everything above it is hand-written header
 documentation and is preserved; everything below it is regenerated, grouped by
 provider, sorted by model. Verbatim entries keep their own leading comments and body
 text; the regenerated section headers are the only lines the sync drops. Stdlib plus
-``siftd.model_names`` only.
+``siftd.index._rules`` only.
 
 Exit codes: 0 ok; 1 with ``--check`` when the file would change; 2 on error
 (fetch or parse failure, alias collapse conflict, missing marker line).
@@ -45,7 +45,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from siftd.model_names import parse_model_name
+from siftd.index._rules import parse_model_name
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TARGET = REPO_ROOT / "src" / "siftd" / "data" / "pricing.toml"
@@ -113,7 +113,7 @@ def _upstream_from_model(provider: str, model_id: str, model: dict) -> Upstream 
     return Upstream(
         id=model_id,
         provider=provider,
-        canonical=parse_model_name(model_id)["name"],
+        canonical=parse_model_name(model_id)[0] or model_id,
         prices=(
             float(inp),
             float(out),

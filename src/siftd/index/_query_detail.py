@@ -30,7 +30,7 @@ from siftd.index._rules import (
     unrecorded_file_note,
 )
 from siftd.index.lineage import SPAWNS, SentAgent, SpawnCall, agents_named, agents_started
-from siftd.index.placing import came_from, project_fields, tags_of_project
+from siftd.index.placing import came_from, project_fields, ran_in, tags_of_project
 from siftd.index.projects import Placed
 from siftd.index.schema import open_staging_index
 
@@ -421,6 +421,7 @@ def build_conversation_detail(
             str(session_row["canonical_ref"]),
             account=session_row["owner"],
         ),
+        "ran_in": ran_in(session_row),
         **({"owner": session_row["owner"]} if session_row["owner"] is not None else {}),
         **came_from(session_row),
         "model": session_row["model"],

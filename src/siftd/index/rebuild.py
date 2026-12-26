@@ -30,15 +30,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
-from ftsvec import Chunk, Embedder, EmbedderUnavailable, SchemaMismatch, Unit, VectorStore
+from ftsvec import Chunk, Embedder, EmbedderUnavailable, Role, SchemaMismatch, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
-from siftd.capture.vault import last_kept
+from siftd.capture.vault import erasures_told, last_kept
 from siftd.config import device_name
-from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
+from siftd.ids import canonical_sid, imported_ref, session_id, session_ref, tag_from_old
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import (
@@ -48,6 +48,7 @@ from siftd.index._db import (
     file_identity,
     is_sqlite_busy,
     leave_a_newer,
+    read_index_meta,
     ro_connection,
 )
 from siftd.index._query_stats import UnreadLog, unread_logs
@@ -98,6 +99,7 @@ from siftd.index.tags import (
 from siftd.legacy import reader as legacy_reader
 from siftd.paths import account_dirs, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
+from siftd.progress import Step, each, nobody
 
 if TYPE_CHECKING:
     from siftd.legacy.reader import LegacySession, LegacyVectors
@@ -199,6 +201,71 @@ def anew_when_overtaken[Make: Callable[..., RebuildResult]](make: Make) -> Make:
         raise IndexBusyError("the index was changed each time it had been made anew, and stands as it was left")
 
     return cast("Make", whole)
+
+
+#: The key of ``index_meta`` that says up to where (:func:`erasures_told`) nothing is left of what was erased.
+ERASED_UP_TO = "erased_up_to"
+
+
+def told_to_erase(vault_dir: Path | None, accounts_dir: Path | None) -> str:
+    """What :data:`ERASED_UP_TO` would say if nothing were left now."""
+    accounts = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
+    vaults = [vault_dir, *(account_dirs(accounts_dir, account)[0] for account in accounts if accounts_dir)]
+    return str(erasures_told(vault for vault in vaults if vault is not None))
+
+
+@dataclass(frozen=True)
+class _Named:
+    """Stands for whoever made the vectors of a space, of which the store wants to know nothing but the name."""
+
+    identity: str
+
+    def embed(self, texts: Sequence[str], role: Role) -> np.ndarray:
+        raise NotImplementedError
+
+
+def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> Make:
+    """Have nothing left, once ``make`` is done, of the texts that were erased before it began: not among the words
+    that the search tables strike out and keep, and no vector made of such a text, whoever made it.
+
+    The vectors are one store for this index and those before it, so what no text in this one has goes. Where that
+    cannot be had now, the next update sees to it, and until then ``siftd doctor`` says so.
+    """
+
+    @functools.wraps(make)
+    def whole(*, stands_at: Path | None = None, **inputs: Any) -> RebuildResult:
+        if stands_at is not None:  # A rebuild has it brought up to date, and comes by here itself.
+            return make(stands_at=stands_at, **inputs)
+        told = told_to_erase(inputs.get("vault_dir"), inputs.get("accounts_dir"))
+        result = make(**inputs)
+        with contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError):
+            _forget_what_was_erased(inputs["index_path"], inputs.get("vectors_dir"), told)
+        return result
+
+    return cast("Make", whole)
+
+
+def _forget_what_was_erased(index_path: Path, vectors_dir: Path | None, told: str) -> None:
+    with ro_connection(index_path) as conn:
+        meta = read_index_meta(conn)
+    if meta.get(ERASED_UP_TO, "0") == told:
+        return
+    with (
+        idx_schema.index_write_lock(index_path),
+        contextlib.closing(idx_schema.open_index_rw(index_path, ensure_schema=False)) as conn,
+    ):
+        index = SearchIndex(conn)
+        for space in sorted(vectors_dir.glob("*/space.sqlite")) if vectors_dir is not None else ():
+            with contextlib.closing(idx_schema.open_index_ro(space)) as named:
+                (identity,) = named.execute("SELECT value FROM meta WHERE key = 'identity'").fetchone()
+            store = VectorStore(space.parent.parent, _Named(identity))
+            for gone in store.holders() - {index.holder}:  # an index that was made anew since
+                store.forget(gone)
+            if store.compact(index) and store.space == meta.get("vectors_space"):
+                index.embed_missing(store, max_texts=0)  # says anew which are whose, and has none made
+        conn.execute("INSERT INTO searchidx_fts (searchidx_fts) VALUES ('optimize')")
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (ERASED_UP_TO, told))
+        conn.commit()
 
 
 def count_not_recognized(conn: sqlite3.Connection) -> int:
@@ -434,7 +501,7 @@ def _read_vault(
     untold, went_on = scan.untold(), scan.went_on()
     erased_as_imported: set[str] = set()
     # What is known of a log goes once it is read: of all of them together it is more than what is kept.
-    reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name)
+    reads = reader.read((scan.logs.pop(key) for key in keys), pricing, account=account.name, of=len(keys))
     for key, read in zip(keys, reads, strict=True):
         refs = [said.ref for said in read.old_names]
         account.old_names += read.old_names
@@ -484,13 +551,9 @@ def _read_legacy_session(
             account.old_remotes[cref] = min(remote, account.old_remotes.get(cref, remote))
         if ls.derived_tags:
             account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)
-    for lt in ls.user_tags:
-        if tag_name := lt.name.strip():
-            ts = safe_utc_z(lt.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
-            with contextlib.suppress(ValueError):
-                account.legacy_tags.append(
-                    AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy")
-                )
+    for tag in ls.user_tags:
+        at = safe_utc_z(tag.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
+        account.legacy_tags.append(AnnotationEvent(cref, tag_from_old(tag.name), "present", at, "legacy"))
     if is_taken:
         at = (None, str(legacy_db))
         stage.upsert(account, fold_old_conversation(ls, pricing, ref=cref, kind="legacy", at=at, account=account.name))
@@ -576,12 +639,13 @@ def _put_old_names(conn: sqlite3.Connection, account: AccountBuild, *, device: s
     )
 
 
-def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex) -> None:
+def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex, step: Step) -> None:
+    (count,) = conn.execute("SELECT COUNT(*) FROM stage_scratch._stage_search").fetchone()
     cur = conn.execute(
         "SELECT session_id, units_json, chunks_json FROM stage_scratch._stage_search ORDER BY session_id"
     )
     try:
-        while (row := cur.fetchone()) is not None:
+        for row in each(cur, step, "making the search index", of=count):
             sid, units_raw, chunks_raw = str(row[0]), str(row[1]), str(row[2])
             units = [Unit(anchor=a, text=t) for a, t in json.loads(units_raw)]
             chunks = [Chunk(text=t, anchors=tuple(ancs), kind=k) for t, ancs, k in json.loads(chunks_raw)]
@@ -930,6 +994,7 @@ def _swap_once_told(
     return replace(told[-1], index_path=index_path, vectors_embedded=sum(done.vectors_embedded for done in told))
 
 
+@forgets_what_was_erased
 @anew_when_overtaken
 @without_unreadable_accounts
 def rebuild_index(
@@ -947,6 +1012,7 @@ def rebuild_index(
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
     over_newer: bool = False,
+    step: Step = nobody,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically. Every log is read anew, also one
     that could not be before.
@@ -966,7 +1032,7 @@ def rebuild_index(
     up to date before it takes its place (:func:`_swap_once_told`).
 
     An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
-    meanwhile; unless a person asked for this one, ``over_newer``.
+    meanwhile; unless a person asked for this one, ``over_newer``. ``step`` is told how far it is.
     """
     known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     pricing_entries = load_pricing_reference()
@@ -1015,7 +1081,7 @@ def rebuild_index(
 
         # Phase 1: stream every vault, then the legacy sessions, into staging.
         folders = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
-        with LogReader(folder) as reader:
+        with LogReader(folder, step) as reader:
             for name in (None, *(name for name in folders if name not in left_out)):
                 try:
                     scan = look_over(name, store_dirs(name, own=own, accounts_dir=accounts_dir), server=server)
@@ -1024,8 +1090,8 @@ def rebuild_index(
                 else:
                     _read_vault(stage, account_of(name), scan, reader, pricing, server=server, today=today)
         inc_state_valid = True
-        if legacy_db is not None:
-            for ls in legacy_reader.read_legacy_db(legacy_db):
+        if legacy_db is not None and legacy_db.is_file():
+            for ls in each(legacy_reader.read_legacy_db(legacy_db), step, "reading siftd.db"):
                 # Whose a conversation is matters only to a server with accounts; one of nobody's is the server's own.
                 whose = sorted({owner for owner in ls.owners if owner}) if accounts_dir is not None else []
                 for name in (name for name in whose or [None] if name not in left_out):
@@ -1050,18 +1116,22 @@ def rebuild_index(
 
         # Phase 3: build FTS search index from scratch, then detach and unlink the scratch DB.
         search_idx = SearchIndex(staged_conn)
-        _populate_search_index(staged_conn, search_idx)
+        _populate_search_index(staged_conn, search_idx, step)
         stage.detach_scratch()
 
         # Phase 4: take over the old release's vectors, embed the rest, compute atlas cache, and write index_meta.
         making: Making | None = None
         if embed_new and vectors_dir is not None and embedder is not None:
-            making = Making(VectorStore(vectors_dir, embedder))
+            making = Making(VectorStore(vectors_dir, embedder), step=step)
             old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
             if old_release and legacy_vectors is not None:
                 take_over_vectors(staged_conn, making, legacy_vectors)
             for texts in _texts_of(staged_conn):
+                making.expect(texts)
+            for texts in _texts_of(staged_conn):
                 making.make(texts)
+        if build_atlas and embedder is not None:
+            step("drawing the atlas", 0, 0)
         sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status = finalize_meta_and_vectors(
             staged_conn,
             search_idx,

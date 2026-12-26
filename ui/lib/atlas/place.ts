@@ -6,7 +6,7 @@ import { datesSaid, dollars, group } from '../format';
 import { sharesOf } from '../sift';
 import { harnessName } from '../table';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from '../type';
-import { type AtlasData } from './data';
+import type { AtlasData } from './data';
 
 type AtlasView = Result<'atlasView'>;
 type Share = AtlasView['labs'][number];

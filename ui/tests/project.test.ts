@@ -1,39 +1,38 @@
 import { expect, test } from 'bun:test';
 import { makeProject, type Deps } from '../lib/project';
-import { addressOf } from '../lib/folders';
-import { configure, corpusNow, pourNews, Refusal, renewCorpus, seedCorpus } from '../lib/corpus';
+import { corpusNow, pourNews, renewCorpus, seedCorpus } from '../lib/corpus';
+import { configure, Refusal } from '../lib/http';
 import { encodeRows } from '../tools/columns';
 import { conv, wireRow } from './fixtures';
 
-const SIFTD = 'git@github.com:ada/siftd.git';
-// Newest first, as the list is.
+// Newest first, as the list is. A row's remote is its folder's now: nothing here goes by it.
 const ALL = [
-  conv({ id: 'a', workspace: '/w/siftd', name: 'siftd', remote: SIFTD }), conv({ id: 'a1', workspace: '/w/siftd', name: 'siftd', remote: SIFTD, parent: 'a', kin: 'subagent' }),
-  conv({ id: 'a2', workspace: '/w/siftd', name: 'siftd', remote: SIFTD, parent: 'a1', kin: 'subagent' }), conv({ id: 'f', workspace: '/w/siftd', name: 'siftd', remote: SIFTD, parent: 'a', kin: 'fork' }),
-  conv({ id: 'tree', workspace: '/w/.worktrees/siftd/x', name: 'siftd', remote: 'https://github.com/ada/siftd' }),
+  conv({ id: 'a', workspace: '/w/siftd', name: 'siftd', remote: 'git@github.com:ada/other.git' }), conv({ id: 'a1', workspace: '/w/siftd', name: 'siftd', parent: 'a', kin: 'subagent' }),
+  conv({ id: 'a2', workspace: '/w/siftd', name: 'siftd', parent: 'a1', kin: 'subagent' }), conv({ id: 'f', workspace: '/w/siftd', name: 'siftd', parent: 'a', kin: 'fork' }),
+  // The fork's own agent goes with the fork.
+  conv({ id: 'f1', workspace: '', name: '', parent: 'f', kin: 'subagent' }),
   conv({ id: 'n', workspace: '/home/ada/.config', name: '' }), conv({ id: 'n2', workspace: '/home/ada/.config/nvim', name: 'nvim' }), conv({ id: 'n3', workspace: '/home/ada/.config/fish', name: 'dots' }),
   conv({ id: 'n4', workspace: '/home/ada/.configure', name: 'configure' }), conv({ id: 'b', workspace: '/home/ada/.config', name: 'home', owner: 'bob' }),
-  conv({ id: 'none', workspace: '', name: '' }), conv({ id: 'last', workspace: '/w/siftd-tools', name: 'siftd-tools' }), conv({ id: 'mine', workspace: '/w/mysiftd', name: 'mysiftd' }),
+  conv({ id: 'last', workspace: '/w/siftd-tools', name: 'siftd-tools' }), conv({ id: 'mine', workspace: '/w/mysiftd', name: 'mysiftd' }),
 ];
-const REPOSITORY = { project: 'siftd', project_by: 'repository', project_from: { folder: '/w/siftd' } };
+const REPOSITORY = { project: 'siftd', project_by: 'repository', project_from: { folder: '/w/siftd' }, ran_in: { folder: '/w/siftd', repository: 'github.com/ada/siftd' } };
 
 function setup(answers: Record<string, unknown> = {}, reply: unknown = { moved: 1 }) {
   const posts: [string, unknown][] = [], renewed: string[] = [];
   const deps: Deps = {
     postJson: async <T>(path: string, body: unknown) => { posts.push([path, body]); if (reply instanceof Error) throw reply; return reply as T; },
-    findConversation: async (id) => ALL.find((c) => c.id === id), all: () => ALL,
-    read: async (id) => answers[id] ?? { project: ALL.find((c) => c.id === id)?.name || null, project_by: null },
+    all: () => ALL,
+    read: async (id) => { const c = ALL.find((x) => x.id === id); return answers[id] ?? { project: c?.name || null, project_by: null, ran_in: { folder: c?.workspace || null, repository: null }, ...(c?.owner ? { owner: c.owner } : {}) }; },
     renew: async (id) => { renewed.push(id); },
   };
-  const made = makeProject(deps);
-  return { at: async (id: string, draft = '', signed = false) => made.projectAt([id, 1, draft, signed]), say: async (id: string, name: string, about = 'it') => made.sayProject([id, 1, name, about]), posts, renewed };
+  const made = makeProject(deps), at = async (id: string, draft = '', signed = false) => made.projectAt([id, 1, draft, signed]);
+  return {
+    at, posts, renewed,
+    goes: async (id: string) => { return made.projectGoes([id, 1, (await at(id)).place]); },
+    // As the view does: of the place it shows.
+    say: async (id: string, name: string, about = 'it') => made.sayProject([id, 1, name, about, (await at(id)).place]),
+  };
 }
-
-test('a git remote is one address, whichever way it is written, and a path is none', () => {
-  for (const remote of ['git@github.com:ada/siftd.git', 'ssh://git@github.com:22/ada/siftd', 'https://token@GitHub.com/Ada/siftd/', 'github.com/ada/siftd', 'https://github.com/ada/siftd.git'])
-    expect(addressOf(remote)).toBe('github.com/ada/siftd');
-  for (const remote of ['', '/srv/siftd.git', '../siftd', '~/siftd', 'file:///srv/siftd']) expect(addressOf(remote)).toBe('');
-});
 
 test('where it is, by what that is known, and what goes with it', async () => {
   const { at } = setup({ a: REPOSITORY });
@@ -41,29 +40,47 @@ test('where it is, by what that is known, and what goes with it', async () => {
   expect(await at('n')).toMatchObject({ project: '', known: 'In no project that siftd knows of.', agents: 0 });
 });
 
-test('the place is its repository, with every other checkout of it; else its folder with those below it, and none beside it', async () => {
-  const { at } = setup({ a: REPOSITORY });
-  expect(await at('a')).toMatchObject({ place: 'github.com/ada/siftd', ran: 5, away: 0 });
-  expect(await at('n')).toMatchObject({ place: '/home/ada/.config', ran: 3, away: 2, others: '2 other projects' });
-  expect(await at('n2')).toMatchObject({ place: '/home/ada/.config/nvim', ran: 1, away: 0 });
-  expect(await at('none')).toMatchObject({ place: '', ran: 0 });
+test('the place is the repository it ran in itself, whatever its folder is of now; else its folder', async () => {
+  const { at } = setup({ a: REPOSITORY, a1: { ...REPOSITORY, ran_in: { folder: '/w/siftd', repository: 'example.com' } }, a2: { project: null } });
+  expect((await at('a')).place).toBe('github.com/ada/siftd');
+  expect((await at('n')).place).toBe('/home/ada/.config');
+  // A host alone is no repository's address: a rule for it would take all that is there.
+  expect((await at('a1')).place).toBe('/w/siftd');
+  expect([(await at('a2')).place, (await at('f1')).place]).toEqual(['', '']);
 });
 
-test('what somebody else ran there is no part of it, and where nobody signs in nothing is said of their places', async () => {
+test('where nobody signs in nothing is said of the places of one that somebody is recorded for', async () => {
   const { at } = setup();
-  expect(await at('b', '', true)).toMatchObject({ place: '/home/ada/.config', ran: 1, away: 0 });
-  expect(await at('b')).toMatchObject({ place: '', ran: 0 });
+  expect([(await at('b', '', true)).place, (await at('b')).place]).toEqual(['/home/ada/.config', '']);
 });
 
 test('a rule is of the place it names, and is what one takes back; of an agent\'s that is said of its sender nothing is', async () => {
   const { at } = setup({
-    a: { project: 'work', project_by: 'said' }, a1: { project: 'work', project_by: 'said', project_from: { conversation: 'a' } },
-    n2: { project: 'dots', project_by: 'place', project_from: { folder: '/home/ada/.config' } }, tree: { project: 'work', project_by: 'place', project_from: { repository: 'github.com/ada' } },
+    a: { ...REPOSITORY, project: 'work', project_by: 'said', project_from: undefined }, a1: { project: 'work', project_by: 'said', project_from: { conversation: 'a' } },
+    n2: { project: 'dots', project_by: 'place', project_from: { folder: '/home/ada/.config' }, ran_in: { folder: '/home/ada/.config/nvim', repository: 'git.test/me/nvim' } },
+    n3: { ...REPOSITORY, project: 'work', project_by: 'place', project_from: { repository: 'github.com' } },
   });
-  expect(await at('a')).toMatchObject({ back: 'it', away: 5, others: 'siftd' });
+  expect(await at('a')).toMatchObject({ back: 'it', place: 'github.com/ada/siftd' });
   expect(await at('a1')).toMatchObject({ back: '', known: 'Somebody said so of the conversation that sent it.' });
-  expect(await at('n2')).toMatchObject({ back: 'place', place: '/home/ada/.config', ran: 3 });
-  expect(await at('tree')).toMatchObject({ back: 'place', place: 'github.com/ada', ran: 5 });
+  expect(await at('n2')).toMatchObject({ back: 'place', place: '/home/ada/.config' });
+  expect(await at('n3')).toMatchObject({ back: 'place', place: 'github.com' });
+});
+
+test('siftd says how many ran there and would go, asked of a project that nobody has, and nothing is said by that', async () => {
+  const goes = async (id: string, from: [string | null, number][], ran: number, answers = {}) => {
+    const reply = { ran, moved: from.reduce((n, [, m]) => n + m, 0), from: from.map(([project, conversations]) => ({ project, conversations })), dry_run: true };
+    const page = setup(answers, reply), { ask, id: of, place, ...told } = await page.goes(id);
+    expect([ask, of, page.renewed]).toEqual([1, id, []]);
+    return [page.posts, told];
+  };
+  expect(await goes('a', [['siftd', 3], [null, 2], ['work', 1]], 6, { a: REPOSITORY })).toEqual([[['/api/v1/projects/places', { repository: 'github.com/ada/siftd', project: 'somewhere new', dry_run: true }]], { known: true, ran: 6, go: 6, away: 1, others: 'work' }]);
+  expect((await goes('n', [['nvim', 4], ['dots', 3]], 9))[1]).toEqual({ known: true, ran: 9, go: 7, away: 7, others: '2 other projects' });
+  expect((await goes('n', [[null, 1]], 1))[1]).toEqual({ known: true, ran: 1, go: 1, away: 0, others: '0 other projects' });
+  // A project may have that very name: those of it would not move, and be missing from the count.
+  ALL.push(conv({ id: 'odd', name: 'somewhere new' }));
+  try { expect((await goes('n', [], 1))[0]).toMatchObject([['/api/v1/projects/places', { project: 'somewhere new yet' }]]); } finally { ALL.pop(); }
+  // One that refuses, or does not answer, is not one that says there is none.
+  expect(await setup({}, new Refusal('no', 403)).goes('n')).toMatchObject({ known: false, ran: 0, go: 0 });
 });
 
 test('it offers the projects last worked in, then those that begin as what is typed, then those that have it in them', async () => {
@@ -83,12 +100,12 @@ test('said of it, or of all that ran where it did; and everything read before is
     ['/api/v1/projects/conversations', { conversations: ['n'], project: null }],
   ]);
   expect(renewed).toEqual(['a', 'a', 'n', 'n', 'n']);
-  expect((await say('none', 'dots', 'place')).error).toBe('Nothing was said: siftd does not know where it ran.');
+  expect((await say('f1', 'dots', 'place')).error).toBe('Nothing was said: siftd does not know where it ran.');
   expect(posts).toHaveLength(5);
 });
 
 test('what is so now is told, with how many moved and where this one is', async () => {
-  const told = async (id: string, name: string, about: string, moved: number, now: string | null) => (await setup({ [id]: { project: now } }, { moved }).say(id, name, about)).said;
+  const told = async (id: string, name: string, about: string, moved: number, now: string | null) => (await setup({ [id]: { project: now, ran_in: { folder: '/w/x', repository: null } } }, { moved }).say(id, name, about)).said;
   expect(await told('a', 'home', 'it', 1, 'home')).toBe('It is in home now.');
   expect(await told('a', 'home', 'it', 3, 'home')).toBe('It is in home now, and 2 others moved with it.');
   expect(await told('a', 'siftd', 'it', 0, 'siftd')).toBe('It is in siftd, as you say.');

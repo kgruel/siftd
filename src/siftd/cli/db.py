@@ -13,10 +13,12 @@ from faceplate import Remainder
 from rawcask import VaultError
 
 from siftd.capture.exchange import Diverged, source_of
+from siftd.cli.progress import Line
+from siftd.config import lacks_a_name
 from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
-from siftd.surface.importing import OldImport, import_old_database
+from siftd.surface.importing import CannotImport, OldImport, import_old_database
 from siftd.surface.ops import CallContext
 from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
@@ -36,23 +38,25 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         help="Copy the captured logs, the tags, what others pushed and the old database into a folder",
         description=(
             "Copy the captured logs, the tags and the database of siftd 0.17 and earlier into a folder, while siftd "
-            "keeps running; on a server also everything people pushed to it, each account by itself. Run it again with "
-            "the same folder to add what is new; text erased since then leaves the backup too. One that was cut off is "
-            "finished by the next, and a second one into the same folder at the same time is refused. If the logs or "
-            "tags of this machine's own, or of an account, are damaged, none of that store is copied and the backup "
-            "keeps what it had of it. If a piece of text is missing or damaged in the vault and in the backup, "
+            "keeps running; on a server also everything people pushed to it, each account by itself. Run it again with"
+            " the same folder to add what is new; text erased since then leaves the backup too. One that was cut off "
+            "is finished by the next, and a second one into the same folder at the same time is refused. If the logs "
+            "or tags of this machine's own, or of an account, are damaged, none of that store is copied and the backup"
+            " keeps what it had of it. If a piece of text is missing or damaged in the vault and in the backup, "
             "everything else is copied. Either way the command names what is not whole, and fails. What was copied "
             "before is held against the vault by its size, and what was cut short is copied again; --verify reads all "
             "of it. If the vault, the tags or the accounts are gone altogether, as when a disk is not mounted, the "
-            "backup keeps them and the command fails. The search index and the embeddings are not copied: `siftd "
-            "rebuild` makes them again, also from the backup as it lies there (--vault FOLDER/vault, and so on). Nor "
-            "are config.toml, pricing.toml and what you are signed in to: keep a copy of your own of these two files, "
-            "and sign in again. To restore, copy vault/, annotations/, accounts/ and siftd.db, as many of them as the "
-            "backup has, back to siftd's data folder and run `siftd rebuild`. If siftd has been used on that machine "
-            "since, move away what it has there first: a copy laid over it would take the place of newer logs and "
-            "tags. If the machine pushes to a server, run `siftd db pull NAME` next, before `siftd ingest` or `siftd "
-            "serve` takes in logs: what it captures anew, the server has as something else. To restore one account, "
-            "copy its folder back into accounts/ and run `siftd ingest`."
+            "backup keeps them and the command fails. The search index and the vectors for search by meaning are not "
+            "copied: `siftd rebuild` makes them again, also from the backup as it lies there (--vault FOLDER/vault, "
+            "and so on). To make all vectors again can take an hour or more on this machine, or costs what a provider "
+            "asks for: to spare that, copy vectors/ from siftd's data folder too, while no siftd runs. Not copied "
+            "either are config.toml, pricing.toml and what you are signed in to: keep a copy of your own of these two "
+            "files, and sign in again. To restore, copy vault/, annotations/, accounts/ and siftd.db, as many of them "
+            "as the backup has, back to siftd's data folder and run `siftd rebuild`. If siftd has been used on that "
+            "machine since, move away what it has there first: a copy laid over it would take the place of newer logs "
+            "and tags. If the machine pushes to a server, run `siftd db pull NAME` next, before `siftd ingest` or "
+            "`siftd serve` takes in logs: what it captures anew, the server has as something else. To restore one "
+            "account, copy its folder back into accounts/ and run `siftd ingest`."
         ),
         parents=[shared],
     )
@@ -96,7 +100,8 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "read. What was imported already is not imported again: where an import was cut off, run `siftd ingest` "
             "and then import again. When the command says that siftd no longer needs siftd.db, delete the file or put "
             "it away; until you do, it still holds the text of conversations you erase. What siftd has no use for any "
-            "more stays in there: which searches were run, pins, and tags on folders and single exchanges."
+            "more stays in there: which searches were run, pins, tags on folders and single exchanges, and the ids "
+            "that 0.17 gave to single messages."
         ),
         parents=[shared],
     )
@@ -115,7 +120,7 @@ class _Done:
     whole: bool = True
 
 
-def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+def run(ns: argparse.Namespace, ctx: CallContext, line: Line, *, stdout: TextIO, stderr: TextIO) -> int:
     command, what = {
         "backup": (_back_up, lambda: f"backup to {Path(ns.folder).expanduser().absolute()}"),
         "import": (_import, lambda: "import"),
@@ -124,9 +129,10 @@ def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: Tex
     }[ns.db_command]
     try:
         if getattr(ns, "dry_run", False):
-            done = command(ns, ctx)
+            with line:
+                done = command(ns, ctx)
         else:
-            with journal.run(what(), ctx.index_path) as this:
+            with line, journal.run(what(), ctx.index_path) as this:
                 done = command(ns, ctx)
                 this.did(done.answer, (*done.warnings, *done.errors), whole=done.whole)
     except (RemoteError, VaultError, IndexUnavailableError, IndexBusyError, OSError, ValueError) as exc:
@@ -162,6 +168,8 @@ def _not_one_history(remote: str, ctx: CallContext) -> str:
 
 
 def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    if unnamed := lacks_a_name(ns.device, path=ctx.config_path):
+        raise CannotImport(unnamed)
     done = import_old_database(ctx, dry_run=ns.dry_run)
     stay = [
         Remainder(

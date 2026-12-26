@@ -17,7 +17,7 @@ from litestar.response import Response
 
 from siftd.ids import folder_ref, repository_ref
 from siftd.index.query import AmbiguousPrefixError, list_projects
-from siftd.index.tagmut import say_project, tag_project
+from siftd.index.tagmut import if_said_of, say_project, tag_project
 from siftd.serve.auth import Access, actor_identity, owner_filter
 from siftd.surface import journal
 
@@ -106,21 +106,20 @@ async def project_places_route(
     request: Request, stores: dict[str, Any], pushed: Callable[[], None]
 ) -> dict[str, Any] | Response:
     """``{"folder": PATH, "project": NAME or null}``, or with ``"repository": ADDRESS``: said of every conversation of
-    theirs that ran there or below it, now and later."""
+    theirs that ran there or below it, now and later. With ``"dry_run": true`` nothing is said, and the answer is how
+    many would move, from which projects, and how many ran there."""
     only_of = owner_filter(request, Access.PROJECT)
     body = await _body(request)
     folder, repository = body.get("folder"), body.get("repository")
     if isinstance(folder, str) == isinstance(repository, str):
         raise ValueError("name a folder or a repository, one of them")
-    say = partial(
-        say_project,
-        **stores,
-        actor=actor_identity(request),
-        project=_project(body),
-        places=[folder_ref(folder) if isinstance(folder, str) else repository_ref(str(repository))],
-        only_of=only_of,
-    )
-    return await _said(say, pushed)
+    if not isinstance(dry_run := body.get("dry_run", False), bool):
+        raise ValueError("dry_run must be true or false")
+    place = folder_ref(folder) if isinstance(folder, str) else repository_ref(str(repository))
+    said: dict[str, Any] = {**stores, "actor": actor_identity(request), "project": _project(body), "only_of": only_of}
+    if dry_run:
+        return await asyncio.to_thread(if_said_of, place, **said)
+    return await _said(partial(say_project, **said, places=[place]), pushed)
 
 
 @post("/api/v1/projects/tags", status_code=200)
