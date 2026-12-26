@@ -458,6 +458,7 @@ def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account:
             (old.legacy_id,),
             old.derived_tags,
             ((of_what, addr.device, remote),) if (remote := old.git_remote) else (),
+            ((of_what, addr.device, branch),) if (branch := old.conversation.branch) else (),
             log.received is not None,
         )
         for old in found

@@ -109,7 +109,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     git_remote         TEXT,                      -- of its repository, by its log or as git said at capture
     old_remote         TEXT,                      -- and what siftd.db had for it
     repository         TEXT,                      -- the folder that is at, as git said at capture; '' for none
-    branch             TEXT,
+    said_branch        TEXT,                      -- by its log or as git said at capture
+    old_branch         TEXT,                      -- and what siftd.db had for it
+    branch             TEXT AS (COALESCE(said_branch, old_branch)),
     project            TEXT,                      -- the one it is in (index/projects.py), NULL for none
     project_by         TEXT,                      -- by what that is known: said, place, repository, ...
     project_at         TEXT,                      -- the reference of what says so

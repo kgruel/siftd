@@ -2049,7 +2049,8 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
     )
     for name in ("source_kind", "source_device", "source_ref", "cache_key", "erased_lines"):
         assert cat[name] == _opt(kw, name)
-    assert cat["branch"] == ((conv.branch or _opt(kw, "fallback_branch") or "").strip() or None)
+    said_branch = (conv.branch or _opt(kw, "fallback_branch") or "").strip() or None
+    assert (cat["said_branch"], cat["old_branch"]) == (said_branch, None)
 
     raw_ws = (conv.workspace_path or "").strip()
     ws = normalize_workspace_path(raw_ws) if raw_ws else None
@@ -3005,7 +3006,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 14
+    assert FOLD_VERSION == 15
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3285,6 +3286,9 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
     assert all((a, sid) in aliases for a, sid in alias_pairs if sid in valid_ids)
 
 
+_OLD_NAMES = ("ids", "tags", "remotes", "branches")
+
+
 @given(
     names=st.lists(
         st.builds(
@@ -3293,6 +3297,7 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
             st.lists(st.sampled_from(["01A", "01B", "01C"]), max_size=2).map(tuple),
             st.lists(st.sampled_from(["siftd:derivative", "x"]), max_size=2).map(tuple),
             st.lists(st.sampled_from([(0, "hub", "git@host:a"), (1, "bench", "git@host:b")]), max_size=2).map(tuple),
+            st.lists(st.sampled_from([(0, "hub", "main"), (1, "bench", "fix")]), max_size=2).map(tuple),
             st.booleans(),
         ),
         max_size=5,
@@ -3311,7 +3316,7 @@ def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(
         of_it = [said for said in heard if said.ref == ref]
         assert all_of_it == OldNames(
             ref,
-            *(tuple(sorted({one for s in of_it for one in getattr(s, what)})) for what in ("ids", "tags", "remotes")),
+            *(tuple(sorted({one for s in of_it for one in getattr(s, what)})) for what in _OLD_NAMES),
         )
     assert join_old_names([*data.draw(st.permutations(names)), *joined.values()], received) == joined
 

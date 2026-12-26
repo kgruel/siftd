@@ -1910,13 +1910,15 @@ def test_what_an_old_database_called_conversations_is_put_to_them_and_no_log_is_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As ``siftd db import`` puts it beside the log of each, however many they are. Where it says something else than
-    before, only the log tells which tags are its own: so many logs are read again, and that may be too many."""
+    before, only the log tells which tags are its own: so many logs are read again, and that may be too many. The
+    branch that it had there is that of a conversation where neither the log nor git says one."""
     vault, index, whole = Vault(tmp_path / "vault", "d"), tmp_path / "index.db", tmp_path / "whole.db"
     where: dict[str, Any] = {"vault_dir": vault.root, "build_atlas": False}
     refs = {sid: session_ref("claude_code", sid) for sid in ("a", "b", "c", "d")}
     for sid in refs:
         log = _write_vault_cc_log(tmp_path / f"{sid}.jsonl", sid, workspace="/w", topic=sid, ts="2026-06-01T10:00:00Z")
-        capture_source(vault, claude_code.HARNESS, log, force=True)
+        host = HostFacts(branch="main") if sid == "a" else HostFacts()
+        capture_source(vault, claude_code.HARNESS, log, host_facts=host, force=True)
     names = {imported_source(ref, OLD_NAMES) for ref in refs.values()}
     rebuild_index(index_path=index, **where)
     build_rich_v16_db(old_db := tmp_path / "siftd.db")
@@ -1932,7 +1934,8 @@ def test_what_an_old_database_called_conversations_is_put_to_them_and_no_log_is_
         called = {sid: f"old-{turn}-{sid}" for sid in refs}
         with contextlib.closing(sqlite3.connect(old_db)) as conn, conn:
             conn.executemany(
-                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?1, ?1, 'h_cc', ?2)",
+                "INSERT INTO conversations (id, external_id, harness_id, started_at, branch) "
+                "VALUES (?1, ?1, 'h_cc', ?2, 'fix')",
                 [(old_id, "2026-06-01T10:00:00Z") for old_id in called.values()],
             )
         with open_old_database(old_db) as old:
@@ -1951,6 +1954,9 @@ def test_what_an_old_database_called_conversations_is_put_to_them_and_no_log_is_
         rebuild_index(index_path=whole, **where)
         assert_indexes_equal(index, whole)
         assert {resolve_session_id(index, called[sid]) for sid in refs} == {session_id(ref) for ref in refs.values()}
+        rows = list_conversations(index, visible=frozenset({"timing"}))["conversations"]
+        branches = {row["id"]: row["branch"] for row in rows}
+        assert branches == {session_id(ref): "main" if sid == "a" else "fix" for sid, ref in refs.items()}
 
 
 def test_two_people_s_copies_of_one_session_are_two_conversations(
@@ -1984,7 +1990,7 @@ def test_two_people_s_copies_of_one_session_are_two_conversations(
     rows = {r["id"]: r for r in list_conversations(index, visible=frozenset({"remote"}))["conversations"]}
     assert {i: r["owner"] for i, r in rows.items()} == {i: name for held in (copies, olds) for name, i in held.items()}
     placed = {(r["owner"], r["project"], r["git_remote"]) for r in rows.values() if r["workspace"] == "/workspaces/api"}
-    assert placed == {("Ada L", "api", "git.example/ada/api"), ("bob", "api", "git.example/bob/fork")}
+    assert placed == {("Ada L", "api", "git.example/ada/api"), ("bob", "fork", "git.example/bob/fork")}
     listed = {(w["owner"], w["path"], w["git_remote"]) for w in list_workspaces(index)["workspaces"]}
     assert listed >= {(owner, "/workspaces/api", remote) for owner, _, remote in placed}
 
