@@ -1033,9 +1033,52 @@ def test_git_says_which_repository_a_folder_is_in(tmp_path: Path, monkeypatch: p
     zone = ZoneInfo("UTC")
     assert collect_host_facts(tmp_path / "plain", tz=zone) == HostFacts(tz=zone, repository="")
     assert collect_host_facts(None) == collect_host_facts(tmp_path / "gone") == HostFacts()
-    assert collect_host_facts(repo, tz=zone) == HostFacts(remote, "feat/envelope", zone, str(repo))
-    _git(repo, "checkout", "--detach", "HEAD")
-    assert collect_host_facts(repo) == HostFacts(remote, None, None, str(repo))
+    assert collect_host_facts(repo, tz=zone) == HostFacts(remote, None, zone, str(repo))
+
+
+def test_the_branch_is_the_one_that_was_checked_out_when_a_log_was_last_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a log that names none, however long ago that was: git notes when it goes from one to another, and before its
+    first note, or on no branch, none is known. What was known of a log stays, until that goes on. The zone of its
+    times is the one that it was written in too."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for when, does in (
+        (1000, ["init", "-b", "main"]),
+        (1000, ["commit", "--allow-empty", "-m", "init"]),
+        (2000, ["switch", "-c", "fix/a"]),
+        (3000, ["commit", "--allow-empty", "-m", "checkout: moving from main to docs"]),
+        (4000, ["checkout", "--detach"]),
+        (5000, ["switch", "main"]),
+    ):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{when} +0000")
+        _git(repo, *does)
+    log = repo / ".aider.chat.history.md"
+    shutil.copy2(FIXTURES / log.name, log)
+
+    def captured(device: str, written: int) -> HostFacts:
+        os.utime(log, (written, written))
+        vault = Vault(tmp_path / "vault", device=device)
+        return reconstruct_bundle(
+            vault, aider.HARNESS, capture_source(vault, aider.HARNESS, log, source_id="x", force=True).address
+        ).host_facts
+
+    monkeypatch.setattr("siftd.capture.vault.local_tz", lambda: ZoneInfo("Europe/Berlin"))
+    for written, branch in (
+        (900, None),
+        (1000, "main"),
+        (2500, "fix/a"),
+        (3500, "fix/a"),
+        (4500, None),
+        (9999, "main"),
+    ):
+        assert captured(f"d{written}", written).branch == branch, written
+    monkeypatch.setattr("siftd.capture.vault.local_tz", lambda: ZoneInfo("Asia/Tokyo"))
+    for goes_on, branch, zone in ((False, "fix/a", "Europe/Berlin"), (True, "main", "Asia/Tokyo")):
+        with log.open("a") as more:
+            more.write("\n#### and more\n" if goes_on else "")
+        assert (facts := captured("d2500", 9999)).branch == branch and str(facts.tz) == zone
 
 
 def test_a_drive_that_gives_no_answer_keeps_nobody_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1099,6 +1142,7 @@ def test_where_a_conversation_ran_is_asked_when_its_log_is_captured_and_kept(tmp
     for path in [*logs.rglob("*.json*")]:
         path.write_text(functools.reduce(lambda text, at: text.replace(at, str(ran_in)), stated, path.read_text()))
     corpus["aider"] = Path(shutil.move(corpus["aider"], ran_in))
+    corpus["aider"].touch()
     for name, machine in (("pi_roam", "This device"), ("elsewhere", "shed")):
         roam = RoamSession(tmp_path / name, name, folder=str(ran_in), machine=machine)
         roam.ask(1, "Count the trays")
@@ -2431,14 +2475,14 @@ def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Pa
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
     repo = _repository(tmp_path / "git_proj", "git@example.com:team/proj.git")
     aider_file = repo / ".aider.chat.history.md"
-    shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
+    shutil.copyfile(FIXTURES / ".aider.chat.history.md", aider_file)
 
     # VS Code session pointing at the same git repo via workspace.json
     vs_root = tmp_path / "vs" / "workspaceStorage"
     vs_chat = vs_root / "h1" / "chatSessions"
     vs_chat.mkdir(parents=True)
     (vs_root / "h1" / "workspace.json").write_text(json.dumps({"folder": f"file://{repo}"}), encoding="utf-8")
-    shutil.copy2(FIXTURES / "vscode_turn_patches.jsonl", vs_chat / "s1.jsonl")
+    shutil.copyfile(FIXTURES / "vscode_turn_patches.jsonl", vs_chat / "s1.jsonl")
 
     vault = Vault(tmp_path / "vault", device="laptop")
     tz = ZoneInfo("America/Chicago")
