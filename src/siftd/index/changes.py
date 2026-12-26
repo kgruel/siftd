@@ -218,7 +218,7 @@ def say_too_much(
         pays = {sha: size for sha in most if (size := kept(sha)) is not None}
         says = sum(most[sha] for sha in pays) - times * sum(pays[sha] for sha in pays.keys() - named)
         beyond.append((ours.isdisjoint(keys), max(0, says), keys))
-        named |= pays.keys()
+        named.update(pays)  # with `|=`, what a dict has for keys is joined to a copy of all there is
     room, too_many = besides, set[str]()
     for _others, says, keys in sorted(beyond, key=lambda session: session[:2]):
         if says > room:
