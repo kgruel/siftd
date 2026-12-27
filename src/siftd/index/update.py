@@ -329,7 +329,7 @@ def require_stores(
             (tags, "tag", None, annotations_dir, _has_anything),
             (of_projects, "project line", None, annotations_dir, _has_anything),
             (accounts, "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
-            (old, "conversation", None, legacy_db, Path.is_file),
+            (old, "conversation", None, legacy_db, is_there),
         )
         if count and place is not None and not is_there(place)
         if not (same_place and was and was != str(place.resolve()))
@@ -343,11 +343,15 @@ def require_stores(
 
 
 def _has_logs(vault_dir: Path) -> bool:
-    return (vault_dir / "vault.json").is_file() and any(vault_dir.glob("devices/*/sources/*"))
+    devices = vault_dir / "devices"
+    if not (is_there(vault_dir / "vault.json") and is_there(devices)):
+        return False
+    return any(_has_anything(device / "sources") for device in devices.iterdir())
 
 
 def _has_anything(folder: Path) -> bool:
-    return folder.is_dir() and any(folder.iterdir())
+    """Raises ``OSError`` where nobody can look."""
+    return is_there(folder) and any(folder.iterdir())
 
 
 def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
