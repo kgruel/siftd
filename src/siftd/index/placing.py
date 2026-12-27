@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from rawcask import normalize_device
@@ -52,17 +53,19 @@ def facts_by(row: Mapping[str, Any] | sqlite3.Row, old: OldPlace, *, device: str
     two. ``row`` is what one copy says, the one that is read. ``old`` is what siftd.db had of where it ran, by all the
     sources together that there are of that. So a siftd that has other copies, or fewer such sources, goes by other
     facts, and :class:`siftd.index.query.Copies` makes those out of the same two."""
-    return Facts(
+    by_log = Facts(
         ref=str(row["canonical_ref"]),
         harness=str(row["harness"]),
         external_id=str(row["external_id"]),
         sid=str(row["sid"]),
         device=str(row["source_device"] or normalize_device(device)),
-        **_where(row, old),
+        **_where(row, OldPlace()),
         old=row["source_kind"] in _OLD_KINDS,
         elsewhere=row["received"] is not None,
         sent_by=row["sent_by"],
     )
+    with_old = replace(by_log, **_where(row, old)) if any(old) else by_log
+    return replace(with_old, by_log=by_log) if with_old != by_log else by_log
 
 
 def rows_of_facts(conn: sqlite3.Connection, account: str | None) -> Iterable[sqlite3.Row]:
