@@ -49,6 +49,11 @@ class Incoming:
     def __init__(self, index_path: Path, *, quiet: float = 15.0) -> None:
         self._index_path, self._quiet = index_path, quiet
         self._of: dict[str, tuple[journal.Run, Moved, asyncio.TimerHandle]] = {}
+        self._staged: dict[str | None, int] = {}  # of each account, since the last of its logs came that name chunks
+
+    def staged(self, account: str | None, size: int) -> None:
+        """A chunk came. It does not say of which machine it is: the logs do, which come after it."""
+        self._staged[account] = self._staged.get(account, 0) + size
 
     def came(self, account: str | None, device: str, moved: Moved) -> None:
         """To be called on the server's event loop."""
@@ -56,7 +61,7 @@ class Incoming:
         run, before, timer = self._of.get(what) or (journal.Run(what, self._index_path), Moved(), None)
         if timer is not None:
             timer.cancel()
-        moved += before
+        moved += before + Moved(size=self._staged.pop(account, 0))
         run.did({"sessions": moved.sessions, "erasures": moved.erasures, "size": moved.size})
         self._of[what] = run, moved, asyncio.get_running_loop().call_later(self._quiet, self._over, what)
 
@@ -158,19 +163,23 @@ def _pieces(file: BinaryIO) -> Iterator[bytes]:
 
 
 @put("/api/v1/sync/chunks/{sha256:str}", status_code=204, request_max_body_size=MAX_PACKED)
-async def sync_stage_route(request: Request, sync_desk: SyncDesk, turns: Turns, sha256: str) -> None:
+async def sync_stage_route(
+    request: Request, sync_desk: SyncDesk, turns: Turns, incoming: Incoming, sha256: str
+) -> None:
     """A chunk that a log will name. It has no turn to wait for, and takes nobody else's; one that is left half sent
     takes room from the others of its account, and for so long only."""
     account = owner_filter(request, Access.SYNC)
     require_write(request)
-    arriving = await asyncio.to_thread(sync_desk.arriving, account, sha256)
+    arriving, size = await asyncio.to_thread(sync_desk.arriving, account, sha256), 0
     try:
         async with asyncio.timeout(SENT_WITHIN) as sent_by:
             async for piece in request.stream():
                 await asyncio.to_thread(arriving.write, piece)
                 sent_by.reschedule((sent_by.when() or 0) + len(piece) / AT_LEAST)
+                size += len(piece)
         async with turns.of(account):
             await asyncio.to_thread(arriving.keep)
+        incoming.staged(account, size)
     except TimeoutError as exc:
         raise ExchangeError("the chunk did not arrive in time") from exc
     finally:
