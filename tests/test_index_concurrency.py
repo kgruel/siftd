@@ -372,13 +372,21 @@ def _is_held(idx: Path) -> bool:
 def test_a_rebuild_ends_however_steadily_the_index_changes_and_an_erasure_waits_for_no_more_than_an_update(
     tmp_path: Path,
 ) -> None:
-    """Each time it is told what has changed, something else is erased. The last time that waits, for this one update;
-    the logs that are as they were are read once."""
+    """Each time it is told what has changed, something else is erased. The last time that waits, for this one update,
+    which has no vectors made for what comes in just then: they follow. The logs that are as they were are read once."""
     idx, oracle, vault = tmp_path / "index.db", tmp_path / "oracle.db", Vault(tmp_path / "vault", "laptop")
     where: dict[str, Any] = {"vault_dir": vault.root, "annotations_dir": tmp_path / "tags", "build_atlas": False}
-    for i in range(8):
-        log = _write_cc_session(tmp_path / f"s{i}.jsonl", f"s{i}", "Hold the lease", "2026-04-02T10:00:00Z")
+
+    def embeds() -> None:
+        assert rounds[-1:] != ["held"], "somebody waits for this"
+
+    def say(name: str, said: str) -> None:
+        log = _write_cc_session(tmp_path / f"{name}.jsonl", name, said, "2026-04-02T10:00:00Z")
         capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    where |= {"vectors_dir": tmp_path / "vectors", "embedder": _WhileMade(embeds)}
+    for i in range(8):
+        say(f"s{i}", "Hold the lease")
     left = [Address("laptop", f"claude_code/s{i}") for i in range(4)]
     rounds: list[str] = []
     waiting: list[Any] = []
@@ -388,12 +396,17 @@ def test_a_rebuild_ends_however_steadily_the_index_changes_and_an_erasure_waits_
         update_index(index_path=idx, **where)
 
     def telling(**inputs: Any) -> Any:
+        if "stands_at" not in inputs:  # it goes on with the vectors
+            return update_index(**inputs)
         rounds.append("held" if _is_held(idx) else "beside")
+        if rounds[-1] == "held":
+            say("late", "Renew the lease")
         told = update_index(**inputs)
         if rounds[-1] == "beside":
             erase()
         else:
             waiting.append(others.submit(erase))
+            rounds.append("let go")
         return told
 
     rebuild_index(index_path=idx, **where)
@@ -402,7 +415,9 @@ def test_a_rebuild_ends_however_steadily_the_index_changes_and_an_erasure_waits_
     with ThreadPoolExecutor(1) as others, patch("siftd.index.update.update_index", side_effect=telling):
         made = build.go_on()
         waiting[0].result(timeout=30)
-    assert (rounds, made.sessions_indexed, left) == (["beside", "beside", "held"], 5, [])
+    assert (rounds, left) == (["beside", "beside", "held", "let go"], [])
+    assert (made.vectors_stopped, made.without_vectors) == (None, 0) and made.sessions_indexed in (5, 6)
+    assert update_index(index_path=idx, **where).sessions_indexed == 5
     rebuild_index(index_path=oracle, **where)
     assert_indexes_equal(idx, oracle)
 

@@ -217,6 +217,10 @@ _A_NUMBER = 48  # bytes at most of one number in an answer, with what stands aro
 _LONGEST = 8192  # numbers in a vector, where nobody knows how many yet
 
 
+def _nothing() -> None:
+    """For whoever has nothing to look at before a request."""
+
+
 class RemoteEmbedder:
     """Vectors from a server that speaks OpenAI's ``POST /embeddings``: a provider's, or one of one's own.
 
@@ -283,8 +287,11 @@ class RemoteEmbedder:
             raise TextRefused(f"{self.name} takes no such text")
         return np.concatenate(rows)
 
-    def pieces(self, texts: Sequence[str], role: Role = "document") -> Iterator[tuple[list[str], np.ndarray]]:
+    def pieces(
+        self, texts: Sequence[str], role: Role = "document", look: Callable[[], None] = _nothing
+    ) -> Iterator[tuple[list[str], np.ndarray]]:
         """``texts`` with their vectors, an answer at a time and in order, so that each can be kept as it comes in.
+        ``look`` is called before each request that has any of them, also when it is made again, and may raise.
 
         A request that is refused is made again in halves, and a text that is refused by itself is cut in half, for
         none says beforehand how long a text its model takes. One that is in no piece gets no vector."""
@@ -293,7 +300,7 @@ class RemoteEmbedder:
         while waiting:
             part = waiting.pop()
             try:
-                vectors = self._vectors([sent for _, sent in part], role)
+                vectors = self._vectors([sent for _, sent in part], role, look)
             except _Refused as refused:
                 self._require_a_word_is_taken(role, refused.status)
                 text, sent = part[0]
@@ -329,14 +336,14 @@ class RemoteEmbedder:
         self._rests_until, self._trouble = time.monotonic() + _REST, f"{self.name} {trouble}"
         return EmbedderUnavailable(self._trouble)
 
-    def _vectors(self, sent: list[str], role: Role) -> np.ndarray:
+    def _vectors(self, sent: list[str], role: Role, look: Callable[[], None] = _nothing) -> np.ndarray:
         """The rows of one answer, each as it came, or _Refused."""
         import numpy as np
 
         said = {"document": self._preset.document, "query": self._preset.query}[role]
         body = json.dumps({**self._asks, **said, "input": sent}).encode()
         most = (1 << 16) + len(sent) * _A_NUMBER * (self._dimensions or _LONGEST)
-        raw = self._answer(body, role, most)
+        raw = self._answer(body, role, most, look)
         # A thing that is opened or parted off takes up to 200 times its bytes in memory. A row opens two and has its
         # numbers; the rest is for what else is said.
         opened, parted = raw.count(b"{") + raw.count(b"["), raw.count(b",")
@@ -362,7 +369,7 @@ class RemoteEmbedder:
         self._dimensions = vectors.shape[1]
         return vectors
 
-    def _answer(self, body: bytes, role: Role, most: int) -> bytes:
+    def _answer(self, body: bytes, role: Role, most: int, look: Callable[[], None]) -> bytes:
         """What comes back for ``body``, tried again a little where another time may do. Raises _Refused where not."""
         if time.monotonic() < self._rests_until:
             raise EmbedderUnavailable(self._trouble)
@@ -371,7 +378,7 @@ class RemoteEmbedder:
         for wait in (*waits, None):
             after = None
             try:
-                status, after, raw = self._send(body, role, most)
+                status, after, raw = self._send(body, role, most, look)
             except httpx.TransportError as exc:
                 trouble = f"does not answer ({type(exc).__name__})"  # and no more: its message may quote what was sent
             else:
@@ -394,12 +401,13 @@ class RemoteEmbedder:
         why = "does not take the key: see embed.api_key" if has_one else "wants a key: set embed.api_key"
         return EmbedderConfigError(f"{self.name} {why} (HTTP {status})")
 
-    def _send(self, body: bytes, role: Role, most: int) -> tuple[int, float | None, bytes]:
+    def _send(self, body: bytes, role: Role, most: int, look: Callable[[], None]) -> tuple[int, float | None, bytes]:
         """One request: how it was answered, after how many seconds to come again, and the answer if it is one."""
         headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
         if key := self._key_to_show():
             headers["Authorization"] = f"Bearer {key}"
         url, timeout = f"{self.address}/embeddings", _TIMEOUTS[role]
+        look()  # as late as can be: a command that prints the key may have asked somebody first
         with self._client.stream("POST", url, content=body, headers=headers, timeout=timeout) as answer:
             if answer.status_code != 200:
                 return answer.status_code, _seconds(answer.headers.get("Retry-After")), b""
@@ -518,13 +526,8 @@ def sent_to(embedder: Embedder | None, *, texts: bool = True) -> str | None:
     return f"Search by meaning sends {what} to {embedder.sends_to}{clear}; {off}"
 
 
-def in_pieces(embedder: Embedder, texts: Sequence[str]) -> Iterator[tuple[list[str], np.ndarray]]:
-    """``texts`` with their vectors, some at a time. One that is in no piece was refused."""
-    if isinstance(embedder, RemoteEmbedder):
-        yield from embedder.pieces(texts)
-        return
-    for part in itertools.batched(texts, 64):
-        yield list(part), embedder.embed(part, "document")
+class ErasedMeanwhile(Exception):
+    """Something was erased since the texts in hand were read, and it may be among them."""
 
 
 class Making:
@@ -537,17 +540,34 @@ class Making:
 
     An archive takes hours, and meanwhile what was read is to be there to list and to search by words. So a run makes
     them for so many seconds at most before its index stands (``LONG``), and then for as many at a time as are between
-    one time that it gives them to the index and the next (``PORTION``): :meth:`begin`. A few new texts take neither."""
+    one time that it gives them to the index and the next (``PORTION``): :meth:`begin`. A few new texts take neither.
+
+    Once somebody was told that a text is erased, no request has it that begins after that, and the store has no vector
+    of it. What is ``told`` to be erased says whether the texts in hand are as they were read (:meth:`read_anew`): it is
+    looked at before each request, and again when the answer is stored, then with the index ``held``, as whoever does
+    away with what was erased holds it (:func:`siftd.index.rebuild.forgets_what_was_erased`). So either that comes
+    after, and finds the vector; or it came before, and the answer is dropped. After an erasure nothing more is made
+    until the texts are read anew."""
 
     LONG, PORTION = 60.0, 300.0
 
-    def __init__(self, store: VectorStore, *, refused: Collection[bytes] = (), step: Step = nobody) -> None:
+    def __init__(
+        self,
+        store: VectorStore,
+        *,
+        refused: Collection[bytes] = (),
+        told: Callable[[], str] = str,
+        held: Callable[[], contextlib.AbstractContextManager[None]] = contextlib.nullcontext,
+        step: Step = nobody,
+    ) -> None:
         self.store, self.made, self.taken = store, 0, 0
         self._step, self._expected = step, 0
-        self._until, self._asked = float("inf"), False
+        self._until, self._asked, self._rests = float("inf"), False, False
+        self._told, self._held = told, held
+        self.as_of, self.erased = told(), False
         self.why: str | None = None
-        #: How many were made when the last portion began, and what the index had none of.
-        self.stood: tuple[int, Sequence[int]] | None = None
+        #: How the last portion began: how many were made, what was told to be erased, and what the index had none of.
+        self.stood: tuple[int, str, Sequence[int] | None] | None = None
         self.old_vectors_note: str | None = None
         self.looked_at_old = False  # which takes a while, and is done once
         self.refused, self.newly_refused = set(refused), 0
@@ -560,19 +580,33 @@ class Making:
         were to be made anyway say nothing new."""
         self._expected = max(self._expected, self.made + sum(len(self.lacking(some)) for some in texts))
 
+    def read_anew(self) -> None:
+        """To be called before the texts are read, from where nothing is that was told to be erased by now."""
+        self.as_of, self.erased = self._told(), False
+
     def begin(self, seconds: float) -> None:
         """Make vectors for so long from now on, and once at least."""
         self._until, self._asked = time.monotonic() + seconds, False
 
+    @contextlib.contextmanager
+    def at_rest(self) -> Iterator[None]:
+        """Make none for as long as this lasts: for who holds the index, which others would wait for."""
+        self._rests = True
+        try:
+            yield
+        finally:
+            self._rests = False
+
     @property
     def over(self) -> bool:
-        """Whether none is made any more now: the time is up, or there was trouble."""
-        return self.why is not None or self._asked and time.monotonic() >= self._until
+        """Whether none is made any more now: the time is up, something was erased, or there was trouble."""
+        if self._rests or self.erased or self.why is not None:
+            return True
+        return self._asked and time.monotonic() >= self._until
 
     def make(self, texts: Iterable[str]) -> None:
         """Have those of ``texts`` made that the store lacks, until it is :attr:`over`."""
-        embedder = self.store.embedder
-        for some in itertools.batched(self.lacking(texts), getattr(embedder, "batch", 64)):
+        for some in itertools.batched(self.lacking(texts), getattr(self.store.embedder, "batch", 64)):
             if self.over:
                 return
             self._step("making vectors", self.made, self._expected)
@@ -581,9 +615,11 @@ class Making:
                 self._asked |= bool(asked)
                 got: set[str] = set()
                 try:
-                    for texts_got, vectors in in_pieces(embedder, asked):
+                    for texts_got, vectors in self.in_pieces(asked):
                         self.keep(texts_got, vectors)
                         got.update(texts_got)
+                except ErasedMeanwhile:
+                    return
                 except (EmbedderUnavailable, EmbedderConfigError) as exc:
                     self.why = str(exc)
                     return
@@ -591,10 +627,31 @@ class Making:
             self.newly_refused += len(left_out)
             self.refused |= left_out
 
+    def in_pieces(self, texts: Sequence[str]) -> Iterator[tuple[list[str], np.ndarray]]:
+        """``texts`` with their vectors, some at a time. One that is in no piece was refused."""
+        embedder = self.store.embedder
+        if isinstance(embedder, RemoteEmbedder):
+            yield from embedder.pieces(texts, look=self._look)
+            return
+        for part in itertools.batched(texts, 64):
+            self._look()
+            yield list(part), embedder.embed(part, "document")
+
+    def _look(self) -> None:
+        if self.erased or self._told() != self.as_of:
+            self.erased = True
+            raise ErasedMeanwhile
+
+    def add(self, texts: Sequence[str], vectors: np.ndarray) -> int:
+        """Store ``vectors`` of ``texts``, unless something was erased since they were read. How many are new."""
+        with self._held():
+            self._look()
+            return self.store.add(texts, vectors)
+
     def keep(self, texts: Sequence[str], vectors: np.ndarray) -> None:
         """Store what was made for ``texts``."""
         try:
-            self.made += self.store.add(texts, vectors)
+            self.made += self.add(texts, vectors)
         except ValueError as exc:  # another length than the store's: the model behind the name is another one now
             raise EmbedderConfigError(f"the vectors do not go with those made before: {exc}") from None
 
@@ -755,6 +812,7 @@ __all__ = [
     "EmbedderConfigError",
     "EmbedderExtraMissingError",
     "EmbedderSettings",
+    "ErasedMeanwhile",
     "FastEmbedder",
     "HOW_TO_SET_UP",
     "Making",
@@ -763,7 +821,6 @@ __all__ = [
     "TextRefused",
     "WAITS",
     "goes_to",
-    "in_pieces",
     "presets",
     "SearchEmbedder",
     "resolve_embedder",

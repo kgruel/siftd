@@ -70,7 +70,7 @@ from siftd.index.changes import (
     should_replace_existing,
     split_source_key,
 )
-from siftd.index.embedder import EmbedderConfigError, Making, in_pieces
+from siftd.index.embedder import EmbedderConfigError, ErasedMeanwhile, Making
 from siftd.index.fingerprints import (
     UnreadableAccount,
     VaultScan,
@@ -213,7 +213,12 @@ def then_what_takes_long[Make: Callable[..., RebuildResult]](make: Make) -> Make
     def whole(*, survey: bool = True, making: Making | None = None, **inputs: Any) -> RebuildResult:
         vectors_dir, embedder = inputs.get("vectors_dir"), inputs.get("embedder")
         if making is None and inputs.get("embed_new", True) and vectors_dir is not None and embedder is not None:
-            making = Making(VectorStore(vectors_dir, embedder), step=inputs.get("step", nobody))
+            making = Making(
+                VectorStore(vectors_dir, embedder),
+                told=functools.partial(told_to_erase, inputs.get("vault_dir"), inputs.get("accounts_dir")),
+                held=functools.partial(idx_schema.index_write_lock, inputs["index_path"]),
+                step=inputs.get("step", nobody),
+            )
         result = make(**inputs, making=making)
         if not survey:
             return result
@@ -247,9 +252,8 @@ class _Named:
 
 def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> Make:
     """Have nothing left, once ``make`` is done, of the texts that were erased before it began: not among the words
-    that the search tables strike out and keep, and no vector made of such a text, whoever made it. So it is also with
-    what others did away with meanwhile, since ``make`` may have had a vector made of it after that; and then also when
-    it is told to stop.
+    that the search tables strike out and keep, and no vector made of such a text, whoever made it. Nor does one come
+    after that: whoever makes vectors looks at what was erased, and stores them with the index held (:class:`Making`).
 
     The vectors are one store for this index and those before it, so what no text in this one has goes. Where that
     cannot be had now, the next update sees to it, and until then ``siftd doctor`` says so.
@@ -259,33 +263,24 @@ def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> M
     def whole(*, stands_at: Path | None = None, **inputs: Any) -> RebuildResult:
         if stands_at is not None:  # A rebuild has it brought up to date, and comes by here itself.
             return make(stands_at=stands_at, **inputs)
-        stores = inputs.get("vault_dir"), inputs.get("accounts_dir")
-        index_path, vectors_dir = inputs["index_path"], inputs.get("vectors_dir")
-        told, noted = told_to_erase(*stores), _erased_up_to(index_path)
-        no_trouble = contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError)
-        try:
-            result = make(**inputs)
-        except (KeyboardInterrupt, SystemExit):
-            with no_trouble:
-                if (by_others := _erased_up_to(index_path)) != noted:
-                    _forget_what_was_erased(index_path, vectors_dir, by_others)
-            raise
-        with no_trouble:
-            if not told == noted == _erased_up_to(index_path) == told_to_erase(*stores):
-                _forget_what_was_erased(index_path, vectors_dir, told)
+        told = told_to_erase(inputs.get("vault_dir"), inputs.get("accounts_dir"))
+        result = make(**inputs)
+        with contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError):
+            _forget_what_was_erased(inputs["index_path"], inputs.get("vectors_dir"), told)
         return result
 
     return cast("Make", whole)
 
 
-def _erased_up_to(index_path: Path) -> str:
-    with contextlib.suppress(sqlite3.Error, OSError, IndexBusyError, IndexUnavailableError):
-        with ro_connection(index_path) as conn:
-            return read_index_meta(conn).get(ERASED_UP_TO, "0")
-    return "0"
+def erased_up_to(conn: sqlite3.Connection) -> str:
+    """Up to where nothing is left in the index of what was erased; where that is :func:`told_to_erase`, of nothing."""
+    return read_index_meta(conn).get(ERASED_UP_TO, "0")
 
 
 def _forget_what_was_erased(index_path: Path, vectors_dir: Path | None, told: str) -> None:
+    with ro_connection(index_path) as conn:
+        if erased_up_to(conn) == told:
+            return
     with (
         idx_schema.index_write_lock(index_path),
         contextlib.closing(idx_schema.open_index_rw(index_path, ensure_schema=False)) as conn,
@@ -777,14 +772,15 @@ def _check_old_vectors(old: LegacyVectors, wanted: set[bytes], making: Making) -
     held = list(zip(texts, vectors, strict=True))
     fresh: list[tuple[list[str], np.ndarray]] = []
     try:
-        for got, rows in in_pieces(embedder, list(dict.fromkeys(texts))):
+        for got, rows in making.in_pieces(list(dict.fromkeys(texts))):
             fresh.append((got, np.asarray(rows, dtype=np.float32)))
         _require_the_same(old, held, fresh, called)
     except BaseException:
-        for got, rows in fresh:
-            making.keep(got, rows)
+        with contextlib.suppress(ErasedMeanwhile):
+            for got, rows in fresh:
+                making.keep(got, rows)
         raise
-    making.taken += making.store.add(texts, np.stack(vectors))
+    making.taken += making.add(texts, np.stack(vectors))
     return True, damaged
 
 
@@ -817,6 +813,7 @@ def take_over_vectors(conn: sqlite3.Connection, making: Making, old_path: Path) 
     Only those texts: the old file also holds conversations since erased and tool summaries no index chunks. Whatever
     is not taken is left to be made. Each batch is durable once added, so an interrupted run resumes. Where nobody
     answers who could say whether the vectors are still good, none is taken and none is made: a later run asks again.
+    Where something is erased meanwhile, the rest is taken once the texts were read anew.
     """
     if making.looked_at_old:
         return
@@ -833,10 +830,12 @@ def take_over_vectors(conn: sqlite3.Connection, making: Making, old_path: Path) 
                 damaged = 0
                 for texts, vectors, left_out in _wanted_vectors(old, wanted, old.rowids(), batch=TAKE_OVER_BATCH):
                     damaged += left_out
-                    making.taken += store.add(texts, vectors) if texts else 0
+                    making.taken += making.add(texts, vectors) if texts else 0
     except legacy_reader.LegacyVectorsError as exc:
         taken = making.taken - before
         making.old_vectors_note = f"{f'only {taken}' if taken else 'no'} vectors were taken from {old_path}: {exc}"
+    except ErasedMeanwhile:
+        making.looked_at_old = False
     except (EmbedderUnavailable, EmbedderConfigError) as exc:
         making.why = str(exc)
     else:
@@ -995,25 +994,25 @@ def _swap_once_told(
     staged_conn: sqlite3.Connection,
     staged_path: Path,
     index_path: Path,
-    update: Callable[[], RebuildResult],
+    update: Callable[[bool], RebuildResult],
     look: Callable[[], None],
 ) -> RebuildResult:
     """Put a staged index in the place of one that others changed while it was made: once an ``update`` of it, which
     reads the stores as they are now, has told it what they know. They go on beside that, so a second may follow; the
-    last one holds the index, as long as an update of theirs would. ``Overtaken`` where an update cannot tell. Each time
-    before it takes that place, ``look`` may raise that it is not to."""
+    last one holds the index, as long as an update of theirs would, and is told so. ``Overtaken`` where an update cannot
+    tell. Each time before it takes that place, ``look`` may raise that it is not to."""
     staged_conn.commit()
     staged_conn.execute("PRAGMA journal_mode = DELETE")  # as an update finds every index
     told: list[RebuildResult] = []
     for held in (False, False, True):  # A tag counts here too: it is an update that puts it on the staged one.
         stood = file_identity(index_path)
         if not held:
-            told.append(update())
+            told.append(update(held))
 
         def last_look(_conn: sqlite3.Connection, held: bool = held, stood: object = stood) -> None:
             look()
             if held:
-                told.append(update())
+                told.append(update(held))
             elif file_identity(index_path) != stood:
                 raise Overtaken
 
@@ -1071,6 +1070,9 @@ def rebuild_index(
     meanwhile; unless a person asked for this one, ``over_newer``. ``step`` is told how far it is.
     """
     known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
+    if making is not None:
+        making.read_anew()
+        making.refused = set()  # all is asked for anew
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
@@ -1158,7 +1160,6 @@ def rebuild_index(
         # Phase 4: take over the old release's vectors, embed the rest where that is soon done, compute atlas cache, and
         # write index_meta.
         if making is not None:
-            making.refused = set()  # all is asked for anew
             old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
             if old_release and legacy_vectors is not None:
                 take_over_vectors(staged_conn, making, legacy_vectors)
@@ -1201,27 +1202,28 @@ def rebuild_index(
                 raise Overtaken
             annotations_applied = _replay_annotations(conn, accounts.values(), server=server)
 
-        def _update_staged() -> RebuildResult:
+        def _update_staged(held: bool) -> RebuildResult:
             from siftd.index.update import update_index  # It falls back on this module.
 
-            return update_index(
-                index_path=staged_path,
-                stands_at=index_path,
-                vault_dir=vault_dir,
-                annotations_dir=annotations_dir,
-                legacy_db=legacy_db,
-                legacy_vectors=legacy_vectors,
-                vectors_dir=vectors_dir,
-                embedder=embedder,
-                embed_new=embed_new,
-                accounts_dir=accounts_as_named,
-                device=device,
-                leave_out=leave_out,
-                build_atlas=build_atlas,
-                survey=False,
-                anew=_overtaken,
-                making=making,
-            )
+            with making.at_rest() if making is not None and held else contextlib.nullcontext():
+                return update_index(
+                    index_path=staged_path,
+                    stands_at=index_path,
+                    vault_dir=vault_dir,
+                    annotations_dir=annotations_dir,
+                    legacy_db=legacy_db,
+                    legacy_vectors=legacy_vectors,
+                    vectors_dir=vectors_dir,
+                    embedder=embedder,
+                    embed_new=embed_new,
+                    accounts_dir=accounts_as_named,
+                    device=device,
+                    leave_out=leave_out,
+                    build_atlas=build_atlas,
+                    survey=False,
+                    anew=_overtaken,
+                    making=making,
+                )
 
         told: RebuildResult | None = None
         try:
