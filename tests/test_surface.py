@@ -533,7 +533,10 @@ def test_a_backup_names_the_store_that_nobody_can_look_into_and_takes_the_others
     idx_update.update_index(index_path=ctx.index_path, **stores, device="hub", build_atlas=False)
     folder = ctx.annotations_dir if what == "tags" else ctx.vault_dir / "devices" / "laptop"
     folder.rename(tmp_path / "aside")
-    folder.symlink_to(folder)  # which leads nowhere, also for root
+    if what == "tags":
+        folder.write_text("no folder")
+    else:
+        folder.symlink_to(folder)  # which leads nowhere, also for root
     done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
     assert done.own_left_out is not None and str(folder) in done.own_left_out and done.accounts == ("ada",)
     folder.unlink()
