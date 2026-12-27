@@ -565,13 +565,20 @@ function cameOf(c: any): string {
   return server ? `from ${server}, which says it is ${device}’s` : '';
 }
 
+/** Somebody has said which project it is in. Where that has no name here, this siftd gets some projects only, and is not to hear of that one. */
+const isSaid = (c: any): boolean => c?.project_by === 'said' || c?.project_by === 'place';
+/** Where a conversation is, as part of a sentence; `now` where that is new. */
+export const placeSaid = (c: any, now = ''): string =>
+  c?.project ? `in ${c.project}${now}` : isSaid(c) ? `in another project${now}, one that does not come here` : `in no project${now}`;
+
 /** By what its project is known (`project_by`, src/siftd/index/projects.py), in words, and whether that is a guess. */
 export function knownBy(c: any): { known: string; guess: boolean } {
-  const from = c?.project_from ?? {};
-  if (!c?.project) return { known: 'In no project that siftd knows of.', guess: false };
+  if (!c?.project && !isSaid(c)) return { known: 'In no project that siftd knows of.', guess: false };
+  // The name goes before this, where there is one to say.
+  const from = c.project_from ?? {}, where = c.project ? '' : `It is ${placeSaid(c)}. `;
   switch (c.project_by) {
-    case 'said': return { known: from.conversation ? 'Somebody said so of the conversation that sent it.' : 'Somebody said so.', guess: false };
-    case 'place': return { known: `By a rule for ${from.folder ?? from.repository ?? 'its folder'}.`, guess: false };
+    case 'said': return { known: `${where}Somebody said so${from.conversation ? ' of the conversation that sent it' : ''}.`, guess: false };
+    case 'place': return { known: `${where}By a rule for ${from.folder ?? from.repository ?? 'its folder'}.`, guess: false };
     case 'repository': return { known: 'By the repository it ran in.', guess: false };
     case 'sender': return { known: 'A guess: the conversation that sent it is in it.', guess: true };
     case 'files': return { known: 'A guess: most of the files it touched are in it.', guess: true };

@@ -210,3 +210,30 @@ test "the map calls a place by the project that was said since it was opened, an
   expect text "gaz-term-2" == "attic"
   expect state mapsSeen == 1
   request POST "/__fixture" {"n": 0}
+
+test "one that was put in a project which does not come here says so, and is not called one of none; it is put in another as any is"
+  at "/c/01D"
+  request POST "/__fixture" {"n": 0, "projects": true, "unheard": "lamp"}
+  reload
+  clock data
+  clock settle
+  expect tree missing "reader-workspace"
+  expect text "reader-folder" == "/home/ada/code/portal"
+  tap "project"
+  clock data
+  expect text "project-is" == "It is in another project, one that does not come here. Somebody said so."
+  expect state projectDraft == ""
+  expect tree has "project-back"
+  type "project-name" "attic"
+  tap "project-all"
+  clock data
+  clock settle
+  expect text "project-said" == "1 conversation moved to attic. This one stays in another project, one that does not come here. What runs there later goes to attic too."
+  tap "project"
+  clock data
+  tap "project-back"
+  clock data
+  clock settle
+  expect text "project-said" == "Taken back. It is in attic now."
+  expect text "reader-workspace" == "attic"
+  request POST "/__fixture" {"n": 0}

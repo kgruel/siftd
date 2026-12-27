@@ -81,15 +81,17 @@ const remoteOf = (c: Fixture): string | null => (spokenFor && c.workspace.endsWi
 const ranIn = (c: Fixture) => ({ folder: c.workspace, repository: remoteOf(c) === null ? null : 'github.com/ada/portal' });
 /** What was said of projects since (`POST /api/v1/projects/…`), of conversations by id, and of folders and repositories' addresses. `/__fixture` forgets it. */
 const SAID = new Map<string, string>(), RULES = new Map<string, string>();
+/** The project that this siftd is not to hear of (`/__fixture`, `unheard`): that something else is said is all it knows. */
+let unheard = '';
+const named = (project: string): string | null => (project === unheard ? null : project);
 const senderOf = (c: Fixture): Fixture | undefined => CORPUS.find((x) => x.id === c.parent);
 function saidOf(c: Fixture) {
   for (let one: Fixture | undefined = c; one; one = senderOf(one)) {
-    const project = SAID.get(one.id) ?? (spokenFor && one.id === '01D' ? 'lamp' : undefined);
-    if (project !== undefined) return { project, project_by: 'said', ...(one === c ? {} : { project_from: { conversation: one.id } }), project_tags: [] };
+    if (SAID.has(one.id)) return { project: named(SAID.get(one.id)!), project_by: 'said', ...(one === c ? {} : { project_from: { conversation: one.id } }), project_tags: [] };
   }
   for (const [kind, top] of Object.entries(ranIn(c))) {
     for (let at = top ?? ''; at !== ''; at = at.slice(0, Math.max(0, at.lastIndexOf('/')))) {
-      if (RULES.has(at)) return { project: RULES.get(at)!, project_by: 'place', project_from: { [kind]: at }, project_tags: [] };
+      if (RULES.has(at)) return { project: named(RULES.get(at)!), project_by: 'place', project_from: { [kind]: at }, project_tags: [] };
     }
   }
   return null;
@@ -415,6 +417,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     people = body?.people === true;
     spokenFor = body?.projects === true;
     OFF.clear(); SAID.clear(); RULES.clear();
+    if (spokenFor) SAID.set('01D', 'lamp');
+    unheard = String(body?.unheard ?? '');
     none = body?.none === true;
     return send({ extra: EXTRA.length, people, projects: spokenFor, none });
   },

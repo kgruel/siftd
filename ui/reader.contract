@@ -310,10 +310,10 @@ component Reader
                       HeadFact(dotted=wide)
                         // A guess is underlined with dots, which takes no room: the listing that this line stood from does not say.
                         text head.workspace color="ink" title=(arriving ? head.path : `${script.known} ${head.path}`) box-sizing="border-box" height=16 border-bottom=(not arriving and script.guess ? "1px dotted var(--ink.soft)" : "none") testId="reader-workspace"
-                    // Of one in no project, the folder it ran in.
+                    // Of one in no project, or in one that has no name here, the folder it ran in.
                     if head.folder != ""
                       HeadFact(dotted=wide)
-                        text head.folder white-space="nowrap" max-width="100%" overflow="hidden" text-overflow="ellipsis" title=`In no project. ${head.path}` testId="reader-folder"
+                        text head.folder white-space="nowrap" max-width="100%" overflow="hidden" text-overflow="ellipsis" title=(arriving ? head.path : `${script.known} ${head.path}`) testId="reader-folder"
                     if not arriving and script.came != ""
                       HeadFact(dotted=wide)
                         text script.came white-space="nowrap" max-width="100%" overflow="hidden" text-overflow="ellipsis" title="This machine never had its log. Nobody but that server says that it took place." testId="reader-came"
