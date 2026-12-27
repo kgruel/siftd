@@ -559,6 +559,7 @@ def _of_old(what: str, sid: str, device: str, kind: str = OLD_ROWS, old_id: str 
 
 
 _GAVE = "a server for some projects gave it"
+_HIDDEN = (("put", OLD_NAMES), ("put", OLD_MORE), ("is erased", OLD_MORE))
 _OF_OLD_ST = st.tuples(
     st.sampled_from(["put", "put", "put", "log", _GAVE, "is erased", "goes"]),
     st.sampled_from(["bob-shared", "quiet", "new"]),  # one that siftd.db has too, and one that says nothing
@@ -573,6 +574,21 @@ _OF_OLD_ST = st.tuples(
 @example([[_of_old("put", "new", "bench", OLD_NAMES)], [_of_old("log", "new", "hub")]], True)
 @example([[_of_old("log", "new", "hub")], [_of_old(what, "bob-shared", "hub") for what in ("put", _GAVE)]], True)
 @example([[_of_old(what, "new", "hub") for what in ("put", _GAVE)], [_of_old("put", "new", "bench", old_id="b")]], True)
+@example(  # what siftd.db has goes before the copy that came, and is called what the names beside that say
+    [
+        [_of_old("put", "quiet", "hub")],
+        [_of_old("put", "bob-shared", "hub"), _of_old("put", "bob-shared", "hub", OLD_NAMES)]
+        + [_of_old(_GAVE, "bob-shared", "hub")],
+    ],
+    True,
+)
+@example(  # it was hidden, and siftd.db knew where it ran
+    [
+        [(what, "bob-shared", "hub", kind, "a", None) for what, kind in _HIDDEN],
+        [("put", "bob-shared", "hub", OLD_ROWS, "a", None)],
+    ],
+    True,
+)
 @example(  # the copy of such a server alone is left, and siftd.db's goes before that
     [
         [*(_of_old(what, "bob-shared", "hub") for what in ("log", _GAVE)), _of_old("log", "bob-shared", "bench")],

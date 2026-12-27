@@ -155,6 +155,7 @@ class _IncPlan:
     ledger: tuple[Mapping[str, Any], ...]  # the rows of source_ledger of the changed sources
     read_again: frozenset[str]  # the conversations of which all was read that siftd.db called them
     old_names: Mapping[str, OldNames]  # what the vault has of siftd.db's, of those
+    own_old_names: Mapping[str, OldNames]  # the same without what a server gave that is sent some projects
     renamed: frozenset[str]  # those for which that may have changed
     named_before: frozenset[str]  # and those of which the vault had something of siftd.db's before
 
@@ -613,6 +614,7 @@ def _plan_incremental_vault(
         tuple(ledger),
         frozenset(affected_refs | named),
         join_old_names(old_names, {ref for ref, (rank, _) in winners.items() if rank.received}),
+        join_old_names(old_names),
         frozenset(renamed),
         frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
     )
@@ -741,6 +743,8 @@ def _old_places(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPla
         row = conn.execute("SELECT old_remote, old_branch FROM sessions WHERE id = ?", at).fetchone()
         had = OldPlace(*row) if row is not None else OldPlace()
         now = plan.old_names[ref].place(here) if ref in plan.old_names else OldPlace()
+        if row is None and account.has_legacy and ref in plan.named_before:
+            return None  # It was hidden, as something of it was erased, and siftd.db may have known more of it.
         if row is None or not account.has_legacy:
             places[ref] = now
         elif ref not in plan.renamed:
@@ -754,10 +758,12 @@ def _old_places(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPla
 
 def _collect_phase2_ops(
     conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan
-) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str]]:
-    """What goes, what comes, and the folders that these were or are in."""
+) -> tuple[list[_DeleteOp], list[_UpsertOp], list[str], set[str]]:
+    """What goes, what comes, the conversations that stay as they are, as the index has a better copy that no server for
+    some projects gave, and the folders that those which go or come were or are in."""
     deletes: list[_DeleteOp] = []
     upserts: list[_UpsertOp] = []
+    stay: list[str] = []
     touched_ws: set[str] = set()
 
     for cref in (*plan.to_delete, *(ref for ref, _ in plan.to_leave_out)):
@@ -796,6 +802,7 @@ def _collect_phase2_ops(
                 received=row["received"],
             )
             if not should_replace_existing(rank, existing_rank):
+                stay += [folded.canonical_ref] if row["received"] is None else []
                 continue
         old_ws_id = str(row["workspace_id"]) if (row is not None and row["workspace_id"] is not None) else None
         upserts.append(
@@ -814,7 +821,7 @@ def _collect_phase2_ops(
         if (ws := folded.workspace) is not None:
             touched_ws.add(str(ws["id"]))
 
-    return deletes, upserts, touched_ws
+    return deletes, upserts, stay, touched_ws
 
 
 def _unsaid_after(
@@ -960,9 +967,11 @@ def _apply_account(
     rebuild can say what git remote or branch ``siftd.db`` had for one."""
     plan = account.plan
     assert plan is not None
+    deletes, upserts, stay, touched_ws = _collect_phase2_ops(conn, account, plan)
+    others = {ref: said for ref, said in plan.old_names.items() if ref not in stay}
+    plan = replace(plan, old_names=others | {ref: plan.own_old_names[ref] for ref in stay if ref in plan.own_old_names})
     if (old_places := _old_places(conn, account, plan)) is None:
         return None
-    deletes, upserts, touched_ws = _collect_phase2_ops(conn, account, plan)
 
     conn.executemany(
         "DELETE FROM source_ledger WHERE owner IS ? AND device = ? AND source = ?",
@@ -1000,7 +1009,7 @@ def _apply_account(
         call(f.canonical_ref, f.session_id, ids=u.old_ids, own_tags=f.derived_tags)
         search_idx.put(f.session_id, f.search_units, f.search_chunks)
 
-    for ref in plan.to_name:
+    for ref in (*plan.to_name, *stay):  # also of one that stays, siftd.db may have said something more
         sid = session_id(ref, account=account.name)
         if conn.execute("SELECT 1 FROM sessions WHERE id = ?", (sid,)).fetchone() is not None:
             call(ref, sid, ids=_old_ids_of(conn, account, plan, ref), own_tags=derived.get(sid, ()))
