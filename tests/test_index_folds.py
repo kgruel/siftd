@@ -4436,13 +4436,16 @@ def test_no_log_from_elsewhere_makes_a_project_known(
 ) -> None:
     """Whatever a server that is sent some projects only gives this machine for its own logs, or for another machine's,
     also by way of a server that is sent everything: what is known here of a conversation is what would be without
-    them, or less. Of theirs, only what a person says."""
+    them, or less. Of theirs, only what a person says. And that is so by whatever ids, and in whatever order."""
     alone = _placed(own, lines)
     refs = {one.ref for one in own}
     theirs = [
         replace(one, device=at, elsewhere=at == "laptop" or noted) for one, at, noted in forged if one.ref not in refs
     ]
     placed = _placed([*theirs, *own], lines)
+    by_other_ids = dict(enumerate([*own, *theirs][::-1]))  # as an account's are, on a server
+    again = place_all({str(n): one for n, one in by_other_ids.items()}, Said.of(lines), lambda _ids: {})
+    assert {by_other_ids[int(n)].ref: place for n, place in again.items()} == placed
     for ref, place in alone.items():
         assert placed[ref] == place or placed[ref].by not in KNOWN, "a log from elsewhere put it in a project"
     for one in theirs:

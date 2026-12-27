@@ -40,6 +40,7 @@ import threading
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, lru_cache, partial
 from pathlib import Path
@@ -257,7 +258,7 @@ class Side(Protocol):
 class Chosen:
     """The sessions a server is meant to hold, where it is not meant to hold them all."""
 
-    logs: Container[tuple[str, str]]  # where each is captured: the device, and the primary source in the vault
+    logs: AbstractSet[tuple[str, str]]  # where each is captured: the device, and the primary source in the vault
     refs: Container[str]  # the reference that tags name each by
     projects: Container[str] = ()  # the names of those it is sent
     places: Container[str] = ()  # the references of the folders and repositories that the sessions ran in or below
@@ -268,7 +269,7 @@ class Chosen:
     def may_hear(self, said: Mapping[str, object]) -> bool:
         """Whether a line of the tag log is for that server: it says something of what the server is meant to hold, and
         no line names a project that is not. What it says of a project also goes where the server knows of what it is
-        about (:func:`offered`)."""
+        about (:class:`Offer`)."""
         target, project = str(said.get("target")), said.get("project")
         if of_another_kind(said) is not None or (project is not None and project not in self.projects):
             return False
@@ -1474,20 +1475,13 @@ def _deliver_all(parcels: Iterable[tuple[str, Parcel] | LeftOut], of: Side, to: 
 
 def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
     """Send what ``theirs`` lacks of this machine's own captures and tags, all of them or the ``chosen`` ones, and of
-    every erasure that this machine knows of (:func:`offered`)."""
-    moved = _deliver_all(offered(ours, theirs, chosen, say=ours.say), ours, theirs)
-    _note_refused(ours.vault, by := normalize_device(theirs.device), moved.refused)
-    return replace(moved, left_out=(*moved.left_out, *_left_out(by, moved.refused)))
+    every erasure that this machine knows of (:class:`Offer`)."""
+    return Offer(ours, theirs).push(chosen)
 
 
-def offered(
-    ours: Store,
-    theirs: Side,
-    chosen: Chosen | None = None,
-    *,
-    say: Callable[[Iterable[AnnotationEvent]], None] | None = None,
-) -> Iterator[tuple[str, Parcel] | LeftOut]:
-    """What a :func:`push` sends, by the device whose logs they are, and what it has to leave out.
+class Offer:
+    """What this machine and the other side have of each other's, and what goes there by that. The other side is asked
+    once, however often it is asked here what would go with other sessions ``chosen``.
 
     A session's log goes if it is ``chosen``, and so do its tags and what is said of its project
     (:meth:`Chosen.may_hear`). An erasure goes where the log goes and where it already is: a server hears of it when no
@@ -1505,125 +1499,173 @@ def offered(
     other side holds more of a session's log than this machine does: then the two are not one history, or this one has
     lost part of it.
     """
-    me = ours.device
-    if normalize_device(me) == normalize_device(theirs.device):
-        raise ExchangeError(f"the other side writes under the name {me} too: give this machine another")
-    named = {me, *theirs.devices()}
-    held = cache(lambda device: theirs.held(device) if device in named else {})
-    noted = {source for device, source in received_logs(ours.vault) if device == me}
-    refused = {*_refused_by(ours.vault).get(normalize_device(theirs.device), ())}
 
-    def own(logs: Mapping[str, Held]) -> dict[str, Held]:
+    def __init__(self, ours: Store, theirs: Side) -> None:
+        self._ours, self._theirs, self._me = ours, theirs, ours.device
+        if normalize_device(self._me) == normalize_device(theirs.device):
+            raise ExchangeError(f"the other side writes under the name {self._me} too: give this machine another")
+        self._named = {self._me, *theirs.devices()}
+        self._there: dict[str, dict[str, Held]] = {}
+        self._lines_there: dict[str, dict[str, set[bytes]]] = {}
+        self._noted = {source for device, source in received_logs(ours.vault) if device == self._me}
+        self._refused = {*_refused_by(ours.vault).get(normalize_device(theirs.device), ())}
+
+    def push(self, chosen: Chosen | None) -> Moved:
+        moved = _deliver_all(self.parcels(chosen, say=self._ours.say), self._ours, self._theirs)
+        _note_refused(self._ours.vault, by := normalize_device(self._theirs.device), moved.refused)
+        return replace(moved, left_out=(*moved.left_out, *_left_out(by, moved.refused)))
+
+    def held(self, device: str) -> dict[str, Held]:
+        """What the other side has of ``device``."""
+        if device not in self._there:
+            self._there[device] = self._theirs.held(device) if device in self._named else {}
+        return self._there[device]
+
+    def is_own(self, source: str) -> bool:
+        """Whether the log of a session is this machine's own, and not one that only a server says is."""
+        return primary_of(source) not in self._noted
+
+    def _own(self, logs: Mapping[str, Held]) -> dict[str, Held]:
         """Those of ``logs`` that are the sessions of this machine, and here as it captured them."""
-        return {n: at for n, at in logs.items() if n not in _ABOUT_ALL and primary_of(source_of(n)) not in noted}
+        return {log: at for log, at in logs.items() if log not in _ABOUT_ALL and self.is_own(source_of(log))}
 
-    @cache
-    def said_there(device: str) -> dict[str, set[bytes]]:
-        manifests = {log: there for log, there in held(device).items() if log not in _ABOUT_ALL}
-        said: dict[str, set[bytes]] = {log: set() for log in _ABOUT_ALL}
-        for tail in (tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails):
-            if tail.log in _ABOUT_ALL:  # A long one comes in several parcels.
-                said[tail.log].update(_lines(tail.data))
-        return said
+    @cached_property
+    def _here(self) -> dict[str, Held]:
+        """The logs that go, where they are chosen."""
+        return self._own(self._ours.held(self._me))
 
-    @cache
-    def erased_there() -> frozenset[str]:
+    @cached_property
+    def _captured(self) -> frozenset[tuple[str, str]]:
+        """The same, each by its device and its source."""
+        return frozenset((self._me, source_of(log)) for log in self._here)
+
+    @cached_property
+    def _apart(self) -> set[str]:
+        """The sessions of which the other side has something else than is here."""
+        both = ((log, there) for log, there in self.held(self._me).items() if self._here.get(log, there) != there)
+        return {primary_of(source_of(log)) for log, there in both if not self._ours.holds(self._me, log, there)}
+
+    def _said_there(self, device: str) -> dict[str, set[bytes]]:
+        if device not in self._lines_there:
+            manifests = {log: there for log, there in self.held(device).items() if log not in _ABOUT_ALL}
+            said = self._lines_there[device] = {log: set() for log in _ABOUT_ALL}
+            for tail in (tail for parcel in self._theirs.parcels(device, manifests) for tail in parcel.tails):
+                if tail.log in _ABOUT_ALL:  # A long one comes in several parcels.
+                    said[tail.log].update(_lines(tail.data))
+        return self._lines_there[device]
+
+    @cached_property
+    def _erased_there(self) -> frozenset[str]:
         """The sessions of this machine that something was erased of on the other side: a new disk does not take those
         from a server that is sent some projects (:meth:`_FromOne._erases`), and is not behind for that."""
-        said = (_erased(json.loads(line)) for d in named for line in said_there(d).get(ERASURES, ()))
-        return frozenset(primary_of(at.source) for at in said if at.device == me)
+        said = (_erased(json.loads(line)) for d in self._named for line in self._said_there(d).get(ERASURES, ()))
+        return frozenset(primary_of(at.source) for at in said if at.device == self._me)
 
-    here = own(ours.held(me))
-    ahead = [log for log, there in own(held(me)).items() if there.size > here.get(log, _NOTHING).size]
-    if ahead := [n for n in ahead if n in here or chosen is None or primary_of(source_of(n)) not in erased_there()]:
-        raise Diverged(f"the other side holds more of {me} than this machine does ({len(ahead)} logs)")
-
-    both = ((log, there) for log, there in held(me).items() if here.get(log, there) != there)
-    apart = {primary_of(source_of(log)) for log, there in both if not ours.holds(me, log, there)}
-
-    def goes(device: str, source: str) -> bool:
-        return chosen is None or (device, primary_of(source)) in chosen.logs
-
-    def erasure_goes(line: bytes) -> bool:
-        at = _erased(json.loads(line))
-        if at.device == me and primary_of(at.source) in apart:
-            return False
-        return chosen is None or device_is_sent(at) or log_of(at.source) in held(at.device)
-
-    def device_is_sent(at: Address) -> bool:
-        return at.device == me and goes(at.device, at.source)
-
-    @cache
-    def told_of() -> frozenset[str]:
-        """What the project of each session goes by that the other side has of this machine, as it is here, or is sent
-        now: about one that it makes up it is told nothing."""
-        has = {primary_of(source_of(log)) for log, there in held(me).items() if log in here and there.size} - apart
-        about = chosen.about if chosen is not None else {}
-        return frozenset(ref for at, refs in about.items() if at[1] in has or goes(*at) for ref in refs)
-
-    @cache
-    def placed_there() -> frozenset[str]:
+    @cached_property
+    def _placed_there(self) -> frozenset[str]:
         """What the other side has a line about that says which project it is in: one that this machine holds too, for
         whoever makes one up is told nothing."""
-        both = (said_there(d).get(ANNOTATIONS, frozenset()).intersection(ours.said(d, ANNOTATIONS)) for d in named)
+        both = (self._said_there(d)[ANNOTATIONS].intersection(self._ours.said(d, ANNOTATIONS)) for d in self._named)
         return frozenset(said["target"] for lines in both for said in map(json.loads, lines) if "project" in said)
 
-    def unsaid(device: str, log: str, lines: list[bytes]) -> Iterator[tuple[str, Parcel]]:
+    @cached_property
+    def _said_here(self) -> dict[bytes, dict]:
+        """The lines of this machine's own annotations, each with its record."""
+        return {line: json.loads(line) for line in self._ours.said(self._me, ANNOTATIONS)}
+
+    @cached_property
+    def _said_of_projects(self) -> list[AnnotationEvent]:
+        """What anybody said here of which project a thing is in."""
+        return [ev for ev in read_annotations(self._ours.annotations) if ev.tag is None]
+
+    @cached_property
+    def there(self) -> frozenset[tuple[str, str]]:
+        """The logs that the other side has, each by its device and its source."""
+        logs = ((device, log) for device in self._named for log in self.held(device) if log not in _ABOUT_ALL)
+        return frozenset((device, source_of(log)) for device, log in logs)
+
+    def then_there(self, chosen: Chosen) -> tuple[frozenset[tuple[str, str]], list[AnnotationEvent]]:
+        """What the other side has once it has all that is ``chosen``, of what is here: the logs, and what is said of
+        which project a thing is in."""
+        words = (json.loads(line) for line in self._words_for(chosen))
+        said = [AnnotationEvent.from_dict(record) for record in words if _is_of_a_project(record)]
+        return self.there | (self._captured & chosen.logs), said
+
+    def parcels(
+        self, chosen: Chosen | None = None, *, say: Callable[[Iterable[AnnotationEvent]], None] | None = None
+    ) -> Iterator[tuple[str, Parcel] | LeftOut]:
+        """What a push sends, by the device whose logs they are, and what it has to leave out."""
+        me, here = self._me, self._here
+        ahead = [log for log, there in self._own(self.held(me)).items() if there.size > here.get(log, _NOTHING).size]
+        if ahead := [
+            log
+            for log in ahead
+            if log in here or chosen is None or primary_of(source_of(log)) not in self._erased_there
+        ]:
+            raise Diverged(f"the other side holds more of {me} than this machine does ({len(ahead)} logs)")
+
+        def goes(device: str, source: str) -> bool:
+            return chosen is None or (device, primary_of(source)) in chosen.logs
+
+        def erasure_goes(line: bytes) -> bool:
+            at = _erased(json.loads(line))
+            if at.device == me and primary_of(at.source) in self._apart:
+                return False
+            is_sent = at.device == me and goes(at.device, at.source)
+            return chosen is None or is_sent or log_of(at.source) in self.held(at.device)
+
+        for source in (source for source in sorted(self._apart) if goes(me, source)):
+            yield LeftOut(me, log_of(source), Diverged(f"{me}: {source} is something else there than here"))
+        # Erasures first, others' too: this machine may have no more of a log than they left of it.
+        for device in self._ours.erased_by():
+            yield from self._unsaid(device, ERASURES, [*filter(erasure_goes, self._ours.said(device, ERASURES))])
+        manifests = [log for log in here if goes(me, source_of(log)) and primary_of(source_of(log)) not in self._apart]
+        whole = {log: there.whole or there for log, there in self.held(me).items()}
+        yield from ((me, parcel) for parcel in self._ours.parcels(me, whole, manifests))
+        words = self._ours.said(me, ANNOTATIONS) if chosen is None else self._words_for(chosen, say)
+        yield from self._unsaid(me, ANNOTATIONS, words)
+
+    def _unsaid(self, device: str, log: str, lines: list[bytes]) -> Iterator[tuple[str, Parcel]]:
         """The lines of a log about every session that are for the other side and that it lacks. Of what it wrote itself
         it lacks some when it was put back from an older backup: this machine says that again, under its own name. It is
         offered again what it did not take, and only that where it holds the rest."""
-        there = held(device).get(log, _NOTHING)
+        there = self.held(device).get(log, _NOTHING)
         if lines and Held.of(b"".join(lines), log) != there:
-            says = me if device == normalize_device(theirs.device) else device
-            known = {line for line in lines if (says, line) not in refused}
+            says = self._me if device == normalize_device(self._theirs.device) else device
+            known = {line for line in lines if (says, line) not in self._refused}
             if Held.of(b"".join(known), log) != there:
-                known = {line for name in {device, says} if log in held(name) for line in said_there(name).get(log, ())}
+                those = (name for name in {device, says} if log in self.held(name))
+                known = {line for name in those for line in self._said_there(name)[log]}
             for tail in _cut(log, b"".join(line for line in lines if line not in known)):
                 yield says, Parcel((tail,))
 
-    for source in (source for source in sorted(apart) if goes(me, source)):
-        yield LeftOut(me, log_of(source), Diverged(f"{me}: {source} is something else there than here"))
-    # Erasures first, others' too: this machine may have no more of a log than they left of it.
-    for device in ours.erased_by():
-        yield from unsaid(device, ERASURES, [*filter(erasure_goes, ours.said(device, ERASURES))])
-    manifests = [log for log in here if goes(me, source_of(log)) and primary_of(source_of(log)) not in apart]
-    whole = {log: there.whole or there for log, there in held(me).items()}
-    yield from ((me, parcel) for parcel in ours.parcels(me, whole, manifests))
-    words = ours.said(me, ANNOTATIONS) if chosen is None else _words_for(chosen, ours, told_of, placed_there, say)
-    yield from unsaid(me, ANNOTATIONS, words)
+    def _words_for(self, chosen: Chosen, say: Callable[[Iterable[AnnotationEvent]], None] | None = None) -> list[bytes]:
+        """The lines of this machine's annotations for a server that is meant to hold the ``chosen`` sessions, with what
+        this machine is to ``say`` for that first."""
+        # What the project of each session goes by that the other side has of this machine, as it is here, or is sent
+        # now: about one that it makes up it is told nothing.
+        has = {primary_of(source_of(log)) for log, at in self.held(self._me).items() if log in self._here and at.size}
+        has -= self._apart
+        told_of = {ref for at, refs in chosen.about.items() if at[1] in has or at in chosen.logs for ref in refs}
+        were_chosen = {ev.target for ev in self._said_of_projects if ev.project in chosen.projects}
 
+        def goes(record: dict) -> bool:
+            if chosen.may_hear(record):
+                return True
+            if not _is_of_a_project(record) or not (record["project"] is None or record["project"] in chosen.projects):
+                return False
+            target = record["target"]
+            return target in told_of or (target in were_chosen and target in self._placed_there)
 
-def _words_for(
-    chosen: Chosen,
-    ours: Store,
-    told_of: Callable[[], Container[str]],
-    placed_there: Callable[[], Container[str]],
-    say: Callable[[Iterable[AnnotationEvent]], None] | None,
-) -> list[bytes]:
-    """The lines of this machine's annotations for a server that is meant to hold the ``chosen`` sessions, with what
-    this machine is to ``say`` for that first (:func:`offered`)."""
-    said = [ev for ev in read_annotations(ours.annotations) if ev.tag is None]
-    were_chosen = {ev.target for ev in said if ev.project in chosen.projects}
-
-    def goes(line: bytes) -> bool:
-        if chosen.may_hear(record := json.loads(line)):
-            return True
-        if not _is_of_a_project(record) or not (record["project"] is None or record["project"] in chosen.projects):
-            return False
-        target = record["target"]
-        return target in told_of() or (target in were_chosen and target in placed_there())
-
-    lines = dict.fromkeys(ours.said(ours.device, ANNOTATIONS))
-    records = map(json.loads, lines)
-    its_own = {AnnotationEvent.from_dict(record) for record in records if _is_of_a_project(record)}
-    last = (
-        ev if ev.project is None or ev.project in chosen.projects else ev.without_the_name()
-        for ev in fold_annotations(said).values()
-    )
-    new = [ev for ev in last if ev not in its_own and goes(ev.to_json_line())]
-    if new and say is not None:
-        say(new)
-    return [line for line in (*lines, *(ev.to_json_line() for ev in new)) if goes(line)]
+        its_own = {AnnotationEvent.from_dict(record) for record in self._said_here.values() if _is_of_a_project(record)}
+        last = (
+            ev if ev.project is None or ev.project in chosen.projects else ev.without_the_name()
+            for ev in fold_annotations(self._said_of_projects).values()
+        )
+        new = [ev for ev in last if ev not in its_own and goes(ev.to_dict())]
+        if new and say is not None:
+            say(new)
+        return [*(line for line, record in self._said_here.items() if goes(record)), *(ev.to_json_line() for ev in new)]
 
 
 class _FromOne:

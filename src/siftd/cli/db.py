@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -23,7 +23,7 @@ from siftd.surface.ops import CallContext
 from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import counted, on_one_line, render_json, sized
-from siftd.surface.sync import Choice, Guess, Pulled, Pushed, pull_from, push_to
+from siftd.surface.sync import Astray, Choice, Guess, Pulled, Pushed, pull_from, push_to
 
 COMMANDS = ("backup", "import", "pull", "push")
 _OWN = "what this machine itself captured and tagged"
@@ -284,6 +284,22 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
             f"`siftd db push {done.remote} --dry-run` says which"
         )
         said.append(Remainder("not-sent", note, count))
+    if choice and choice.would_stray and isinstance(done, Pushed) and not done.dry_run:
+        count = len(choice.would_stray)
+        note = (
+            f"{_conversations(count)} not sent, as {done.remote} would not have {_it(count)} in the project that "
+            f"{'it is' if count == 1 else 'they are'} in here: that is known from conversations that do not go there. "
+            f"`siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` sends {_it(count)}"
+        )
+        said.append(Remainder("not-sent", note, count))
+    if choice and choice.stray and isinstance(done, Pushed) and not done.dry_run:
+        count = len(choice.stray)
+        note = (
+            f"{_conversations(count)} on {done.remote} {'is' if count == 1 else 'are'} not in the project there that "
+            f"{'it is' if count == 1 else 'they are'} in here, as {done.remote} does not get what says so: "
+            f"`siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` tells it"
+        )
+        said.append(Remainder("another-project", note, count))
     return said
 
 
@@ -312,7 +328,9 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
             "mixed": choice.mixed,
             "in_no_project": choice.in_none,
             "guessed": [asdict(guess) for guess in choice.guesses],
+            "in_another_project": [asdict(one) for one in choice.would_stray],
         }
+        out["in_another_project"] = [asdict(one) for one in choice.stray]
     return out
 
 
@@ -350,7 +368,7 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         for project in choice.projects:
             lines.append(f"  {project.name}: {project.sessions:,} here")
             lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
-        lines += _said_of_guesses(choice)
+        lines += _said_of_each(choice, done.remote)
         if choice.in_none:
             are = "is" if choice.in_none == 1 else "are"
             lines.append(f"{_conversations(choice.in_none)} here {are} in no project")
@@ -370,33 +388,52 @@ def _said_of_erased(done: Pulled) -> list[str]:
     return lines
 
 
-def _said_of_guesses(choice: Choice) -> list[str]:
-    """Each by its title, for a person to say yes to."""
-    if not choice.guesses:
-        return []
-    lines = ["Not to be sent, as it is a guess that they are of these projects:"]
-    for (project, by), found in sorted(_together(choice.guesses).items()):
-        lines.append(f"  {project}: {_conversations(len(found))}, {KNOWN_BY[by]}")
-        for folder, there in itertools.groupby(sorted(found, key=_folder_and_title), key=lambda guess: guess.folder):
-            named = [f"      {guess.id}  {on_one_line(guess.title, _MOST_OF_A_TITLE)}" for guess in there]
-            lines += [f"    {folder or 'in no folder'}", *named[:_MOST_NAMED]]
-            if (more := len(named) - _MOST_NAMED) > 0:
-                lines.append(f"      and {more:,} more: --json names them all")
-    lines.append(
-        "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
+def _said_of_each(choice: Choice, remote: str) -> list[str]:
+    """Those that a person can say yes to, or which project they are in, each by its title."""
+    lines = _listed(
+        "Not to be sent, as it is a guess that they are of these projects:",
+        [(one.project, KNOWN_BY[one.project_by], one) for one in choice.guesses],
     )
+    lines += _listed(
+        f"Not to be sent, as {remote} would not have them in the project that they are in here: that is known from "
+        "conversations that do not go there:",
+        [_there(one) for one in choice.would_stray],
+    )
+    lines += _listed(
+        f"On {remote} already, and not in the project there that they are in here, as it does not get what says so:",
+        [_there(one) for one in choice.stray],
+    )
+    if lines:
+        lines.append(
+            "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
+        )
     return lines
 
 
-def _folder_and_title(guess: Guess) -> tuple[str, str]:
-    return guess.folder or "", guess.title
+def _there(one: Astray) -> tuple[str, str, Astray]:
+    return one.project or "in no project here", f"there in {one.there or 'none'}", one
 
 
-def _together(guesses: Iterable[Guess]) -> dict[tuple[str, str], list[Guess]]:
-    found: dict[tuple[str, str], list[Guess]] = {}
-    for guess in guesses:
-        found.setdefault((guess.project, guess.project_by), []).append(guess)
-    return found
+def _listed(what: str, found: list[tuple[str, str, Guess]] | list[tuple[str, str, Astray]]) -> list[str]:
+    """Conversations by their project here and by what there is to say of them, then by their folder."""
+    if not found:
+        return []
+    together: dict[tuple[str, str], list[Guess | Astray]] = {}
+    for project, why, one in found:
+        together.setdefault((project, why), []).append(one)
+    lines = [what]
+    for (project, why), those in sorted(together.items()):
+        lines.append(f"  {project}: {_conversations(len(those))}, {why}")
+        for folder, there in itertools.groupby(sorted(those, key=_folder_and_title), key=lambda one: one.folder):
+            named = [f"      {one.id}  {on_one_line(one.title, _MOST_OF_A_TITLE)}" for one in there]
+            lines += [f"    {folder or 'in no folder'}", *named[:_MOST_NAMED]]
+            if (more := len(named) - _MOST_NAMED) > 0:
+                lines.append(f"      and {more:,} more: --json names them all")
+    return lines
+
+
+def _folder_and_title(one: Guess | Astray) -> tuple[str, str]:
+    return one.folder or "", one.title
 
 
 def _back_up(ns: argparse.Namespace, ctx: CallContext) -> _Done:

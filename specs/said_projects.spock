@@ -13,6 +13,9 @@
 // Before it sends anything to `work`, a machine says itself what the last word is on what `work` knows of, whoever's
 // that is: at the same time, and where that names `secret`, that it is in another project.
 //
+// That the conversation ran in the folder its own log may not say, but only that of another conversation, which `work`
+// never gets. Then nothing that is said of the folder tells `work` anything of the conversation.
+//
 // Models:
 //   - safe:                        nothing `work` says of projects is taken in -> SAFE
 //   - bug_every_line_goes:         `work` is sent every line -> FAILS no_other_name_is_heard
@@ -25,6 +28,9 @@
 //   - bug_said_as_of_now:          what a machine says for `work` is as new as if the person had said it then
 //                                  -> FAILS the_last_word_stands
 //   - bug_taken_at_its_word:       what `work` says of projects is taken in -> FAILS no_server_widens_what_it_gets
+//   - placed_by_another:           another conversation says that it ran in the folder: its text goes to `work` only
+//                                  where that would have it in `open` by what it hears -> SAFE
+//   - bug_sent_as_it_is_here:      it goes where it is in `open` here -> FAILS what_goes_is_where_it_is_here
 //
 // Which logs go where, and what happens to tags and erasures: specs/chosen_push.spock.
 
@@ -45,6 +51,8 @@ const SAYS_ANOTHER: Bool;     // true: that it is in another project is more tha
 const GOES_AFTER: Bool;       // true: lines go also when the conversation is not in the server's project any more
 const AT_ITS_TIME: Bool;      // true: what a machine says for a server is as old as the word it goes by
 const SERVER_HAS_NO_SAY: Bool; // true: what a server for some projects says of them is not taken in
+const ITS_OWN_FOLDER: Bool;   // true: its own log says that it ran in the folder; false: that of another one does
+const ASKS_WHERE_THERE: Bool; // true: the text goes to such a server only where that would have it in its project too
 
 // 0 = what was said holds no more, 1 = in one that is not named here, 2 = open, 3 = secret
 type Project = 0..=3;
@@ -62,6 +70,7 @@ struct State {
     said: Set<Line>,  // what the person said, and nobody for them
     text: Set<Place>, // the servers that were sent the conversation's log
     meant: Bool,      // whether, each time it went to a server for some projects, its person had it in the project
+    right: Bool,      // and whether the server had it there then, by all that the machine knew
 }
 
 // Of two lines of one instant the one that names a project holds.
@@ -78,10 +87,15 @@ fn is_in(lines: Set<Line>, project: Project) -> Bool {
     holds(lines, SESSION, project) || (nothing_of_it && any w: What { w != SESSION && holds(lines, w, project) })
 }
 
+// The same for `v`, by the logs that it has.
+fn is_there_in(v: Place, lines: Set<Line>, project: Project) -> Bool {
+    if ITS_OWN_FOLDER || v in EVERYTHING { is_in(lines, project) } else { holds(lines, SESSION, project) }
+}
+
 impl State {
     action init() -> State {
         let nothing: Set<Line> = {};
-        State { clock: 0, heard: { p -> nothing for p: Place }, said: {}, text: {}, meant: true }
+        State { clock: 0, heard: { p -> nothing for p: Place }, said: {}, text: {}, meant: true, right: true }
     }
 
     // Whether `m` takes `v` to know of the conversation: it is sent it, was sent it, or heard of what is said here too.
@@ -119,8 +133,15 @@ impl State {
         }
     }
 
+    // What `v` has heard, once `m` has pushed, of what `m` knows.
+    fn then_heard(self, m: Place, v: Place) -> Set<Line> {
+        let here = self.heard[m] | self.says_too(m, v);
+        { l for l in here if l in self.heard[v] || (l.by == m && self.may_hear(m, v, l)) }
+    }
+
     fn text_goes(self, m: Place, v: Place) -> Bool {
-        m == CAPTURES && (v in EVERYTHING || is_in(self.heard[m], 2))
+        let is_right = !ASKS_WHERE_THERE || is_there_in(v, self.then_heard(m, v), 2);
+        m == CAPTURES && (v in EVERYTHING || (is_in(self.heard[m], 2) && is_right))
     }
 
     action say(self, p: Place, of: What, project: Project) -> State {
@@ -145,6 +166,7 @@ impl State {
             heard: self.heard.update(m, here).update(v, there),
             text: if goes { self.text | {v} } else { self.text },
             meant: self.meant && (!goes || v in EVERYTHING || is_in(by_person, 2)),
+            right: self.right && (!goes || v in EVERYTHING || is_there_in(v, self.then_heard(m, v), 2)),
         }
     }
 
@@ -202,7 +224,12 @@ impl State {
         self.meant
     }
 
-    // 5. What a machine says for a server changes nothing for anybody who knows what the person said.
+    // 5. And only when the server then has it in its project, by all that the machine can know of it.
+    fn what_goes_is_where_it_is_here(self) -> Bool {
+        self.right
+    }
+
+    // 6. What a machine says for a server changes nothing for anybody who knows what the person said.
     fn the_last_word_stands(self) -> Bool {
         all p in MACHINES | EVERYTHING {
             (all l in self.said { l in self.heard[p] }) ==> all n in {0, 2, 3} {
@@ -228,6 +255,8 @@ model safe {
     const GOES_AFTER = true;
     const AT_ITS_TIME = true;
     const SERVER_HAS_NO_SAY = true;
+    const ITS_OWN_FOLDER = true;
+    const ASKS_WHERE_THERE = true;
     init = State::init;
     next = State::next;
     invariants = [
@@ -235,6 +264,7 @@ model safe {
         State::nothing_is_heard_of_what_was_never_there,
         State::it_is_there_as_it_is_here,
         State::no_server_widens_what_it_gets,
+        State::what_goes_is_where_it_is_here,
         State::the_last_word_stands,
     ];
     deadlock = false;
@@ -287,4 +317,24 @@ model bug_taken_at_its_word {
     const SERVER_HAS_NO_SAY = false;
     invariants = [State::no_server_widens_what_it_gets];
     expect = invariant(State::no_server_widens_what_it_gets);
+}
+
+model placed_by_another {
+    ..safe;
+    const ITS_OWN_FOLDER = false;
+    invariants = [
+        State::no_other_name_is_heard,
+        State::nothing_is_heard_of_what_was_never_there,
+        State::no_server_widens_what_it_gets,
+        State::what_goes_is_where_it_is_here,
+        State::the_last_word_stands,
+    ];
+}
+
+model bug_sent_as_it_is_here {
+    ..safe;
+    const ITS_OWN_FOLDER = false;
+    const ASKS_WHERE_THERE = false;
+    invariants = [State::what_goes_is_where_it_is_here];
+    expect = invariant(State::what_goes_is_where_it_is_here);
 }
