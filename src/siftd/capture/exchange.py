@@ -66,6 +66,7 @@ from siftd.capture.vault import (
     classify_vault_source,
     conversation_named,
     drop_erased_beside,
+    erasure_logs,
     in_bytes,
     note_received,
     primary_of,
@@ -75,6 +76,7 @@ from siftd.capture.vault import (
     too_large,
 )
 from siftd.ids import parse_target
+from siftd.paths import is_there
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -605,7 +607,8 @@ class Store:
 
     def _read(self, device: str, log: str) -> bytes:
         # Not `Path.is_file`: before Python 3.14 it raises for a name that is too long for any disk, as a peer may send.
-        return b"".join(whole_lines(p.read_bytes()) for p in self._paths(device, log) if os.path.isfile(p))
+        here = is_there if log == ERASURES else os.path.isfile
+        return b"".join(whole_lines(p.read_bytes()) for p in self._paths(device, log) if here(p))
 
     def _log_names(self, device: str) -> list[str]:
         """Every log ``device`` may have here, in the order to send them: what an erasure did away with, a manifest
@@ -626,16 +629,18 @@ class Store:
         captured = {p.name for p in self.vault.glob("devices/*") if DEVICE.fullmatch(p.name)}
         return sorted(captured | {device_named(p.stem) for p in self.annotations.glob("*.jsonl")})
 
-    def _erasure_logs(self) -> list[Path]:
-        return [p for p in sorted(self.vault.glob(f"devices/*/{ERASURES}")) if DEVICE.fullmatch(p.parent.name)]
+    def _erasure_logs(self) -> dict[Path, os.stat_result]:
+        try:
+            return {p: stat for p, stat in erasure_logs(self.vault).items() if DEVICE.fullmatch(p.parent.name)}
+        except FileNotFoundError:
+            return {}
 
     def erased_by(self) -> list[str]:
         """The devices whose erasures this store holds."""
         return [p.parent.name for p in self._erasure_logs()]
 
     def _erasures(self) -> _Erasures:
-        stats = ((p, p.stat()) for p in self._erasure_logs())
-        return _erasures_in(tuple((p, stat.st_size, stat.st_mtime_ns) for p, stat in stats))
+        return _erasures_in(tuple((p, log.st_size, log.st_mtime_ns) for p, log in self._erasure_logs().items()))
 
     def held(self, device: str) -> dict[str, Held]:
         unread = self.unread()

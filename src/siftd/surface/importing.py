@@ -44,7 +44,7 @@ from siftd.index.query import (
 from siftd.index.rebuild import StoreDirs, store_dirs
 from siftd.legacy.reader import LegacySession, read_legacy_db
 from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
-from siftd.paths import list_accounts
+from siftd.paths import is_there, list_accounts
 from siftd.progress import Step, each
 from siftd.surface.backup import MARKER, in_backup, packed
 from siftd.surface.ops import CallContext, begin_accounts, update_index_of
@@ -169,7 +169,7 @@ def _plans(
 ) -> list[_Plan]:
     """What goes where: a conversation in the store of each it is of, on a server with accounts, and otherwise in this
     machine's own. Of those that the vault has too, for now only what they were called."""
-    over = ctx.accounts_dir if ctx.accounts_dir is not None and ctx.accounts_dir.is_dir() else None
+    over = ctx.accounts_dir if ctx.accounts_dir is not None and is_there(ctx.accounts_dir) else None
     own = StoreDirs(ctx.vault_dir, ctx.annotations_dir)
     plans = {
         account: _Plan(account, store_dirs(account, own=own, accounts_dir=over), share)

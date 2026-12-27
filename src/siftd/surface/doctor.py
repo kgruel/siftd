@@ -27,10 +27,10 @@ from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, n
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
-from siftd.index.rebuild import StoreDirs, look_over, store_dirs, told_to_erase
+from siftd.index.rebuild import StoreDirs, look_over, may_be_left, store_dirs, told_to_erase
 from siftd.index.stamp import WholeReason
 from siftd.keys import misread
-from siftd.paths import account_dirs, config_file, list_accounts, pricing_override_file
+from siftd.paths import account_dirs, config_file, is_there, list_accounts, pricing_override_file
 from siftd.pricing import prices_as_of
 from siftd.surface.journal import last_runs
 from siftd.surface.render import counted
@@ -256,9 +256,8 @@ def examine(
         note = f"{counted(waiting, 'conversation')} cannot be found by meaning yet, only by words"
         note += ": `siftd ingest --embed` has the vectors made, or says what is in the way"
         findings.append(Remainder(kind="no-vectors", note=note))
-    if index.erased_up_to not in (None, told_to_erase(vault_dir, accounts_dir)):
-        note = "the index or its vectors may still hold text that was erased: `siftd ingest` does away with it"
-        findings.append(Remainder(kind="erased-in-index", note=note))
+    if (may_hold := _erased_in_index(index, vault_dir, accounts_dir)) is not None:
+        findings.append(Remainder(kind="erased-in-index", note=may_hold))
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said
@@ -347,6 +346,19 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
     yield from map(no_account, unknown)
 
 
+def _erased_in_index(index: IndexState, vault_dir: Path, accounts_dir: Path | None) -> str | None:
+    """That the index may hold what was erased, but for the accounts that it has nothing of: they are named already."""
+    if index.erased_up_to is None:
+        return None
+    holds = "the index or its vectors may still hold text that was erased"
+    try:
+        accounts = {*list_accounts(accounts_dir)[0]} if accounts_dir is not None else set()
+        told = told_to_erase(vault_dir, accounts_dir, accounts - (index.accounts or accounts))
+    except OSError as exc:
+        return f"{holds}, and nobody can say, as what was erased cannot be read: {exc.filename}: {exc.strerror}"
+    return f"{holds}: `siftd ingest` does away with it" if may_be_left(index.erased_up_to, told) else None
+
+
 def _unreadable(account: str | None, why: str, *, still_there: bool) -> Remainder:
     if account is None:
         note = f"what this machine keeps cannot be read whole, and `siftd ingest` stops at it: {why}"
@@ -384,9 +396,11 @@ def _of_a_newer_siftd(account: str | None, kinds: Mapping[str, int]) -> Remainde
 
 
 def _erased_copies(account: str | None, vault_dir: Path | None) -> Iterator[Remainder]:
-    if vault_dir is None or not (vault_dir / "vault.json").is_file():
+    if vault_dir is None:
         return
     with reading(account or _OWN, vault_dir):
+        if not is_there(vault_dir / "vault.json"):
+            return
         found, unsure = find_erased_copies(Reader(vault_dir))
         refused = [one.why for one in erasures_left_out(vault_dir)]
     for at in dict.fromkeys(log_of_part(span.at) for span in found):

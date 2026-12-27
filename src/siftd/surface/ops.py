@@ -254,11 +254,14 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     for vault_dir, annotations_dir in stores.values():
         with contextlib.suppress(OSError):  # of a folder that may not be opened, whoever reads it says so
             Store(vault_dir, annotations_dir, normalize_device(ctx.device)).tidy()
-    erased_from = {
-        account: vault_dir
-        for account, vault_dir in vaults.items()
-        if (vault_dir / "vault.json").is_file() and capture_vault.has_erasures(vault_dir)
-    }
+    erased_from: dict[str | None, Path] = {}
+    for account, vault_dir in vaults.items():
+        try:
+            with reading(account, vault_dir):
+                if capture_vault.has_erasures(vault_dir) and siftd_paths.is_there(vault_dir / "vault.json"):
+                    erased_from[account] = vault_dir
+        except UnreadableAccount as exc:
+            unreadable[exc.account] = exc.why
     if erased_from:
         with run_folder(ctx.index_path) as folder, LogReader(folder) as reader:
             for account, vault_dir in erased_from.items():
@@ -542,7 +545,7 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(str(exc))
     if isinstance(exc, OSError) and exc.filename and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
         return Unavailable(f"siftd may not open {exc.filename} ({exc.strerror}); a sandbox has to allow it that folder")
-    if ran_out(exc):
+    if ran_out(exc) or (isinstance(exc, OSError) and exc.errno in (errno.EIO, errno.ESTALE)):  # a disk, or a mount
         told = (exc.strerror, exc.filename) if isinstance(exc, OSError) else (exc,)
         return Unavailable(": ".join(str(said) for said in told if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):

@@ -547,7 +547,7 @@ class Making:
     looked at before each request, and again when the answer is stored, then with the index ``held``, as whoever does
     away with what was erased holds it (:func:`siftd.index.rebuild.forgets_what_was_erased`). So either that comes
     after, and finds the vector; or it came before, and the answer is dropped. After an erasure nothing more is made
-    until the texts are read anew."""
+    until the texts are read anew. Where nobody can say what was erased, any text may be, and that is trouble too."""
 
     LONG, PORTION = 60.0, 300.0
 
@@ -556,7 +556,7 @@ class Making:
         store: VectorStore,
         *,
         refused: Collection[bytes] = (),
-        told: Callable[[], str] = str,
+        told: Callable[[], object] = str,
         held: Callable[[], contextlib.AbstractContextManager[None]] = contextlib.nullcontext,
         step: Step = nobody,
     ) -> None:
@@ -564,10 +564,10 @@ class Making:
         self._step, self._expected = step, 0
         self._until, self._asked, self._rests = float("inf"), False, False
         self._told, self._held = told, held
-        self.as_of, self.erased = told(), False
         self.why: str | None = None
+        self.read_anew()
         #: How the last portion began: how many were made, what was told to be erased, and what the index had none of.
-        self.stood: tuple[int, str, Sequence[int] | None] | None = None
+        self.stood: tuple[int, object, Sequence[int] | None] | None = None
         self.old_vectors_note: str | None = None
         self.looked_at_old = False  # which takes a while, and is done once
         self.refused, self.newly_refused = set(refused), 0
@@ -582,7 +582,14 @@ class Making:
 
     def read_anew(self) -> None:
         """To be called before the texts are read, from where nothing is that was told to be erased by now."""
-        self.as_of, self.erased = self._told(), False
+        self.as_of, self.erased = self._told_by_now(), False
+
+    def _told_by_now(self) -> object:
+        try:
+            return self._told()
+        except OSError as exc:
+            self.why = f"what was erased cannot be read ({exc.filename}: {exc.strerror}), and may be among the texts"
+            return None
 
     def begin(self, seconds: float) -> None:
         """Make vectors for so long from now on, and once at least."""
@@ -638,7 +645,8 @@ class Making:
             yield list(part), embedder.embed(part, "document")
 
     def _look(self) -> None:
-        if self.erased or self._told() != self.as_of:
+        told = None if self.erased else self._told_by_now()
+        if told is None or told != self.as_of:
             self.erased = True
             raise ErasedMeanwhile
 

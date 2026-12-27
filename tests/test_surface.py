@@ -1913,7 +1913,8 @@ def test_an_erasure_says_what_of_a_conversation_it_could_not_know() -> None:
 def test_nothing_more_is_taken_in_of_an_erased_chat_that_its_harness_writes_anew(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What was erased would be back with it. The command says so, and the log is none that waits to be taken in."""
+    """What was erased would be back with it. The command says so, and the log is none that waits to be taken in. So it
+    stays where what was erased cannot be looked at just then."""
     for name, place in own_home(tmp_path).items():
         monkeypatch.setenv(name, place)
     chat = tmp_path / "home" / ".config/Code/User/workspaceStorage/w/chatSessions/a-chat.json"
@@ -1933,6 +1934,17 @@ def test_nothing_more_is_taken_in_of_an_erased_chat_that_its_harness_writes_anew
     rc, out, _err = _siftd("erase", row["id"])
     assert rc == 0 and "siftd takes in nothing more of this one" in out
     goes_on(2)
+    (erasures,) = (tmp_path / "home").rglob("erasures.jsonl")
+    for call, at in itertools.product((os.stat, os.scandir), (erasures, erasures.parent, erasures.parent.parent)):
+
+        def fails(path: Any = ".", *args: Any, _call: Any = call, _at: str = str(at), **inputs: Any) -> Any:
+            if str(path) == _at:
+                raise OSError(errno.EIO, "Input/output error", _at)
+            return _call(path, *args, **inputs)
+
+        with patch.object(os, call.__name__, fails):
+            assert _siftd("ingest", "--no-atlas", "--quiet")[0] in (0, 3)
+        assert not list((tmp_path / "home").rglob("*.zst"))
     for command in ("query", "ingest", "query"):
         said = json.loads(_siftd(command, "--json")[1])
         if command == "query":
@@ -4145,7 +4157,8 @@ def test_who_does_not_wait_for_the_vectors_is_told_that_some_lack_theirs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever erases something has none made that were waiting, and a search by meaning says too what it could not go
-    by. `siftd ingest` makes them all, and there is nothing more to say."""
+    by. `siftd ingest` makes them all, and there is nothing more to say. Where it cannot be read what was erased, none
+    is made, as what is erased may be among them, and nobody says that nothing is left of it."""
     monkeypatch.setattr(ConceptStubEmbedder, "batch", 1, raising=False)
     monkeypatch.setattr(Making, "LONG", 0.0)
     monkeypatch.setattr(Making, "PORTION", 0.0)
@@ -4172,6 +4185,22 @@ def test_who_does_not_wait_for_the_vectors_is_told_that_some_lack_theirs(
             "SELECT doc FROM searchidx_docs WHERE ord NOT IN (SELECT doc FROM searchidx_vrows) LIMIT 1"
         ).fetchone()
     assert says("erase", waits) == later("2 conversations")
+
+    def of_the_doctor() -> list[str]:
+        found = json.loads(_siftd("doctor", f"--config={config}", *places, "--device=laptop", "--json")[1])["findings"]
+        return [one["note"] for one in found if one["kind"] == "erased-in-index"]
+
+    unread = OSError(errno.EIO, "Input/output error", "/vault/devices/laptop/erasures.jsonl")
+    with (
+        patch("siftd.index.rebuild.told_to_erase", side_effect=unread),
+        patch("siftd.surface.doctor.told_to_erase", side_effect=unread),
+    ):
+        (without,) = says("ingest")
+        (unknown,) = of_the_doctor()
+    where = f"{unread.filename}: {unread.strerror}"
+    assert without.startswith("embed-unavailable: 2 conversations cannot be found by meaning yet, only by words: what ")
+    assert f"what was erased cannot be read ({where})" in without and "nobody can say, as what was erased" in unknown
+    assert where in unknown and of_the_doctor() == []
     assert says("ingest") == says("search", "kubernetes") == []
 
 

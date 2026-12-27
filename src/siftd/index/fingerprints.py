@@ -4,6 +4,7 @@ an account, whole, or one log of it."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import re
@@ -18,6 +19,7 @@ from ftsvec import Embedder, VectorStore
 from harnesslog import Harness, SessionKey
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Generation, Reader, VaultError, normalize_device
+from rawcask.address import disk_name
 
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
@@ -48,6 +50,7 @@ from siftd.index.stamp import (
     source_fingerprint,
 )
 from siftd.legacy.rows import RowsError, read_rows
+from siftd.paths import is_there
 from siftd.pricing import PriceEntry, PricingTable
 
 if TYPE_CHECKING:
@@ -286,9 +289,10 @@ def scan_account(account: str, vault_dir: Path | None, annotations_dir: Path | N
 def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan:
     """Look over every primary source of a vault once. One whose files are damaged is among them, and says so; and so
     are those that are too many (:func:`siftd.index.changes.say_too_much`). ``device`` is this machine's name."""
-    if vault_dir is None or not (vault_dir / "vault.json").is_file():
+    if vault_dir is None or not is_there(vault_dir / "vault.json"):
         return VaultScan({}, {})
     vault, device = Reader(vault_dir), normalize_device(device)
+    erased_from = cap_vault.cut_sources(vault)
     logs: dict[str, Log] = {}
     fingerprints: dict[str, str] = {}
     noted = {source_key(*at): server for at, server in cap_vault.received_logs(vault_dir).items()}
@@ -311,6 +315,12 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
         )
         if unknown is None and erased_source(logs[key]) is None:
             said[key] = item.said
+    for at in erased_from:
+        # rawcask passes over a folder that it cannot list, and what was erased would be shown as another copy has it.
+        manifest = vault_dir / "devices" / at[0] / "sources" / f"{disk_name(at[1])}.jsonl"
+        if source_key(*at) not in logs and is_there(manifest):
+            raise OSError(errno.EIO, "It was passed over, as its folder could not be listed", str(manifest))
+    (vault_dir / "vault.json").stat()  # A vault that went away meanwhile is not one with fewer logs.
     for key in [key for key, log in logs.items() if log.cut]:
         # An older generation may be what was erased from, which the current one does not show. Nor does it show what
         # stands in for a chunk with something erased in it, which is another once the chunk itself comes in. Either may
