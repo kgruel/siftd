@@ -277,23 +277,29 @@ def kept_out(meta: Mapping[str, str], *, over_accounts: bool = True) -> dict[str
     return known if over_accounts else {"": set[str]().union(*known.values())}
 
 
-def had_logs(meta: Mapping[str, str]) -> set[str]:
-    """The accounts that the index has logs from, or had until their vault was lost (:func:`lost_accounts`)."""
-    return {*json.loads(meta[HAD_LOGS])} if HAD_LOGS in meta else _logs_of(meta).keys() - {""}
+def had_logs(meta: Mapping[str, str]) -> dict[str, int]:
+    """How many logs the index has, or had until they were lost (:func:`lost_accounts`, :func:`lost_vault`), of each
+    who has any, by whose they are."""
+    noted = json.loads(meta.get(HAD_LOGS, "{}"))
+    noted = noted if isinstance(noted, dict) else dict.fromkeys(noted, 0)  # 0.18.0rc1 named accounts, and no more
+    return noted | {whose: len(logs) for whose, logs in _logs_of(meta).items()}
 
 
 def to_remember(
-    before: Mapping[str, str], erased: Mapping[str, AbstractSet[str]], left_out: Container[str]
+    before: Mapping[str, str],
+    logs: Mapping[str, tuple[int, AbstractSet[str]]],
+    left_out: Container[str],
 ) -> list[tuple[str, str]]:
-    """What an index says for :func:`kept_out` and :func:`had_logs`: what the ``index_meta`` ``before`` did, and what
-    is ``erased`` by the vault of each who has logs now, by whose it is."""
+    """What an index says for :func:`kept_out` and :func:`had_logs`: what the ``index_meta`` ``before`` did; and of each
+    who has ``logs`` now, by whose they are, how many and what is erased by that vault. An account that has none any
+    more is forgotten, but for those ``left_out``."""
     known = kept_out(before)
-    for whose, refs in erased.items():
-        known[whose] = known.get(whose, set()) | refs
-    had = {account for account in had_logs(before) if account in left_out} | erased.keys() - {""}
+    had = {whose: count for whose, count in had_logs(before).items() if not whose or whose in left_out}
+    for whose, (count, erased) in logs.items():
+        known[whose], had[whose] = known.get(whose, set()) | erased, count
     return [
         (KEPT_OUT, json.dumps({whose: sorted(known[whose]) for whose in sorted(known) if known[whose]})),
-        (HAD_LOGS, json.dumps(sorted(had))),
+        (HAD_LOGS, json.dumps(had, sort_keys=True)),
     ]
 
 
@@ -360,13 +366,24 @@ def meta_by(index_path: Path) -> dict[str, str]:
     return {}
 
 
-def lost_accounts(had_logs: AbstractSet[str], accounts_dir: Path | None) -> dict[str, str]:
+def lost_vault(had_logs: Mapping[str, int], vault_dir: Path | None) -> str | None:
+    """What to say where this machine's own vault :func:`had_logs` and has none now: ``siftd rebuild`` goes by what it
+    finds, but whoever runs it need not know that a disk is not mounted."""
+    count = had_logs.get("", 0)
+    with contextlib.suppress(OSError):  # Who reads what is there says what cannot be read.
+        if count and vault_dir is not None and not has_logs(vault_dir):
+            logs = f"{count:,} log{'' if count == 1 else 's'}"
+            return f"the index had {logs} from {vault_dir}, and there is nothing there now"
+    return None
+
+
+def lost_accounts(had_logs: Mapping[str, int], accounts_dir: Path | None) -> dict[str, str]:
     """The accounts that :func:`had_logs` and have a folder without any now, each with what to say of it. A disk may not
     be mounted there; a person who left has no folder."""
     if accounts_dir is None:
         return {}
     lost, there = dict[str, str](), list_accounts(accounts_dir)[0]
-    for account in sorted(had_logs & {*there}):
+    for account in sorted(had_logs.keys() & {*there}):
         vault, _tags = account_dirs(accounts_dir, account)
         with contextlib.suppress(OSError):  # Who reads what is there says what cannot be read.
             if not has_logs(vault):
@@ -1362,7 +1379,9 @@ def rebuild_index(
             extra_meta=[
                 *meta_of(making),
                 *to_remember(
-                    knew, {name or "": a.erased | a.went for name, a in accounts.items() if a.sources}, left_out
+                    knew,
+                    {name or "": (len(a.sources), a.erased | a.went) for name, a in accounts.items() if a.sources},
+                    left_out,
                 ),
             ],
         )

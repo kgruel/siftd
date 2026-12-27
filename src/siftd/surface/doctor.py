@@ -35,6 +35,7 @@ from siftd.index.rebuild import (
     kept_out,
     look_over,
     lost_accounts,
+    lost_vault,
     may_be_left,
     noted_logs,
     store_dirs,
@@ -181,6 +182,17 @@ def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
     return Remainder(kind="old-database", note=note)
 
 
+def no_vault_there(lost: str, legacy_db: Path | None) -> Remainder:
+    """What to say, once an index was made without it, of a vault that ``lost`` says is not there. ``legacy_db`` is
+    siftd.db, if the index has conversations that nothing else has."""
+    then = f", and only then `siftd db import`, for what only {legacy_db} has" if legacy_db else ""
+    note = (
+        f"{lost}. Is a disk not mounted, or a path wrong? Once that is back, `siftd ingest` takes them in again. If it "
+        f"is gone for good, run `siftd db pull NAME` if a server has them, then `siftd ingest`{then}"
+    )
+    return Remainder(kind="stores-gone", note=note)
+
+
 def after_the_first_index(count: int, legacy_db: Path, *, captured: bool) -> Remainder:
     """What to do next, at the end of the run that made the first index here with a siftd.db to read; ``count`` are the
     conversations it took from that file alone."""
@@ -261,7 +273,9 @@ def examine(
     except StoresGoneError as exc:
         findings.append(Remainder(kind="stores-gone", note=str(exc)))
     else:
-        if index.from_old_database:
+        if (lost := lost_vault(had_logs(index.meta), vault_dir)) is not None:
+            findings.append(no_vault_there(lost, legacy_db if index.from_old_database else None))
+        elif index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, index_path, server=device)
     if (waiting := index.without_vectors) and _makes_vectors(config_path):

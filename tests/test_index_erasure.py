@@ -67,7 +67,7 @@ from siftd.index.query import (
     list_conversations,
     list_workspaces,
 )
-from siftd.index.rebuild import KEPT_OUT, RebuildResult, rebuild_index, told_to_erase
+from siftd.index.rebuild import HAD_LOGS, KEPT_OUT, RebuildResult, rebuild_index, told_to_erase
 from siftd.index.schema import index_write_lock, open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
@@ -1086,7 +1086,9 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
         assert max(paid, default=0) <= times + old_vectors
 
 
-@pytest.mark.parametrize("stands", ["as it was made", "of an earlier 0.18", "of another version", "cut off"])
+@pytest.mark.parametrize(
+    "stands", ["as it was made", "of 0.18.0rc1", "of an earlier 0.18", "of another version", "cut off"]
+)
 def test_a_rebuild_without_the_vault_learns_from_any_index_what_was_erased(tmp_path: Path, stands: str) -> None:
     """Also from one that does not say so by itself yet, but only what the vault said, or that this siftd cannot read
     otherwise, or that somebody was killed over who wrote to it."""
@@ -1099,7 +1101,8 @@ def test_a_rebuild_without_the_vault_learns_from_any_index_what_was_erased(tmp_p
     update_index(**where)
     change = {
         "as it was made": "SELECT 1",
-        "of an earlier 0.18": f"DELETE FROM index_meta WHERE key = '{KEPT_OUT}'",
+        "of 0.18.0rc1": f"UPDATE index_meta SET value = '[]' WHERE key = '{HAD_LOGS}'",
+        "of an earlier 0.18": f"DELETE FROM index_meta WHERE key IN ('{KEPT_OUT}', '{HAD_LOGS}')",
         "of another version": "UPDATE index_meta SET value = '1' WHERE key = 'schema_version'",
         "cut off": "UPDATE searchidx_chunks SET text = text || hex(zeroblob(99999))",  # more than it holds unwritten
     }

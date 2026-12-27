@@ -1073,7 +1073,7 @@ def _apply_phase2_incremental(
     annotations_applied = _reconcile_projects_and_tags(conn, accounts)
 
     records = {inc_state_key(account.name): account.record for account in accounts}
-    erased = {a.name or "": a.plan.erased for a in accounts if a.plan is not None and a.plan.new_sources}
+    logs = {a.name or "": (len(a.plan.new_sources), a.plan.erased) for a in accounts if a.plan and a.plan.new_sources}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
     store = VectorStore(vectors_dir, embedder) if vectors_dir is not None and embedder is not None else None
     if store is not None:  # which gives each text the vector it has for it, and has none made: that was done before
@@ -1097,7 +1097,7 @@ def _apply_phase2_incremental(
         vault_as_of=vault_as_of,
         update_atlas=redraw,
         extra_meta=[
-            *to_remember(read_index_meta(conn), erased, left_out),
+            *to_remember(read_index_meta(conn), logs, left_out),
             *((key, record) for key, record in records.items() if raw_states.get(key) != record),
             *meta_of(making),
         ],
