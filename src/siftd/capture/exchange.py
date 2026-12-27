@@ -545,6 +545,8 @@ class Arriving:
         self._still_there()
         if not is_whole:
             raise Damaged(f"chunk {self._sha256} arrived damaged")
+        # The oldest go first, and by the system's own clock all that come within some milliseconds are as old.
+        os.utime(self._file.fileno(), ns=(now := time.time_ns(), now))
         try:
             os.replace(self._name, self._staged)
         except FileNotFoundError:
@@ -894,6 +896,14 @@ class Store:
             ):
                 vault.settle(sent=sent)  # what is erased here may just have come in once more
         return ()
+
+    def waiting(self, chunks: Iterable[str]) -> int:
+        """How many bytes of ``chunks`` have come, for a log that is still to be taken in."""
+        size = 0
+        for path in map(self._staged, chunks):
+            with contextlib.suppress(FileNotFoundError):  # here already, or taken in by another exchange just now
+                size += path.stat().st_size
+        return size
 
     def _goes_on(self, device: str, tail: Tail) -> bool:
         """Whether there is more of a session's log here than where ``tail`` begins: then it is sent once more."""

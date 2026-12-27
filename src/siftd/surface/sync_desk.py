@@ -85,8 +85,9 @@ class SyncDesk:
                 "in its config.toml)"
             )
         parcel = parcel_from_json(raw)
-        lacking = self._store(account).receive(device, parcel)
-        size = sum(len(tail.data) for tail in parcel.tails)
+        store = self._store(account)
+        size = sum(len(tail.data) for tail in parcel.tails) + store.waiting(parcel.chunks)
+        lacking = store.receive(device, parcel)
         came_in = Moved.of(device_named(device), parcel, size) if parcel.tails and not lacking else None
         return {"lacking": list(lacking)}, came_in
 
