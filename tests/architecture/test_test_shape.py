@@ -425,6 +425,9 @@ RELATIONS = {
         f"{RELATIONS_FILE}::test_what_a_model_cost_is_what_each_provider_asked_for_it"
     ),
     "a_server_never_widens_what_it_is_sent": f"{RELATIONS_FILE}::test_a_server_never_widens_what_it_is_sent",
+    "a_server_has_what_it_is_sent_where_it_is_here": (
+        f"{RELATIONS_FILE}::test_a_server_has_what_it_is_sent_where_it_is_here"
+    ),
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
