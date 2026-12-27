@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -141,7 +142,8 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
         rel = url_path.lstrip("/")
         if rel and not any(part.startswith(".") for part in rel.split("/")):
             candidate = (root / rel).resolve()
-            if candidate.is_relative_to(root) and candidate.is_file():
+            # `Path.is_file` raises for a name that is too long for any disk before Python 3.14
+            if candidate.is_relative_to(root) and os.path.isfile(candidate):
                 return _file_response(request, candidate)
 
         if any(m.match(url_path) for m in _route_matchers(root / "routes.json")):

@@ -68,6 +68,7 @@ from siftd.capture.exchange import (  # noqa: E402
     Moved,
     Parcel,
     Store,
+    Tail,
     pull,
     push,
     received_logs,
@@ -329,6 +330,7 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert client.get("/no-such-route", headers={"Accept": "text/html"}).status_code == 404
         assert client.get("/no-such-route", headers={"Accept": "application/json"}).status_code == 404
         assert client.get("/../secret.txt").status_code == 404
+        assert client.get("/" + "a" * 300).status_code == 404  # no disk has a name of that length
 
         # A build keeps its names, so each is asked for again: 304 while the file stands, the new file when it does not
         for path in ("/app.js", "/", "/c/s_alice1"):
@@ -1454,6 +1456,9 @@ def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_la
         parcels = [size for path, size in counted.sent if path == "laptop"]
         assert len(parcels) > 3 and max(parcels) > 2 * PARCEL_LOG_BYTES * 0.9
         assert client.post("/api/v1/sync/devices/laptop/lacking", json=held_to_json(asked)).json() == {"tails": []}
+        no_name = Tail(name := next(iter(asked)), Held.of(b"", name), json.dumps(record).encode() + b"\n")
+        with pytest.raises(ExchangeError, match="is not a manifest"):  # no disk could hold it
+            hub.receive("laptop", Parcel((no_name,)))
         for path, method, most in (
             ("sync/devices/laptop", "POST", MAX_PARCEL),
             ("sync/devices/laptop/lacking", "POST", MAX_QUESTION),

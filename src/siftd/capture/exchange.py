@@ -601,7 +601,8 @@ class Store:
         return [self.vault / "devices" / device / log]
 
     def _read(self, device: str, log: str) -> bytes:
-        return b"".join(whole_lines(p.read_bytes()) for p in self._paths(device, log) if p.is_file())
+        # Not `Path.is_file`: before Python 3.14 it raises for a name that is too long for any disk, as a peer may send.
+        return b"".join(whole_lines(p.read_bytes()) for p in self._paths(device, log) if os.path.isfile(p))
 
     def _log_names(self, device: str) -> list[str]:
         """Every log ``device`` may have here, in the order to send them: what an erasure did away with, a manifest
@@ -847,7 +848,7 @@ class Store:
         """
         paths = [(tail, self._paths(device, tail.log)) for tail in parcel.tails]
         for tail, (path, *_) in paths:
-            if path.is_dir() or any(map(Path.is_file, path.parents)):
+            if os.path.isdir(path) or any(map(os.path.isfile, path.parents)):
                 raise ExchangeError(f"{device}: {tail.log} cannot be kept beside the logs that are here")
         self._check(device, parcel)
         for tail, kept in paths:
