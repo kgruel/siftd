@@ -915,11 +915,10 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
                 wrong.append(f"the store has a vector of what was erased: {sorted(text[:5] for text in left)}")
 
         def meanwhile(sent: Sequence[str]) -> None:
-            """What somebody does while these are in hand."""
-            if getattr(acting, "now", False):
+            """What somebody does while these are in hand, one thing at a time. Nobody has to wait for them."""
+            if not turn.acquire(blocking=False):
                 return
-            with turn:
-                acting.now = True
+            try:
                 what = next(happens, "nothing")
                 in_hand = {doc for doc in there if any(text.startswith(tuple(sent)) for text in texts[doc])}
                 docs = {"nothing": set(), "in hand": in_hand}.get(what, there.keys() - in_hand)
@@ -929,11 +928,12 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
                         vault, source = there.pop(begun[-1])
                         erase_source(vault, Address("laptop", source))
                 if begun and not what.endswith("slowly") and not away:
-                    if run(embed_new=how != "update with what is new", survey=False) is not None:
+                    if run(survey=False) is not None:
                         while begun:
                             gone.update(texts[begun.pop()])
                     look()
-                acting.now = False
+            finally:
+                turn.release()
 
         def answers(_nr: int, asked: dict[str, Any]) -> tuple[int, dict[str, str], bytes] | None:
             if asked["input"] == ["word"]:

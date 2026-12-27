@@ -1253,7 +1253,7 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
 def _with_a_portion(*, making: Making, **inputs: Any) -> RebuildResult:
     """Have a portion of the vectors made that the index lacks, and the index brought up to date with that. Only the
     vectors say how far they are: the update between two portions is short."""
-    making.begin(making.PORTION)
+    making.begin(making.PORTION, in_turn=True)
     gives = _make_what_waits(inputs["index_path"], making, inputs.get("legacy_vectors"))
     return update_index(**inputs | {"step": nobody}, survey=False, making=making, gives=gives)
 
