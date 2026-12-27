@@ -53,7 +53,7 @@ from verify.helpers import (
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
-from siftd.capture.exchange import Chosen, Store, pull, push, source_of
+from siftd.capture.exchange import ANNOTATIONS, ERASURES, Chosen, Store, log_of, pull, push, source_of
 from siftd.capture.vault import conversation_named, primary_of
 from siftd.ids import (
     OLD_KINDS,
@@ -62,7 +62,6 @@ from siftd.ids import (
     OLD_ROWS,
     account_folder,
     folder_ref,
-    imported_ref,
     imported_source,
     project_ref,
     repository_ref,
@@ -71,7 +70,7 @@ from siftd.ids import (
     workspace_id,
 )
 from siftd.index import RebuildResult, rebuild_index, resolve_session_id, update_index
-from siftd.index.projects import Placed, Said
+from siftd.index.projects import KNOWN, Placed, Said
 from siftd.index.query import (
     AmbiguousPrefixError,
     UnreadLog,
@@ -2290,6 +2289,25 @@ def _old_rows(root: Path, ran: Ran, *, names_only: bool) -> bytes:
             return old.rows_of([ran.ref], names_only=names_only)
 
 
+def _lose(there: Store, here: Store, ran: Ran, how: str, root: Path) -> None:
+    """What a server had of a log from ``here`` it has no more: somebody erased it on its page; or it lost the text; or
+    all of it, and has something else in its place, as from another disk, while the log goes on here."""
+    log, name = Address(here.device, ran.ref.removeprefix("session:")), here.device
+    if log not in [replace(at, generation=None) for at in Reader(there.vault).sources()]:
+        return
+    if how == "erased":
+        erase_source(Vault(there.vault, there.device), log, reason="gone")
+    elif how == "its text":
+        for chunk in Reader(there.vault).generation(log).chunks:
+            (there.vault / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst").unlink(missing_ok=True)
+    else:
+        there.forget(name, there.logs_of(name)[log.source])
+        replace(ran, folder="/w/diary", branch="main").capture(root / "other", there.vault, name)
+        kept, turns = log_of(log.source), itertools.count(2)
+        while here.held(name)[kept].size <= there.held(name)[kept].size:
+            ran.capture(root / "logs", here.vault, name, turns=next(turns))
+
+
 def _index_of_a_part(whole: CallContext, folder: Path, part: Collection[int]) -> tuple[set[tuple[str, str]], dict]:
     """What another machine makes of some of the logs of ``whole`` and all that is said there: these logs, each by its
     device and its source, and where its index has each conversation, by reference."""
@@ -2328,8 +2346,35 @@ _ALSO_ST = st.builds(
     turns=st.integers(1, 2),
     late=st.booleans(),
 )
+#: What ran on another machine, in folders with the same path or the same name, and what is said there of these; each
+#: with when it comes to a server: before the first push from here, between two, or after them.
+_BESIDE_ST = st.tuples(
+    st.integers(0, 2),
+    st.builds(
+        Ran,
+        n=st.integers(10, 13),
+        folder=st.sampled_from(["/w/api", "/w/loose", "/w/diary", "/x/api", "/x/api", "/x/diary/api", "/x/docs"]),
+        parent=st.none(),
+        branch=st.sampled_from([None, "main", "main"]),
+        remote=st.sampled_from([None, None, _API, _DIARY]),
+        repository=st.sampled_from([None, None, "/w/api", "/x"]),
+        changed=_CHANGED_ST,
+    ),
+)
+_SAID_BESIDE_ST = st.tuples(
+    st.integers(0, 2),
+    st.builds(
+        AnnotationEvent.placing,
+        st.sampled_from(["/x", "/x", "/x/api", "/w", "/w/api"]).map(folder_ref)
+        | st.just(repository_ref("host/me/api")),
+        st.sampled_from(["api", "diary", "diary", None]),
+        at=st.integers(10, 59).map(lambda s: f"2026-04-02T12:00:{s}Z"),
+        by=st.just("ada"),
+    ),
+)
 _ONE_SAYS = AnnotationEvent.placing(session_ref("claude_code", "s0"), "diary", at="2026-04-02T12:00:10Z", by="ada")
 _ALONE = {"first": (0, 0), "also": [], "lost": frozenset(), "imports": False, "pulls": False, "parts": []}
+_ALONE |= {"beside": [], "said_beside": [], "loses": None}
 
 
 @given(
@@ -2341,6 +2386,10 @@ _ALONE = {"first": (0, 0), "also": [], "lost": frozenset(), "imports": False, "p
     imports=st.booleans(),
     pulls=st.booleans(),
     parts=st.lists(st.frozensets(st.integers(0, 11), min_size=2), min_size=2, max_size=2),
+    beside=st.just([]) | st.lists(_BESIDE_ST, min_size=1, max_size=3, unique_by=lambda one: one[1].n),
+    said_beside=st.just([]) | st.lists(_SAID_BESIDE_ST, min_size=1, max_size=2),
+    loses=st.none()
+    | st.tuples(st.integers(1, 2), st.integers(0, 4), st.sampled_from(["erased", "its text", "all of it"])),
 )
 @example(  # That /w/api is a repository, the log of the other one says, and that one is in another project.
     **_ALONE,
@@ -2375,6 +2424,40 @@ _ALONE = {"first": (0, 0), "also": [], "lost": frozenset(), "imports": False, "p
 @example(  # A log that goes on, and goes, is no reason to hold back another one that goes by it.
     **_ALONE | {"also": [Also(0, "log", "laptop", "here", _ran(0, branch="main"), 2, late=True)], "first": (1, 0)},
     logs=[_ran(0, branch="main"), replace(_ran(1, branch="main"), folder="/w/api/docs")],
+    says=[],
+)
+@example(  # One that goes on in another project does not go any more, and there it is where it was.
+    **_ALONE
+    | {"also": [Also(0, "log", "laptop", "here", replace(_ran(0, remote=_DIARY), folder="/w/loose"), 2, late=True)]}
+    | {"first": (1, 0)},
+    logs=[replace(_ran(0, remote=_API), folder="/w/loose")],
+    says=[],
+)
+@example(  # What is only a guess there another machine's log turns: api is what both checkouts are called.
+    **_ALONE
+    | {"also": [Also(0, OLD_NAMES, "bench", "here", _ran(0, remote=_API), 1, late=False)]}
+    | {"beside": [(2, replace(_ran(10, branch="main"), folder="/x/api"))]}
+    | {"said_beside": [(2, AnnotationEvent.placing(folder_ref("/x"), "diary", at="2026-04-02T12:00:11Z", by="ada"))]},
+    logs=[_ran(0)],
+    says=[],
+)
+@example(  # That somebody said there on another machine what would make it known lets nothing go.
+    **_ALONE
+    | {"also": [Also(0, OLD_NAMES, "bench", "here", _ran(0, remote=_API), 1, late=False)]}
+    | {"said_beside": [(0, AnnotationEvent.placing(folder_ref("/w"), "api", at="2026-04-02T12:00:11Z", by="ada"))]},
+    logs=[_ran(0)],
+    says=[],
+)
+@example(  # Nor is one known there that goes by another machine's log of it: what else that sends decides then.
+    **_ALONE
+    | {"also": [Also(0, "log", "bench", "there", _ran(0, branch="main"), 2, late=False)], "pulls": True}
+    | {"beside": [(2, _ran(10, remote=_API))]}
+    | {
+        "said_beside": [
+            (0, AnnotationEvent.placing(repository_ref("host/me/api"), "diary", at="2026-04-02T12:00:11Z", by="ada"))
+        ]
+    },
+    logs=[_ran(0, branch="main")],
     says=[],
 )
 @example(  # Or it has less than is here of that, so that it goes by the log that comes second here.
@@ -2431,11 +2514,15 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
     imports: bool,
     pulls: bool,
     parts: list[frozenset[int]],
+    beside: list[tuple[int, Ran]],
+    said_beside: list[tuple[int, AnnotationEvent]],
+    loses: tuple[int, int, str] | None,
 ) -> None:
     """By the index of each: the project of all that the server has from this machine, in an account, and what that
     project is tagged. Some logs and words may come after a first push. Of a conversation there may be more here than
     this machine's log, or no such log, and less there: each copy says something else of where it ran. What a push
-    names is right as well, once somebody says which project it is in here. It holds nothing back that would be.
+    names is right as well, once somebody says which project it is in here; but for one that the server has something
+    else in place of, and is told nothing about. It holds nothing back that would be.
 
     So it knows of any part of the copies which projects an index of these has the conversations in."""
     with workdir() as root:
@@ -2451,26 +2538,27 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
             replace(one, ran=replace(one.ran, n=ran.n, parent=ran.parent)) for one, ran in zip(also, of, strict=True)
         ]
 
-        def read(ctx: CallContext) -> dict[str, tuple[str | None, bool]]:
-            """Each conversation of an index, by its reference: the project, and whether it has the tag of ``api``."""
+        def read(ctx: CallContext) -> dict[str, tuple[str | None, bool, bool]]:
+            """Each conversation of an index, by its reference: the project, whether it has the tag of ``api``, and
+            whether that it is in this one is more than a guess."""
             update_index_of(ctx)
             with contextlib.closing(sqlite3.connect(ctx.index_path)) as conn:
                 rows = conn.execute(
                     "SELECT canonical_ref, project, EXISTS (SELECT 1 FROM session_tags t WHERE t.session_id = s.id "
-                    "AND t.tag = 'flag') FROM sessions s"
+                    "AND t.tag = 'flag'), project_by FROM sessions s"
                 ).fetchall()
-            return {ref: (project, bool(flagged)) for ref, project, flagged in rows}
+            return {ref: (project, bool(flagged), by in KNOWN) for ref, project, flagged, by in rows}
 
-        def other_than_here(device: str) -> dict[str, str]:
-            """What the server has of ``device`` that is not here, or not as it is there: each log's conversation."""
-            ours = laptop.held(device)
-            logs = (log for log, at in work.held(device).items() if "/" in log and ours.get(log) != at)
-            return {at: session_id(conversation_named(at)) for at in map(primary_of, map(source_of, logs))}
+        def not_here(device: str) -> set[str]:
+            """The conversations of which the server has something of ``device`` that is not here."""
+            logs = (log for log, at in work.held(device).items() if "/" in log and not laptop.holds(device, log, at))
+            return {session_id(conversation_named(source_of(log))) for log in logs}
 
         def is_right(ref: str, theirs: dict[str, Any], mine: dict[str, Any]) -> bool:
-            return theirs[ref] == mine[ref] or (theirs[ref][0] is None and mine[ref][0] != "api")
+            (project, _, is_known), (own, _, known_here) = theirs[ref], mine[ref]
+            return (project == own or (project is None and own != "api")) and (is_known or not known_here)
 
-        def if_all_went() -> dict[str, tuple[str | None, bool]]:
+        def if_all_went() -> dict[str, tuple[str | None, bool, bool]]:
             """What the server would have, had it been sent all that is known to be in its project here."""
             with tempfile.TemporaryDirectory(dir=root) as tmp:
                 for folder in ("vault", "annotations", "accounts"):
@@ -2484,26 +2572,37 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
                 return read(replace(there, index_path=Path(tmp, "work.db"), accounts_dir=Path(tmp, "accounts")))
 
         def pushed() -> list[Astray]:
-            """What a push names. All else that the server has then, it has as it is here, unless it goes by what
-            nobody here can know: what a log said before it went on here and did not go any more, or what the siftd.db
-            of another machine says of the folder that this one is in too."""
-            mine = read(here)
-            choice = push_to(here, remote, work).choice
-            assert choice is not None
+            """What a push names. All else that the server has then, it has as it is here, and knows so. Nothing goes
+            only by what it says that other machines said."""
+            mine, may_go = read(here), None
+            unheard = Store(work.vault, root / f"unheard-{len(list(root.glob('unheard-*')))}", "work")
+            if work.said("bench", ANNOTATIONS):
+                shutil.copytree(work.annotations, unheard.annotations, ignore=shutil.ignore_patterns("bench.jsonl"))
+                may_go = push_to(here, remote, unheard, dry_run=True).choice
+            done = push_to(here, remote, work)
+            assert (choice := done.choice) is not None
+            assert may_go is None or choice.chosen.logs <= may_go.chosen.logs
             theirs, stray = read(there), {one.id: one for one in choice.stray}
             held_back = {one.id for one in (*choice.would_stray, *choice.guesses)}
-            before, others = other_than_here("laptop"), other_than_here("bench")
-            assert before or others or all(one.is_known for one in (*choice.would_stray, *choice.stray))
-            if choice.would_stray and not (before or others):
+            left_out = {session_id(conversation_named(source_of(one.log))) for one in done.left_out}
+            assert left_out.isdisjoint(stray.keys() | held_back), "a push says one thing of each"
+            gone = {line for on in work.erased_by() for line in work.said(on, ERASURES)}
+            gone -= {line for on in laptop.erased_by() for line in laptop.said(on, ERASURES)}
+            lacks = [log for log, at in work.held("laptop").items() if at.whole is not None]
+            unsure = bool(not_here("laptop") or not_here("bench") or gone or lacks)
+            assert unsure or all(one.is_known for one in (*choice.would_stray, *choice.stray))
+            of_bench = {session_id(conversation_named(at.source)) for at in Reader(work.vault).sources(device="bench")}
+            if choice.would_stray and not (unsure or work.said("bench", ANNOTATIONS)):
                 would, refs = if_all_went(), {session_id(ref): ref for ref in mine}
-                assert not all(is_right(refs[one.id], would, mine) for one in choice.would_stray)
-            assert all(flagged == (project == "api") for project, flagged in theirs.values())
+                assert any(one.id in of_bench or not is_right(refs[one.id], would, mine) for one in choice.would_stray)
+            assert all(flagged == (project == "api") for project, flagged, _ in theirs.values())
             from_here = {conversation_named(at.source): at for at in Reader(work.vault).sources(device="laptop")}
+            settled.clear()
             for ref in from_here.keys() & theirs.keys() & mine.keys():
                 sid, right = session_id(ref), is_right(ref, theirs, mine)
-                goes_by_more = before or (sid not in others.values() and any(map(imported_ref, others)))
-                assert right or sid in stray.keys() | held_back or goes_by_more
-                assert not right or sid not in stray or before or others
+                settled.update({sid} - stray.keys() - held_back - left_out)
+                assert right or sid in stray.keys() | held_back | left_out
+                assert not right or sid not in stray or unsure or sid in of_bench
             assert stray.keys() <= {*map(session_id, from_here)}
             return [*choice.would_stray, *choice.stray]
 
@@ -2511,11 +2610,27 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
         append_annotations(here.annotations_dir, "laptop", [flag])
         if in_old := {one.ran.ref: one.ran for one in also if one.what == "a siftd.db"}:
             _write_old_database(root / "siftd.db", in_old.values())
+
+        settled = set[str]()  # those the server has where they are, and knows it
+
+        def others_come(when: int) -> None:
+            """What ran on another machine moves nothing that the server knew of what is from here."""
+            if ran_there := [ran for at, ran in beside if at == when]:
+                known = {ref: at for ref, at in read(there).items() if at[2] and session_id(ref) in settled}
+                for ran in ran_there:
+                    ran.capture(root / "logs", work.vault, "bench")
+                now = read(there)
+                assert {ref: now[ref] for ref in known} == known
+            append_annotations(work.annotations, "bench", [line for at, line in said_beside if at == when])
+            if loses is not None and loses[0] == when:
+                _lose(work, laptop, logs[loses[1] % len(logs)], loses[2], root)
+
         named: list[Astray] = []
         for late, some, words in (
             (False, logs[: first[0]], says[: first[1]]),
             (True, logs[first[0] :], says[first[1] :]),
         ):
+            others_come(int(late))
             for ran in (ran for ran in some if ran.n not in lost):
                 ran.capture(root / "logs", here.vault_dir, "laptop")
             for one, ran in ((one, ran) for one, ran in zip(also, of, strict=True) if one.late == late):
@@ -2527,6 +2642,8 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
                 update_index_of(here)
                 import_old_database(here)
             named = pushed()
+        others_come(2)
+        named = pushed()
         event(f"names {len(named)}")
         event(f"names one that nobody here can know of: {any(not one.is_known for one in named)}")
         target(float(min(len(named), 3)), label="conversations that a push names")
@@ -2539,10 +2656,11 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
             ]
             append_annotations(here.annotations_dir, "laptop", lines)
             named = pushed() if lines else named
-        assert all(one.project is None for one in named)
+        assert all(one.project is None or one.id in not_here("laptop") for one in named)
 
         for number, part in enumerate(parts if here.vault_dir.is_dir() else ()):
             update_index_of(here)
-            copies = captured_logs(here.index_path, here.vault_dir, here.annotations_dir, "laptop").copies
+            _, ours, copies = captured_logs(here.index_path, here.vault_dir, here.annotations_dir, "laptop")
             has, places = _index_of_a_part(here, root / f"part-{number}", part)
+            places = {ref: at for ref, at in places.items() if ref in ours}  # not one that was erased
             assert copies.places(has, Said.of(read_annotations(here.annotations_dir)), device="work") == places

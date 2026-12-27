@@ -4419,7 +4419,7 @@ _FORGED_ST = st.builds(
 @given(
     own=st.lists(_FORGED_ST, max_size=5, unique_by=lambda one: one.ref),
     forged=st.lists(
-        st.tuples(_FORGED_ST, st.sampled_from(["laptop", "bench"]), st.booleans()),
+        st.tuples(_FORGED_ST, st.sampled_from(["laptop", "bench", "siftd.db"]), st.booleans()),
         max_size=5,
         unique_by=lambda one: one[0].ref,
     ),
@@ -4430,17 +4430,31 @@ _FORGED_ST = st.builds(
     forged=[(_ran(None, name="c1", sent_by="c2"), "bench", False)],
     lines=[AnnotationEvent.placing(session_ref("claude_code", "c2"), "home", at="2026-12-09T12:00:10Z", by="ada")],
 )
+@example(  # Of another one that ran in the folder, siftd.db had that this was a checkout of something else.
+    own=[_ran("/c/api", "host/org/api", name="c0"), _ran("/c/api", name="c1")],
+    forged=[(_ran("/c/api", "host/org/work", True, name="c2"), "siftd.db", False)],
+    lines=[AnnotationEvent.placing(repository_ref("host/org/work"), "work", at="2026-12-09T12:00:10Z", by="ada")],
+)
 @settings(max_examples=400, deadline=None)
 def test_no_log_from_elsewhere_makes_a_project_known(
     own: list[Facts], forged: list[tuple[Facts, str, bool]], lines: list[AnnotationEvent]
 ) -> None:
     """Whatever a server that is sent some projects only gives this machine for its own logs, or for another machine's,
     also by way of a server that is sent everything: what is known here of a conversation is what would be without
-    them, or less. Of theirs, only what a person says. And that is so by whatever ids, and in whatever order."""
+    them, or less. Of theirs, only what a person says. And that is so by whatever ids, and in whatever order.
+
+    It is just what would be without them, unless they are of one that sent it. So it is with what siftd.db had of
+    others that ran here."""
     alone = _placed(own, lines)
     refs = {one.ref for one in own}
+    told = {"device": "laptop", "sent_by": None}
+    by_log = {**told, "remote": None, "repository": None, "in_repository": None}
     theirs = [
-        replace(one, device=at, elsewhere=at == "laptop" or noted) for one, at, noted in forged if one.ref not in refs
+        replace(one, **told, by_log=replace(one, **by_log))
+        if at == "siftd.db"
+        else replace(one, device=at, elsewhere=at == "laptop" or noted)
+        for one, at, noted in forged
+        if one.ref not in refs
     ]
     placed = _placed([*theirs, *own], lines)
     by_other_ids = dict(enumerate([*own, *theirs][::-1]))  # as an account's are, on a server
@@ -4448,6 +4462,12 @@ def test_no_log_from_elsewhere_makes_a_project_known(
     assert {by_other_ids[int(n)].ref: place for n, place in again.items()} == placed
     for ref, place in alone.items():
         assert placed[ref] == place or placed[ref].by not in KNOWN, "a log from elsewhere put it in a project"
+        senders, sender = set[str](), next(one.sent_by for one in own if one.ref == ref)
+        while sender is not None and (of := session_ref("claude_code", sender)) not in senders:
+            senders.add(of)
+            sender = next((one.sent_by for one in own if one.ref == of), None)
+        if place.by in KNOWN and senders <= refs:
+            assert placed[ref] == place, "a log of another conversation took what is known of it away"
     for one in theirs:
         if one.elsewhere and one.ref not in Said.of(lines).sessions:
             assert placed[one.ref].by not in KNOWN

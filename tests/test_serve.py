@@ -1909,7 +1909,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
             "mixed": 0,
             "in_no_project": 0,
             "guessed": [guessed],
-            "in_another_project": [],
+            "not_known_there": [],
         }
         rc, out, err = siftd("laptop", "db", "push", "hub")
         assert out == "Nothing new for hub\n" and "1 conversation not sent, as the project of it is a guess" in err
@@ -2116,17 +2116,18 @@ def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
         assert sorted(row["prompts"] for row in rows) == ([2, 4] if has_more else [2])
 
 
-def test_a_push_names_what_the_server_would_have_in_another_project(
+def test_a_push_names_what_the_server_would_not_know_the_project_of(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commands: of a folder in a repository only another conversation says so, and that one does not go; or comes
     only when the server has the first already; or it cannot be sent, for its text is gone; or another machine sent what
-    it captured of the same one. Each time the push names the one that goes by it, and how to have it right there."""
+    it captured of the same one; or the server would only guess what is known here. Each time the push names the one
+    that goes by it, and how to have it right there."""
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
     siftd = functools.partial(_siftd_of, tmp_path, "laptop")
 
-    def capture(sid: str, folder: str) -> str:
-        _capture_one(tmp_path, sid, folder, f"about {sid}", git=True)
+    def capture(sid: str, folder: str, *, git: bool = True) -> str:
+        _capture_one(tmp_path, sid, folder, f"about {sid}", git=git)
         assert siftd("ingest", "--skip-capture", "--no-atlas")[0] == 0
         return session_id(session_ref("claude_code", sid))
 
@@ -2146,7 +2147,7 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
             "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
         )
         (tmp_path / "config.toml").write_text(
-            f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["green", "tool", "kit"]\n'
+            f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["green", "tool", "kit", "pot"]\n'
             f'[auth]\ntoken = "{_mint_jwt("ada", scopes="siftd:write")}"\n'
         )
         push, dry_run = ("db", "push", "hub"), ("db", "push", "hub", "--dry-run")
@@ -2154,14 +2155,14 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         assert siftd("project", "orange", moved)[0] == 0
         rc, out, err = siftd(*dry_run)
         assert rc == 0 and out.startswith("Nothing to send to hub\n") and "orange" not in out
-        assert "1 conversation not to be sent, as hub would not have it in the project that it is in here" in out
+        assert "1 conversation not to be sent, as hub would not know which project it is in here" in out
         assert f"  green: 1 conversation, there in lib\n    /code/green/lib\n      {below}  about below\n" in out
         assert "`siftd project NAME ID` says it" in out
         told = json.loads(siftd(*push, "--json")[1])
         one = {"id": below, "title": "about below", "project": "green", "project_by": "repository"}
-        one |= {"folder": "/code/green/lib", "there": "lib", "is_known": True}
-        assert (told["sessions"], told["held_back"]["in_another_project"], told["in_another_project"]) == (0, [one], [])
-        assert "1 conversation not sent, as hub would not have it in the project that it is in here" in siftd(*push)[2]
+        one |= {"folder": "/code/green/lib", "there": "lib", "there_by": "repository", "is_known": True}
+        assert (told["sessions"], told["held_back"]["not_known_there"], told["not_known_there"]) == (0, [one], [])
+        assert "1 conversation not sent, as hub would not know which project it is in here" in siftd(*push)[2]
         assert siftd("project", "green", below)[0] == 0
         rc, out, err = siftd(*push)
         assert out.startswith("Pushed 1 conversation to hub") and "in here" not in err and there() == {below: "green"}
@@ -2170,7 +2171,7 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         assert siftd(*push)[1].startswith("Pushed 1 conversation to hub") and there()[tool] == "tool"
         capture("late", "/code/mono")
         rc, out, err = siftd(*push)
-        stray = "1 conversation on hub already and not in the project there that it is in here"
+        stray = "1 conversation on hub already, and it does not know which project it is in here"
         assert out == "Nothing new for hub\n" and stray in err
         assert (
             f"  mono: 1 conversation, there in tool\n    /code/mono/tool\n      {tool}  about tool\n"
@@ -2194,13 +2195,33 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         assert _siftd_of(tmp_path, "bench", *push)[0] == 0
         both = capture("both", "/code/green")
         rc, out, err = siftd(*push)
-        assert (
-            out == "Nothing new for hub\n" and "1 conversation not sent, as hub may not have it in the project" in err
-        )
+        assert out == "Nothing new for hub\n" and "1 conversation not sent, as hub may not know which project" in err
         assert f"  green: 1 conversation, there maybe in another\n    /code/green\n      {both}" in siftd(*dry_run)[1]
         assert there()[both] == "tool" and siftd("db", "pull", "hub")[0] == 0
         rc, out, err = siftd(*push)
         assert out.startswith("Pushed 1 conversation to hub") and "may not" not in err and there()[both] == "green"
+
+        # Of a folder that the logs there say nothing of the server could guess, and the next log might turn that.
+        assert siftd("project", "orange", capture("branch", "/code/pot"))[0] == 0
+        plain = capture("plain", "/code/pot", git=False)
+        assert "1 conversation not sent, as hub would not know which project it is in here" in siftd(*push)[2]
+        named = "  pot: 1 conversation, there in pot, guessed by their folder, of which no log says that it is a "
+        assert named in siftd(*dry_run)[1] and plain not in there()
+        assert siftd("project", "pot", "--folder", "/code/pot")[0] == 0
+        assert siftd(*push)[1].startswith("Pushed 1 conversation to hub") and there()[plain] == "pot"
+
+        # What the server has something else of does not go, and is said to be that and nothing else.
+        vault, _annotations = account_dirs(tmp_path / "hub" / "accounts", "ada")
+        manifest = Path("devices", "laptop", "sources", "claude_code", "plain.jsonl")
+        _capture_one(tmp_path, "plain", "/code/pot", "about pots", git=False, on="other", names=["laptop"])
+        shutil.copytree(tmp_path / "other" / "vault" / "chunks", vault / "chunks", dirs_exist_ok=True)
+        shutil.copy(tmp_path / "other" / "vault" / manifest, vault / manifest)
+        for text in ("about pans", "about a pan and a lid"):
+            _capture_one(tmp_path, "plain", "/code/pot", text, git=False)
+        assert siftd("ingest", "--skip-capture", "--no-atlas")[0] == 0
+        rc, out, err = siftd(*push)
+        assert out == "Nothing new for hub\n" and "1 log not sent, as hub has something else of it" in err
+        assert "may not know" not in err
 
 
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(
@@ -2240,7 +2261,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert siftd("laptop", "db", "import")["conversations"] == 7
 
         sent = siftd("laptop", "db", "push", "hub")
-        held_back = {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []} | {"in_another_project": []}
+        held_back = {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []} | {"not_known_there": []}
         assert (sent["sessions"], sent["held_back"]) == (4, held_back)
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))

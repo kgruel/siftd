@@ -20,8 +20,10 @@ and a folder that is in no repository names no project. A path that is spelled s
 ``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
-asked about it (:class:`Folders`). A log that came here from a server that is sent some projects only is no
-witness: what it says itself decides nothing that such a server is sent (``elsewhere``), and of folders it says nothing.
+asked about it (:class:`Folders`). What ``siftd.db`` had of a conversation speaks for that one alone, whoever imported
+it. So what is known of a conversation no other machine's log of another one changes, and what is a guess it may. A log
+that came here from a server that is sent some projects only is no witness: what it says itself decides nothing that
+such a server is sent (``elsewhere``), and of folders it says nothing.
 """
 
 from __future__ import annotations
@@ -95,6 +97,7 @@ class Facts:
     old: bool = False  # from siftd.db: with a remote, its folder may be another checkout of the repository
     elsewhere: bool = False  # the log came from a server that is sent some projects only
     sent_by: str | None = None  # what the log calls the conversation that sent this one, an agent
+    by_log: Facts | None = None  # where siftd.db adds to what the log says: what that says alone
 
 
 def where_it_ran(
@@ -198,7 +201,8 @@ class Repository:
 
 class Folders:
     """What the logs that one machine captured say of its folders: which are in a repository, and in which. What
-    ``siftd.db`` says of them may be of another machine's, so that is asked only for a guess (``with_old``)."""
+    ``siftd.db`` says of them may be of another machine's, also where another log says the rest, so that is asked only
+    for a guess (``with_old``)."""
 
     def __init__(self, facts: Iterable[Facts], *, with_old: bool = False) -> None:
         self._at: dict[str, str] = {}  # the folder of the repository, by a folder in it, as git said
@@ -208,7 +212,7 @@ class Folders:
         self._in_none: set[str] = set()
         self._outside: set[str] = set()  # those that git says so of
         self._spelled: dict[str, set[str]] = {}
-        for one in facts:
+        for one in (one if with_old else one.by_log or one for one in facts):
             if one.elsewhere or (one.old and not with_old) or (folder := one.folder or one.repository) is None:
                 continue
             if one.outside:

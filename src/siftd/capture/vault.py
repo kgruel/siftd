@@ -792,6 +792,22 @@ def erasure_logs(vault_dir: Path) -> dict[Path, os.stat_result]:
     return logs
 
 
+def as_it_was(vault_dir: Path, folder: Path, logs: Mapping[tuple[str, str], int]) -> Path:
+    """In ``folder``, a vault to read these ``logs`` from as they were, each by its device and its source, when so many
+    bytes of its manifest were written; less what is erased by now. It reads the texts where they are, and is not to be
+    written in."""
+    for path in (*erasure_logs(vault_dir), vault_dir / "vault.json"):
+        there = folder / path.relative_to(vault_dir)
+        there.parent.mkdir(parents=True, exist_ok=True)
+        there.write_bytes(path.read_bytes())
+    for (device, source), size in logs.items():
+        manifest = Path("devices", device, "sources", f"{disk_name(source)}.jsonl")
+        (folder / manifest).parent.mkdir(parents=True, exist_ok=True)
+        (folder / manifest).write_bytes((vault_dir / manifest).read_bytes()[:size])
+    (folder / "chunks").symlink_to((vault_dir / "chunks").absolute())
+    return folder
+
+
 def erasures_told(vault_dir: Path) -> int | None:
     """How many bytes a vault has of what was erased; None where there is no vault. Another answer than before means
     that something was erased since, or that nobody can say."""

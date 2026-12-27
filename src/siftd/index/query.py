@@ -20,7 +20,7 @@ from rawcask import Reader, normalize_device
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
-from siftd.capture.vault import conversation_named, erased_from, last_kept, received_logs
+from siftd.capture.vault import as_it_was, conversation_named, erased_from, last_kept, received_logs
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
@@ -1328,6 +1328,8 @@ def conversations_in(index_path: Path, logs: Collection[tuple[str, str]]) -> fro
 
 
 type _At = tuple[str, str]  # a log, by its device and its source
+#: The same, as it is here by now; or as it was once, by how long the manifest was of each source that it consists of.
+type _AsOf = tuple[_At, frozenset[tuple[str, int]] | None]
 
 
 class _Copy(NamedTuple):
@@ -1342,7 +1344,7 @@ class _Copy(NamedTuple):
         sent_by = next((link["parent_external_id"] for link in folded.links if link["kind"] == "subagent"), None)
         touched = tuple((str(at["path"]), at["edits"] + at["writes"] > 0) for at in folded.files)
         rank = replace(rank_for_folded(folded), received=False)  # whoever gave it here, there it is a log like any
-        return cls(rank, {**folded.catalog, "sent_by": sent_by}, touched)
+        return cls(rank, {**folded.catalog, "received": None, "sent_by": sent_by}, touched)
 
 
 class Copies:
@@ -1361,32 +1363,46 @@ class Copies:
     ) -> None:
         self._index_path, self._sources, self._logs = index_path, sources, logs
         self._rows = {str(row["canonical_ref"]): row for row in rows}
-        self._read: dict[_At, tuple[tuple[_Copy, ...], tuple[OldNames, ...]]] = {}
+        self._read: dict[_AsOf, tuple[tuple[_Copy, ...], tuple[OldNames, ...]]] = {}
 
     def places(
-        self, has: Collection[_At], said: Said, *, device: str, without: Collection[str] = ()
+        self,
+        has: Collection[_At],
+        said: Said,
+        *,
+        device: str,
+        before: Mapping[_At, Mapping[str, int]] | None = None,
+        without: Collection[str] = (),
+        of: str | None = None,
     ) -> dict[str, Placed]:
         """The project of each conversation, by reference, as ``device`` finds out by the rule when it ``has`` these of
         the copies that are here, and has heard what is ``said``: of those that one of these is a copy of, but for the
-        ones to do ``without``."""
+        ones to do ``without``. Of a copy that went on here since, it has what there was ``before``, when the manifests
+        of its sources were so long.
+
+        With ``of``, this machine: what is known of one by another machine's log, and not as somebody says it of the
+        conversation, is known ``elsewhere``. That goes by what else ran on that machine, which nobody here may have."""
         there, asked = dict[str, list[_At]](), dict[str, list[_At]]()
+        as_of = {at: (at, frozenset(was.items())) for at, was in (before or {}).items()}
         for ref in self._rows.keys() - without:
             ats = [at for at in self._sources.get(ref, ()) if at in has and at in self._logs]
             if not all(beside_a_log(source) for _, source in ats):
-                there[ref], asked[ref] = ats, self._not_in_the_index(ref, ats)
-        self._read_all({at for ats in asked.values() for at in ats} - self._read.keys())
+                there[ref] = ats
+                asked[ref] = self._not_in_the_index(ref, ats) if as_of.keys().isdisjoint(ats) else ats
+        self._read_all({as_of.get(at, (at, None)) for ats in asked.values() for at in ats} - self._read.keys())
+        read_of = {at: self._read[as_of.get(at, (at, None))] for ats in asked.values() for at in ats}
         facts, touched = dict[str, Facts](), dict[str, Touched]()
         for ref, ats in asked.items():
             best: _Copy | None = None
             if (read := self._read_from(ref)) in ats or read not in there[ref]:
-                for copy in (copy for at in ats for copy in self._read[at][0] if copy.row["canonical_ref"] == ref):
+                for copy in (copy for at in ats for copy in read_of[at][0] if copy.row["canonical_ref"] == ref):
                     best = copy if should_replace_existing(copy.rank, best.rank if best else None) else best
                 if best is None:
                     continue  # What is there of it cannot be read, or not any more.
-            names = join_old_names((said for at in ats for said in self._read[at][1] if said.ref == ref), {ref})
+            names = join_old_names((said for at in ats for said in read_of[at][1] if said.ref == ref), {ref})
             old = names[ref].place(normalize_device(device)) if names else OldPlace()
-            one = facts_by(best.row if best else self._rows[ref], old, device=device)
-            facts[sid := session_id(ref)] = replace(one, elsewhere=False)  # there it is nobody's doubtful word
+            row = best.row if best else {**dict(self._rows[ref]), "received": None}  # nobody's doubtful word there
+            facts[sid := session_id(ref)] = facts_by(row, old, device=device)
             if best is not None:
                 touched[sid] = best.touched
 
@@ -1395,6 +1411,11 @@ class Copies:
                 return {**touched_by_each(conn, set(sids) - touched.keys()), **touched}
 
         places = place_all(facts, said, files_of)
+        if of is not None:
+            others = (
+                sid for sid, one in facts.items() if one.device != of and places[sid].by in ("place", "repository")
+            )
+            places |= {sid: replace(places[sid], by="elsewhere") for sid in others}
         return {one.ref: places[sid] for sid, one in facts.items()}
 
     def _not_in_the_index(self, ref: str, ats: list[_At]) -> list[_At]:
@@ -1416,14 +1437,26 @@ class Copies:
         """The copy that the index goes by."""
         return self._rows[ref]["source_device"], self._rows[ref]["source_ref"]
 
-    def _read_all(self, wanted: Collection[_At]) -> None:
+    def _read_all(self, wanted: Collection[_AsOf]) -> None:
         if not wanted:
             return
-        ats = sorted(wanted)
+        self._read |= dict.fromkeys(wanted, ((), ()))
         with run_folder(self._index_path) as folder, LogReader(folder) as reader:
-            reads = reader.read((self._logs[at] for at in ats), _NO_PRICES, account=None, of=len(ats))
-            for at, read in zip(ats, reads, strict=True):
-                self._read[at] = tuple(map(_Copy.of, read.sessions)), read.old_names
+            earlier = self._earlier({at: was for at, was in wanted if was is not None}, folder / "earlier")
+            logs = {one: earlier.get(one[0]) if one[1] is not None else self._logs[one[0]] for one in wanted}
+            logs = {one: log for one, log in sorted(logs.items(), key=lambda item: item[0][0]) if log is not None}
+            reads = reader.read(logs.values(), _NO_PRICES, account=None, of=len(logs))
+            for one, read in zip(logs, reads, strict=True):
+                self._read[one] = tuple(map(_Copy.of, read.sessions)), read.old_names
+
+    def _earlier(self, before: Mapping[_At, Iterable[tuple[str, int]]], folder: Path) -> dict[_At, Log]:
+        """These logs as they were."""
+        if not before:
+            return {}
+        sources = {(device, source): size for (device, _), was in before.items() for source, size in was}
+        (vault_dir,) = {self._logs[at].vault_dir for at in before}
+        scan = scan_vault_fingerprints(as_it_was(vault_dir, folder, sources), device=min(before)[0])
+        return {split_source_key(key): log for key, log in scan.logs.items()}
 
 
 class Captured(NamedTuple):
