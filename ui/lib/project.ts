@@ -2,7 +2,7 @@ import type { Sources } from '../app.contract.d.ts';
 import { agentsSent, corpusNow, renewCorpus, type Conversation } from './corpus';
 import { postJson, Refusal } from './http';
 import { conversationBase, renewReader } from './reader';
-import { knownBy } from './transcript';
+import { knownBy, placeSaid } from './transcript';
 import { barredBy } from './auth';
 import { plural } from './format';
 
@@ -60,8 +60,6 @@ function offered(typed: string, count: Map<string, number>, but: string): string
   return names.sort((a, b) => begins(a) - begins(b) || count.get(b)! - count.get(a)! || (a < b ? -1 : 1)).slice(0, OFFERED);
 }
 
-const inIt = (project: string): string => (project === '' ? 'in no project' : `in ${project}`);
-
 export function makeProject(deps: Deps): Pick<Sources, 'projectAt' | 'projectGoes' | 'sayProject'> {
   const projectAt: Sources['projectAt'] = async ([id, ask, draft, signed]) => {
     const answer = await deps.read(id), all = deps.all();
@@ -110,7 +108,7 @@ export function makeProject(deps: Deps): Pick<Sources, 'projectAt' | 'projectGoe
         ? await deps.postJson<any>('/api/v1/projects/places', placed(place, project), SAY_WAIT)
         : await deps.postJson<any>('/api/v1/projects/conversations', { conversations: [id], project }, SAY_WAIT);
       await deps.renew(id).catch(() => {});
-      const moved = Number(reply?.moved) || 0, now = String((await deps.read(id).catch(() => null))?.project ?? '');
+      const moved = Number(reply?.moved) || 0, now = await deps.read(id).catch(() => null);
       return { id, ask, error: '', said: whatIsSo(project, whole, moved, now) };
     } catch (e) {
       return { id, ask, said: '', error: whyNot(e) };
@@ -120,12 +118,12 @@ export function makeProject(deps: Deps): Pick<Sources, 'projectAt' | 'projectGoe
   return { projectAt, projectGoes, sayProject };
 }
 
-/** What is so once it is said. `moved` counts all that are in another project than before; `now` is where this one is. */
-function whatIsSo(project: string | null, whole: boolean, moved: number, now: string): string {
+/** What is so once it is said. `moved` counts all that are in another project than before; `now` is this one as siftd answers it then. */
+function whatIsSo(project: string | null, whole: boolean, moved: number, now: any): string {
   const more = moved > 1 ? `, and ${plural(moved - 1, 'other')} moved with it` : '';
-  if (project === null) return `Taken back. It is ${inIt(now)} now${more}.`;
+  if (project === null) return `Taken back. It is ${placeSaid(now, ' now')}${more}.`;
   if (!whole) return moved === 0 ? `It is in ${project}, as you say.` : `It is in ${project} now${more}.`;
-  const stays = now === project ? '' : ` This one stays ${inIt(now)}.`, later = `What runs there later goes to ${project} too.`;
+  const stays = now?.project === project ? '' : ` This one stays ${placeSaid(now)}.`, later = `What runs there later goes to ${project} too.`;
   return `${moved === 0 ? 'None had to move.' : `${plural(moved, 'conversation')} moved to ${project}.`}${stays} ${later}`;
 }
 

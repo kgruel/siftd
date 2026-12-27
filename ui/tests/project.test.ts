@@ -83,6 +83,17 @@ test('siftd says how many ran there and would go, asked of a project that nobody
   expect(await setup({}, new Refusal('no', 403)).goes('n')).toMatchObject({ known: false, ran: 0, go: 0 });
 });
 
+test('one in a project that does not come here says so, and what was said is taken back or said anew as of any', async () => {
+  const answers = { n: { project: null, project_by: 'said', ran_in: { folder: '/home/ada/.config', repository: null } }, n2: { project: null, project_by: 'place', project_from: { folder: '/home/ada' } }, a1: { project: null, project_by: 'said', project_from: { conversation: 'a' } } };
+  const { at } = setup(answers);
+  expect(await at('n')).toMatchObject({ project: '', back: 'it', place: '/home/ada/.config', known: 'It is in another project, one that does not come here. Somebody said so.' });
+  expect(await at('n2')).toMatchObject({ project: '', back: 'place', place: '/home/ada', known: 'It is in another project, one that does not come here. By a rule for /home/ada.' });
+  expect(await at('a1')).toMatchObject({ project: '', back: '' });
+  // A word about the whole place leaves it where it is; and what was said of it itself may have been all that kept a rule from it.
+  expect((await setup(answers, { moved: 2 }).say('n', 'dots', 'place')).said).toBe('2 conversations moved to dots. This one stays in another project, one that does not come here. What runs there later goes to dots too.');
+  expect((await setup(answers, { moved: 3 }).say('n2', '')).said).toBe('Taken back. It is in another project now, one that does not come here, and 2 others moved with it.');
+});
+
 test('it offers the projects last worked in, then those that begin as what is typed, then those that have it in them', async () => {
   const { at } = setup({ a: REPOSITORY });
   expect((await at('a')).names).toEqual(['nvim', 'dots', 'configure', 'home', 'siftd-tools']);

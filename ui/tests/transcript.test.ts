@@ -570,12 +570,16 @@ test('by what its project is known, in words, and whether it is a guess', () => 
   expect([
     { project_by: 'repository', project_from: { folder: '/home/ada/code/siftd' } }, { project_by: 'said' }, { project_by: 'said', project_from: { conversation: 's_1' } },
     { project_by: 'place', project_from: { folder: '/home/ada/code' } }, { project_by: 'place', project_from: { repository: 'github.com/ada' } },
-    { project_by: 'files' }, { project_by: 'sender', project_from: { conversation: 's_1' } }, { project_by: 'folder' }, { project_by: 'elsewhere' }, { project_by: 'something new' }, { project: null, project_by: null },
+    { project_by: 'files' }, { project_by: 'sender', project_from: { conversation: 's_1' } }, { project_by: 'folder' }, { project_by: 'elsewhere' }, { project_by: 'something new' }, { project: null, project_by: null }, { project: null, project_by: 'elsewhere' },
+    // Said, and of a project that this siftd is not to hear of: that is not none.
+    { project: null, project_by: 'said' }, { project: null, project_by: 'said', project_from: { conversation: 's_1' } }, { project: null, project_by: 'place', project_from: { repository: 'github.com/ada' } },
   ].map(known)).toEqual([
     ['siftd', 'By the repository it ran in.', false], ['siftd', 'Somebody said so.', false], ['siftd', 'Somebody said so of the conversation that sent it.', false],
     ['siftd', 'By a rule for /home/ada/code.', false], ['siftd', 'By a rule for github.com/ada.', false],
     ['siftd', 'A guess: most of the files it touched are in it.', true], ['siftd', 'A guess: the conversation that sent it is in it.', true], ['siftd', 'A guess, by the folder it ran in.', true], ['siftd', 'A guess: nothing here says so for certain.', true], ['siftd', 'A guess: nothing here says so for certain.', true],
-    ['', 'In no project that siftd knows of.', false],
+    ['', 'In no project that siftd knows of.', false], ['', 'In no project that siftd knows of.', false],
+    ['', 'It is in another project, one that does not come here. Somebody said so.', false], ['', 'It is in another project, one that does not come here. Somebody said so of the conversation that sent it.', false],
+    ['', 'It is in another project, one that does not come here. By a rule for github.com/ada.', false],
   ]);
 });
 
