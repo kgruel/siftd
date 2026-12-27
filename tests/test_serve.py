@@ -101,6 +101,7 @@ from siftd.surface.live import LiveDesk  # noqa: E402
 from siftd.surface.mcp_server import build_mcp_server  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
 from siftd.surface.remote import ASKED_AT_ONCE, HttpSide, Remote, RemoteError  # noqa: E402
+from siftd.surface.render import sized  # noqa: E402
 from siftd.surface.sync import pull_from  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
@@ -1227,8 +1228,9 @@ def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Pat
 def test_the_log_of_a_server_has_who_pushed_and_what_was_changed_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A push is many requests and one line, with the account as its folder is called and no mail address. A tag that is
-    set there and an erasure are lines as the command line's are, and what somebody only reads is none."""
+    """A push is many requests and one line, with the account as its folder is called and no mail address; and it is
+    as large as the machine says too, chunks and all. A tag that is set there and an erasure are lines as the command
+    line's are, and what somebody only reads is none."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     app, updates = _sync_server(tmp_path / "hub", audience="siftd", updates=True)
     who = "Ada@example.org"
@@ -1240,7 +1242,8 @@ def test_the_log_of_a_server_has_who_pushed_and_what_was_changed_there(
     own = session_id(session_ref("claude_code", "both"), account=who)
 
     with journal.kept(), TestClient(app=app) as client:
-        assert push(ada, _as(client, who)).sessions == 2 and push(ada, _as(client, who)) == Moved()
+        pushed = push(ada, _as(client, who))
+        assert pushed.sessions == 2 and push(ada, _as(client, who)) == Moved()
         with pytest.raises(ExchangeError, match="writes under the name"):
             _as(client, who).receive("hub", Parcel(()))
         anyio.run(updates.updated)
@@ -1251,7 +1254,7 @@ def test_the_log_of_a_server_has_who_pushed_and_what_was_changed_there(
     told = log_file().read_text()
     runs = {run.what: run for run in map(journal.Ran.read, told.splitlines()) if run and run.ended == "ok"}
     assert set(runs) == {"receive from laptop of ^ada@", "tag", "erase"}
-    assert re.fullmatch(r"2 conversations, 1 erasure, [\d.]+ KiB", runs["receive from laptop of ^ada@"].said)
+    assert runs["receive from laptop of ^ada@"].said == f"2 conversations, 1 erasure, {sized(pushed.size)}"
     assert (runs["tag"].said, runs["erase"].said) == ("1 tag changed", "1 conversation erased")
     (no,) = (run for run in map(journal.Ran.read, told.splitlines()) if run and run.ended == "failed")
     assert no.what == "receive from hub of ^ada@" and no.said.startswith("this server writes under the name 'hub'")
