@@ -47,7 +47,7 @@ import rawcask._zstd as rawcask_zstd
 import tomlkit
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
-from ftsvec import EmbedderUnavailable
+from ftsvec import EmbedderUnavailable, VectorStore
 from harnesslog import Harness, discover
 from harnesslog.decoders import HARNESSES, claude_code
 from hypothesis import assume, example, given, settings
@@ -92,7 +92,7 @@ from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
-from siftd.index.embedder import EmbedderSettings
+from siftd.index.embedder import EmbedderSettings, FastEmbedder, Making
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
@@ -3730,26 +3730,58 @@ class TextEmbedding:
 """
 
 
+# The same, where one text is long already, and the second that a process asks for waits for the file `go`.
+_SLOW_FASTEMBED = (
+    _FAKE_FASTEMBED
+    + """
+import pathlib, time
+from siftd.index.embedder import FastEmbedder, Making
+FastEmbedder.batch, Making.LONG, Making.PORTION = 1, 0.0, 0.0
+here = pathlib.Path(__file__).parent
+class TextEmbedding(TextEmbedding):
+    asked = 0
+    def passage_embed(self, texts):
+        self.asked += 1
+        while self.asked > 1 and not (here / "go").exists():
+            (here / "waits").touch()
+            time.sleep(0.01)
+        return super().passage_embed(texts)
+"""
+)
+
+
+def _to_serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fastembed: str) -> tuple[list[str], Callable[[], Any]]:
+    """The flags that name an archive's places, and what starts `siftd serve` there, which answers with what keeps the
+    index up to date. Its commands embed with ``fastembed``."""
+    for home in ("CONFIG", "CACHE"):
+        monkeypatch.setenv(f"XDG_{home}_HOME", str(tmp_path / home))
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "fastembed.py").write_text(fastembed)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "lib"))
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
+    monkeypatch.setattr("siftd.serve.app.create_app", lambda **how: launched.append(how))
+    (config := tmp_path / "config.toml").write_text('[embed]\nbackend = "fastembed"\n')
+    stores = ("vault", "annotations", "accounts", "vectors", "legacy-db")
+    paths = [f"--index={tmp_path / 'index.db'}", f"--config={config}", *(f"--{at}={tmp_path / at}" for at in stores)]
+
+    def serve() -> Any:
+        assert _siftd(*paths, "serve", "--no-auth")[0] == 0
+        return launched.pop()["refresher"]
+
+    return paths, serve
+
+
 @pytest.mark.serve
 def test_a_server_surveys_the_atlas_after_an_update_and_not_in_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commands that `siftd serve` keeps its index with, as they run: whoever waits for the update, to be told that
     something is erased, has the old map still, and the new one comes by itself."""
-    for home in ("CONFIG", "CACHE"):
-        monkeypatch.setenv(f"XDG_{home}_HOME", str(tmp_path / home))
-    (tmp_path / "lib").mkdir()
-    (tmp_path / "lib" / "fastembed.py").write_text(_FAKE_FASTEMBED)
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "lib"))  # for the server's commands, and here:
     exec(_FAKE_FASTEMBED, vars(fake := types.ModuleType("fastembed")))
     monkeypatch.setitem(sys.modules, "fastembed", fake)
-    launched: list[dict[str, Any]] = []
-    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
-    monkeypatch.setattr("siftd.serve.app.create_app", lambda **how: launched.append(how))
-    index, config = tmp_path / "index.db", tmp_path / "config.toml"
-    config.write_text('[embed]\nbackend = "fastembed"\n')
-    stores = ("vault", "annotations", "accounts", "vectors", "legacy-db")
-    paths = [f"--index={index}", f"--config={config}", *(f"--{name}={tmp_path / name}" for name in stores)]
+    paths, serve = _to_serve(tmp_path, monkeypatch, _FAKE_FASTEMBED)
+    index = tmp_path / "index.db"
 
     def survey() -> str:
         return idx_query.get_atlas(index)["layout"]["survey"]
@@ -3758,16 +3790,15 @@ def test_a_server_surveys_the_atlas_after_an_update_and_not_in_it(
     assert _siftd(*paths, "rebuild", "--quiet") == (0, "", "")
     before = survey()
     seed_topic_vault(tmp_path / "vault", tmp_path / "logs", prefix="later")
-    assert _siftd(*paths, "serve", "--no-auth")[0] == 0
-    (server,) = launched
+    refresher = serve()
 
     async def scenario() -> None:
-        async with server["refresher"].running(None):
+        async with refresher.running(None):
             with survey_turn(index) as mine:  # as if one were being made already
-                assert mine and await server["refresher"].updated()
+                assert mine and await refresher.updated()
                 shown = idx_query.get_atlas(index)["layout"]
                 assert (shown["survey"], shown["placed_later"]) == (before, 4)
-            assert await server["refresher"].updated()
+            assert await refresher.updated()
             with anyio.fail_after(60):
                 while survey() == before:
                     await anyio.sleep(0.05)
@@ -3775,6 +3806,50 @@ def test_a_server_surveys_the_atlas_after_an_update_and_not_in_it(
     anyio.run(scenario)
     shown = idx_query.get_atlas(index)
     assert shown["layout"]["placed_later"] == 0 and len(shown["points"]["ids"]) == 8
+
+
+@pytest.mark.serve
+def test_a_server_makes_the_vectors_of_an_archive_beside_its_updates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As its commands run, with the second stuck in the middle: the first index is listed, what is erased then is not
+    found any more once somebody was told so, and what is pushed comes in, with vectors for all of it in the end but
+    for what was erased."""
+    _, serve = _to_serve(tmp_path, monkeypatch, _SLOW_FASTEMBED)
+    index, lib = tmp_path / "index.db", tmp_path / "lib"
+    vault = seed_topic_vault(tmp_path / "vault", tmp_path / "logs")
+    refresher = serve()
+
+    def listed() -> set[str]:
+        return {row["id"] for row in idx_query.list_conversations(index, n=0)["conversations"]}
+
+    def lacking() -> int:
+        return idx_query.get_index_state(index).without_vectors
+
+    async def scenario() -> None:
+        async with refresher.running(None):
+            assert await refresher.updated()
+            assert len(first := listed()) == 4 and lacking() == 3
+            with anyio.fail_after(60):
+                while not (lib / "waits").exists():
+                    await anyio.sleep(0.02)
+            with contextlib.closing(idx_schema.open_index_ro(index)) as conn:
+                rows = "SELECT d.doc, c.text FROM searchidx_chunks c JOIN searchidx_docs d ON d.ord = c.doc"
+                (gone, text) = next(row for row in conn.execute(rows).fetchall() if "sqlite btree" in row[1])
+            capture_vault.erase_source(vault, Address("dev-embed", "claude_code/cc-db"))
+            assert await refresher.updated() and listed() == first - {gone}
+            assert lacking() and not (lib / "go").exists()
+            said = (tmp_path / "logs" / "cc-ui.jsonl").read_text()
+            (log := tmp_path / "logs" / "new.jsonl").write_text(said.replace("cc-ui", "new").replace("css", "new"))
+            capture_vault.capture_source(vault, claude_code.HARNESS, log, force=True)
+            (lib / "go").touch()
+            assert await refresher.updated() and len(listed()) == 4
+            with anyio.fail_after(60):
+                while lacking() or {*idx_query.get_atlas(index)["points"]["ids"]} != listed():
+                    await anyio.sleep(0.05)
+        assert VectorStore(tmp_path / "vectors", FastEmbedder()).missing([text])
+
+    anyio.run(scenario)
 
 
 @pytest.mark.serve
@@ -4055,6 +4130,40 @@ def test_a_run_makes_vectors_as_it_is_told_or_else_as_the_config_says(
         if not embeds:
             assert json.loads(_siftd("ingest", "--embed", *run)[1])["index"]["atlas_status"] == "ready"
             assert {*sent} and len(sent) == len({*sent})
+
+
+def test_who_does_not_wait_for_the_vectors_is_told_that_some_lack_theirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever erases something has none made that were waiting, and a search by meaning says too what it could not go
+    by. `siftd ingest` makes them all, and there is nothing more to say."""
+    monkeypatch.setattr(ConceptStubEmbedder, "batch", 1, raising=False)
+    monkeypatch.setattr(Making, "LONG", 0.0)
+    monkeypatch.setattr(Making, "PORTION", 0.0)
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: ConceptStubEmbedder(identity="stub:concept"))
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", device="laptop")
+    (config := tmp_path / "config.toml").write_text('[embed]\nbackend = "stub"\n')
+    places = [f"--{name}={tmp_path / name}" for name in ("vault", "annotations", "vectors", "index", "legacy-db")]
+
+    def says(*command: str) -> list[str]:
+        rc, out, err = _siftd(*command, f"--config={config}", *places, "--device=laptop", "--json")
+        assert rc == 0, err
+        return [f"{note['kind']}: {note['note']}" for note in json.loads(out)["remainder"]]
+
+    def later(waiting: str) -> list[str]:
+        without = f"embed-later: {waiting} cannot be found by meaning yet, only by words"
+        makes = "the next ingest makes the rest of the vectors, and `siftd ingest` makes them now"
+        assert says("search", "kubernetes") == [f"{without}: `siftd ingest --embed` makes their vectors"]
+        assert says("search", "kubernetes", "--mode", "fts") == []
+        return [f"{without}: {makes}"]
+
+    assert says("ingest", "--no-survey") == later("3 conversations")
+    with contextlib.closing(idx_schema.open_index_ro(tmp_path / "index")) as conn:
+        (waits,) = conn.execute(
+            "SELECT doc FROM searchidx_docs WHERE ord NOT IN (SELECT doc FROM searchidx_vrows) LIMIT 1"
+        ).fetchone()
+    assert says("erase", waits) == later("2 conversations")
+    assert says("ingest") == says("search", "kubernetes") == []
 
 
 def test_vectors_that_nothing_makes_are_refused_before_a_log_is_taken_in() -> None:

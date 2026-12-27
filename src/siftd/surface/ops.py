@@ -93,6 +93,7 @@ _TAG = "Has this tag, or one of several; shell: is every tag that begins so"
 _ALL_TAGS = "Has all of these tags"
 _NO_TAG = "Has none of these tags"
 _EMBED = "Make vectors, for search by meaning, for all that has none; or make none (else as embed.auto_index says)"
+_SURVEY = "Go on with what takes long: vectors for all that has none yet, and the atlas anew once that is due"
 
 
 @dataclass(frozen=True)
@@ -281,13 +282,21 @@ def _must_embed(ctx: CallContext) -> None:
         raise BadInput(f"nothing makes vectors yet. Set it up with {HOW_TO_SET_UP}")
 
 
+def _only_by_words(conversations: int) -> str:
+    return f"{counted(conversations, 'conversation')} cannot be found by meaning yet, only by words"
+
+
 def _of_vectors(res: idx_rebuild.RebuildResult) -> Iterator[Remainder]:
     """What a run that makes vectors says of those it could not have."""
-    if res.vectors_stopped is not None:
-        without = counted(res.without_vectors, "conversation")
-        note = f"{without} cannot be found by meaning yet, only by words: {res.vectors_stopped}. What was made is kept"
-        why = (res.vectors_stopped,)
-        yield Remainder(kind="embed-unavailable", note=f"{note}, and `siftd ingest` goes on from there", ids=why)
+    if res.without_vectors:
+        without, why = _only_by_words(res.without_vectors), res.vectors_stopped
+        if why is not None:
+            note = f"{without}: {why}. What was made is kept, and `siftd ingest` goes on from there"
+            yield Remainder(kind="embed-unavailable", note=note, ids=(why,))
+        else:
+            rest = "the next ingest makes the rest of the vectors"
+            note = f"{without}: {rest}, and `siftd ingest` makes them now"
+            yield Remainder(kind="embed-later", note=note, ids=(rest,))
     if refused := res.texts_refused:
         note = f"{counted(refused, 'text')} got no vector, however short it was cut: found by words only"
         yield Remainder(kind="embed-refused", note=note, count=refused)
@@ -428,8 +437,9 @@ _MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show th
 
 
 def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
-    """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does. A new survey of the
-    atlas that is due is left to the next ingest: whoever takes something in or erases it does not wait for that."""
+    """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does. What takes long is
+    left to the next ingest, the vectors of a whole archive and a new survey of the atlas: whoever takes something in or
+    erases it does not wait for that."""
     return _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)[1]
 
 
@@ -706,7 +716,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         force: Annotated[bool, Arg(help="Force sealing held complete lines immediately")] = False,
         skip_capture: Annotated[bool, Arg(help="Skip raw log capture and only rebuild the index")] = False,
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
-        survey: Annotated[bool, Arg(help="Draw the atlas anew once a new survey of it is due")] = True,
+        survey: Annotated[bool, Arg(help=_SURVEY)] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
         embed: Annotated[bool | None, Arg(help=_EMBED)] = None,
         caller: Caller = Caller("python"),
@@ -941,6 +951,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
         if why := found.pop("by_words_as", None):
             remainders += (Remainder(kind="embed-unavailable", note=f"this went by words, not by meaning: {why}"),)
+        if waiting := found.pop("without_vectors", 0):
+            note = f"{_only_by_words(waiting)}: `siftd ingest --embed` makes their vectors"
+            remainders += (Remainder(kind="embed-later", note=note),)
         hits = found["results"]
         if not hits:
             return _nothing_found(found, ctx, *remainders)

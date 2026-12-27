@@ -45,7 +45,8 @@ from verify.helpers import EmbeddingServer, build_rich_v16_db
 from siftd.annotations import parse_utc_instant
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import RebuildResult, open_index_ro, rebuild_index, update_index
-from siftd.index.embedder import EmbedderSettings, FastEmbedder, RemoteEmbedder
+from siftd.index.embedder import EmbedderSettings, FastEmbedder, Making, RemoteEmbedder
+from siftd.index.query import get_index_state
 from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 from siftd.legacy import reader as legacy_reader
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
@@ -2110,6 +2111,31 @@ def test_a_first_ingest_takes_old_vectors_over_and_later_ones_leave_the_file_alo
     with patch("siftd.legacy.reader.open_legacy_vectors", side_effect=AssertionError("opened again")):
         again = ingest()
     assert (again.vectors_taken_over, again.vectors_embedded, again.old_vectors_note) == (0, 0, None)
+
+
+@pytest.mark.parametrize("embeds_first", [True, False])
+def test_old_vectors_are_there_as_soon_as_the_new_ones_are_made(
+    archive: _Archive, tmp_path: Path, embeds_first: bool
+) -> None:
+    """They are taken over before what takes long, once, by the run that makes the index or the first that embeds."""
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    (tmp_path / "vault").mkdir()
+    idx, shown, embedder = tmp_path / "index.db", [], _TextEmbedder()
+    embedder.batch = 1
+
+    def step(what: str, _done: int, _of: int) -> None:
+        if what == "making vectors":
+            shown.append(get_index_state(idx).without_vectors if idx.exists() else None)
+
+    where = {"index_path": idx, "vault_dir": tmp_path / "vault", "legacy_db": archive.db, "legacy_vectors": old}
+    where |= {"vectors_dir": tmp_path / "vectors", "embedder": embedder}
+    if not embeds_first:
+        update_index(**where, embed_new=False)
+    with patch.multiple(Making, LONG=0.0, PORTION=0.0):
+        with patch("siftd.legacy.reader.open_legacy_vectors", side_effect=legacy_reader.open_legacy_vectors) as opened:
+            done = update_index(**where, step=step)
+    assert (done.vectors_taken_over, done.vectors_embedded, opened.call_count) == (7, 3, 1)
+    assert shown == [None if embeds_first else 10, 2, 1]
 
 
 @pytest.mark.parametrize("held", [7, 0])

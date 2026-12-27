@@ -204,6 +204,26 @@ def anew_when_overtaken[Make: Callable[..., RebuildResult]](make: Make) -> Make:
     return cast("Make", whole)
 
 
+def then_what_takes_long[Make: Callable[..., RebuildResult]](make: Make) -> Make:
+    """Have ``make`` followed, where the caller says ``survey``, by what takes long and what nobody is to wait for who
+    only wants to list, read or search by words (:func:`siftd.index.update.go_on`). One :class:`Making` counts all
+    that is made for it. Who hands one on, as a rebuild does that an update falls back on, goes on itself."""
+
+    @functools.wraps(make)
+    def whole(*, survey: bool = True, making: Making | None = None, **inputs: Any) -> RebuildResult:
+        vectors_dir, embedder = inputs.get("vectors_dir"), inputs.get("embedder")
+        if making is None and inputs.get("embed_new", True) and vectors_dir is not None and embedder is not None:
+            making = Making(VectorStore(vectors_dir, embedder), step=inputs.get("step", nobody))
+        result = make(**inputs, making=making)
+        if not survey:
+            return result
+        from siftd.index.update import go_on  # It falls back on this module.
+
+        return go_on(result, making, **inputs)
+
+    return cast("Make", whole)
+
+
 #: The key of ``index_meta`` that says up to where (:func:`erasures_told`) nothing is left of what was erased.
 ERASED_UP_TO = "erased_up_to"
 
@@ -227,7 +247,9 @@ class _Named:
 
 def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> Make:
     """Have nothing left, once ``make`` is done, of the texts that were erased before it began: not among the words
-    that the search tables strike out and keep, and no vector made of such a text, whoever made it.
+    that the search tables strike out and keep, and no vector made of such a text, whoever made it. So it is also with
+    what others did away with meanwhile, since ``make`` may have had a vector made of it after that; and then also when
+    it is told to stop.
 
     The vectors are one store for this index and those before it, so what no text in this one has goes. Where that
     cannot be had now, the next update sees to it, and until then ``siftd doctor`` says so.
@@ -237,32 +259,45 @@ def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> M
     def whole(*, stands_at: Path | None = None, **inputs: Any) -> RebuildResult:
         if stands_at is not None:  # A rebuild has it brought up to date, and comes by here itself.
             return make(stands_at=stands_at, **inputs)
-        told = told_to_erase(inputs.get("vault_dir"), inputs.get("accounts_dir"))
-        result = make(**inputs)
-        with contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError):
-            _forget_what_was_erased(inputs["index_path"], inputs.get("vectors_dir"), told)
+        stores = inputs.get("vault_dir"), inputs.get("accounts_dir")
+        index_path, vectors_dir = inputs["index_path"], inputs.get("vectors_dir")
+        told, noted = told_to_erase(*stores), _erased_up_to(index_path)
+        no_trouble = contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError)
+        try:
+            result = make(**inputs)
+        except (KeyboardInterrupt, SystemExit):
+            with no_trouble:
+                if (by_others := _erased_up_to(index_path)) != noted:
+                    _forget_what_was_erased(index_path, vectors_dir, by_others)
+            raise
+        with no_trouble:
+            if not told == noted == _erased_up_to(index_path) == told_to_erase(*stores):
+                _forget_what_was_erased(index_path, vectors_dir, told)
         return result
 
     return cast("Make", whole)
 
 
+def _erased_up_to(index_path: Path) -> str:
+    with contextlib.suppress(sqlite3.Error, OSError, IndexBusyError, IndexUnavailableError):
+        with ro_connection(index_path) as conn:
+            return read_index_meta(conn).get(ERASED_UP_TO, "0")
+    return "0"
+
+
 def _forget_what_was_erased(index_path: Path, vectors_dir: Path | None, told: str) -> None:
-    with ro_connection(index_path) as conn:
-        meta = read_index_meta(conn)
-    if meta.get(ERASED_UP_TO, "0") == told:
-        return
     with (
         idx_schema.index_write_lock(index_path),
         contextlib.closing(idx_schema.open_index_rw(index_path, ensure_schema=False)) as conn,
     ):
-        index = SearchIndex(conn)
+        index, vectors_space = SearchIndex(conn), read_index_meta(conn).get("vectors_space")
         for space in sorted(vectors_dir.glob("*/space.sqlite")) if vectors_dir is not None else ():
             with contextlib.closing(idx_schema.open_index_ro(space)) as named:
                 (identity,) = named.execute("SELECT value FROM meta WHERE key = 'identity'").fetchone()
             store = VectorStore(space.parent.parent, _Named(identity))
             for gone in store.holders() - {index.holder}:  # an index that was made anew since
                 store.forget(gone)
-            if store.compact(index) and store.space == meta.get("vectors_space"):
+            if store.compact(index) and store.space == vectors_space:
                 index.embed_missing(store, max_texts=0)  # says anew which are whose, and has none made
         conn.execute("INSERT INTO searchidx_fts (searchidx_fts) VALUES ('optimize')")
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (ERASED_UP_TO, told))
@@ -690,6 +725,14 @@ def docs_without_vectors(conn: sqlite3.Connection, space: str, refused: Collecti
     return [int(doc) for (doc,) in rows]
 
 
+def some_wait(conn: sqlite3.Connection, making: Making | None) -> bool:
+    """Whether the index in ``conn`` has text that is still to have its vectors made, by this run or the next: not where
+    none are made, or there was trouble."""
+    if making is None or making.why is not None:
+        return False
+    return bool(docs_without_vectors(conn, making.store.space, making.refused))
+
+
 def _wanted_vectors(
     old: LegacyVectors, wanted: set[bytes], rowids: range, *, batch: int
 ) -> Iterator[tuple[list[str], np.ndarray, int]]:
@@ -775,7 +818,9 @@ def take_over_vectors(conn: sqlite3.Connection, making: Making, old_path: Path) 
     is not taken is left to be made. Each batch is durable once added, so an interrupted run resumes. Where nobody
     answers who could say whether the vectors are still good, none is taken and none is made: a later run asks again.
     """
-    store, before = making.store, making.taken
+    if making.looked_at_old:
+        return
+    making.looked_at_old, store, before = True, making.store, making.taken
     new_store = not store.dir.exists()
     wanted = {chunk_key(text) for texts in _texts_of(conn) for text in making.lacking(texts)}
     if not wanted or not (new_store or old_path.is_file()):  # a file deleted after the upgrade is not news
@@ -814,8 +859,7 @@ def finalize_meta_and_vectors(
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, str]:
-    """Compute index summary counters, give each text the vector that the store has for it, update atlas cache, and
-    write ``index_meta``. Nobody is asked for a vector here, where the index is held: that was done before.
+    """Compute index summary counters, update atlas cache, and write ``index_meta``.
 
     ``vault_as_of`` is when this machine's vault was last told of anything before it was read, by which
     :func:`siftd.index.query.logs_not_in` sees that the index has all of it. Its own file says nothing of that: a tag
@@ -850,7 +894,6 @@ def finalize_meta_and_vectors(
     chunks_with_vectors, atlas_status = 0, "no_index"
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
-        search_idx.embed_missing(store, max_texts=0)
         chunks_with_vectors = sum(
             len(r[0]) // 4 for r in conn.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
         )
@@ -899,19 +942,6 @@ def told_of_vectors(making: Making | None, conn: sqlite3.Connection) -> dict[str
         "texts_refused": making.newly_refused,
         "without_vectors": len(docs_without_vectors(conn, making.store.space, making.refused)),
     }
-
-
-def and_before(result: RebuildResult, making: Making | None) -> RebuildResult:
-    """``result``, of a run that followed on ``making``, with what that did."""
-    if making is None:
-        return result
-    return replace(
-        result,
-        vectors_taken_over=making.taken + result.vectors_taken_over,
-        vectors_embedded=making.made + result.vectors_embedded,
-        texts_refused=making.newly_refused + result.texts_refused,
-        old_vectors_note=making.old_vectors_note or result.old_vectors_note,
-    )
 
 
 def _replay_annotations(conn: sqlite3.Connection, accounts: Iterable[AccountBuild], *, server: str) -> int:
@@ -993,9 +1023,10 @@ def _swap_once_told(
         except Overtaken:
             if held:
                 raise
-    return replace(told[-1], index_path=index_path, vectors_embedded=sum(done.vectors_embedded for done in told))
+    return replace(told[-1], index_path=index_path)
 
 
+@then_what_takes_long
 @forgets_what_was_erased
 @anew_when_overtaken
 @without_unreadable_accounts
@@ -1013,15 +1044,18 @@ def rebuild_index(
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
+    survey: bool = True,
     over_newer: bool = False,
+    making: Making | None = None,
     step: Step = nobody,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically. Every log is read anew, also one
     that could not be before.
 
     ``legacy_vectors`` is the old release's ``embeddings.db``: what it holds for this index is taken over, not
-    embedded again (:func:`take_over_vectors`). Where a vector cannot be had, the index is made without, and the next
-    update has it made. Without ``embed_new`` no text is embedded, not even the few that this
+    embedded again (:func:`take_over_vectors`). The rest is made afterwards, unless that is soon done, while the index
+    stands without (:func:`then_what_takes_long`, which ``survey`` and ``making`` are for). Where a vector cannot be
+    had, the next update has it made. Without ``embed_new`` no text is embedded, not even the few that this
     goes by: each has the vector that ``vectors_dir`` holds for it, or none until a run that embeds.
 
     When ``accounts_dir`` is there, the index is over the accounts with a folder in it and those ``legacy_db`` says a
@@ -1121,17 +1155,21 @@ def rebuild_index(
         _populate_search_index(staged_conn, search_idx, step)
         stage.detach_scratch()
 
-        # Phase 4: take over the old release's vectors, embed the rest, compute atlas cache, and write index_meta.
-        making: Making | None = None
-        if embed_new and vectors_dir is not None and embedder is not None:
-            making = Making(VectorStore(vectors_dir, embedder), step=step)
+        # Phase 4: take over the old release's vectors, embed the rest where that is soon done, compute atlas cache, and
+        # write index_meta.
+        if making is not None:
+            making.refused = set()  # all is asked for anew
             old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
             if old_release and legacy_vectors is not None:
                 take_over_vectors(staged_conn, making, legacy_vectors)
-            for texts in _texts_of(staged_conn):
-                making.expect(texts)
+            making.expect(_texts_of(staged_conn))
+            making.begin(making.LONG)
             for texts in _texts_of(staged_conn):
                 making.make(texts)
+                if making.over:
+                    break
+        if vectors_dir is not None and embedder is not None:
+            search_idx.embed_missing(VectorStore(vectors_dir, embedder), max_texts=0)
         if build_atlas and embedder is not None:
             step("drawing the atlas", 0, 0)
         sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status = finalize_meta_and_vectors(
@@ -1143,7 +1181,7 @@ def rebuild_index(
             embedder=embedder,
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
-            survey=True,  # this index is nobody's yet
+            survey=not some_wait(staged_conn, making),  # this index is nobody's yet
             vault_as_of=vault_as_of,
             extra_meta=meta_of(making),
         )
@@ -1182,6 +1220,7 @@ def rebuild_index(
                 build_atlas=build_atlas,
                 survey=False,
                 anew=_overtaken,
+                making=making,
             )
 
         told: RebuildResult | None = None
@@ -1196,10 +1235,7 @@ def rebuild_index(
                 raise IndexBusyError("index database is busy") from exc
             raise
     if told is not None:
-        return replace(
-            and_before(told, making),
-            logs_read=logs_read,
-        )
+        return replace(told, logs_read=logs_read)
     return RebuildResult(
         index_path,
         sessions_indexed,

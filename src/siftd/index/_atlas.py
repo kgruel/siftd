@@ -441,6 +441,15 @@ def build_atlas_cache(
     return rows[0].status
 
 
+def drawn_of_all(conn: sqlite3.Connection, space: str) -> bool:
+    """Whether each conversation with vectors in ``space`` had them when the atlas was drawn."""
+    drawn = conn.execute(
+        "SELECT json_array_length(meta_json, '$.ids') FROM atlas_cache WHERE key = ?", (_VECTORS,)
+    ).fetchone()
+    (there,) = conn.execute("SELECT COUNT(*) FROM searchidx_vrows WHERE space = ?", (space,)).fetchone()
+    return there == (0 if drawn is None else drawn[0])
+
+
 def _due_for(conn: sqlite3.Connection) -> int | None:
     """How many updates have found a new survey due and not yet made; None when none is due."""
     row = conn.execute("SELECT meta_json FROM atlas_cache WHERE key = ?", (_DUE,)).fetchone()
