@@ -1754,7 +1754,7 @@ class _TextEmbedder:
         return np.stack([_fresh(text, self.dim) for text in texts])
 
 
-def _write_old_vectors(path: Path, rows: Iterable[tuple[str, Any]], meta: dict[str, str] | None = None) -> Path:
+def write_old_vectors(path: Path, rows: Iterable[tuple[str, Any]], meta: dict[str, str] | None = None) -> Path:
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("PRAGMA synchronous = OFF")
         conn.executescript(EMBEDDINGS_SCHEMA)
@@ -1883,7 +1883,7 @@ def test_a_rebuild_takes_only_whole_old_vectors_the_index_needs(
     )
     with tempfile.TemporaryDirectory(prefix="siftd_old_vectors_") as tmp:
         root, embedder = Path(tmp), _TextEmbedder()
-        old = _write_old_vectors(root / "embeddings.db", rows)
+        old = write_old_vectors(root / "embeddings.db", rows)
         store = VectorStore(root / "vectors", embedder)
         if held:
             already = [archive.texts[i] for i in sorted(held)]
@@ -1922,7 +1922,7 @@ def _all_kept(archive: _Archive) -> list[tuple[str, bytes]]:
 
 def _made_by(**meta: str | None) -> Callable[[Path, _Archive], None]:
     merged = {k: v for k, v in {**OLD_MODEL, **meta}.items() if v is not None}
-    return lambda path, archive: _write_old_vectors(path, _all_kept(archive), merged) and None
+    return lambda path, archive: write_old_vectors(path, _all_kept(archive), merged) and None
 
 
 def _v1_file(path: Path, archive: _Archive) -> None:
@@ -1932,13 +1932,13 @@ def _v1_file(path: Path, archive: _Archive) -> None:
 
 
 def _no_chunks(path: Path, archive: _Archive) -> None:
-    _write_old_vectors(path, _all_kept(archive))
+    write_old_vectors(path, _all_kept(archive))
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("DROP TABLE chunks")
 
 
 def _torn(path: Path, archive: _Archive) -> None:
-    _write_old_vectors(path, _all_kept(archive))
+    write_old_vectors(path, _all_kept(archive))
     path.write_bytes(path.read_bytes()[:6000])
 
 
@@ -1981,7 +1981,7 @@ def test_an_old_vector_file_of_no_use_means_embed_as_before(
 
 
 def test_old_vectors_of_another_length_than_the_embedders_are_refused(archive: _Archive, tmp_path: Path) -> None:
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive))
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive))
     result = archive.rebuild(tmp_path, _TextEmbedder(dim=24), old)
     assert (result.vectors_taken_over, result.vectors_embedded) == (0, 10)
     assert "its vectors have 16 dimensions, and fastembed:BAAI/bge-small-en-v1.5 gives 24" in str(
@@ -1993,13 +1993,13 @@ def test_a_run_of_another_models_vectors_anywhere_in_the_file_refuses_it(archive
     """The sample is spread over the file: vectors made after a change of weights stand together, late in it."""
     rows = _all_kept(archive) * 40
     rows[300:320] = [(t, _fresh(f"another model reads {t}").tobytes()) for t, _ in rows[300:320]]
-    result = archive.rebuild(tmp_path, _TextEmbedder(), _write_old_vectors(tmp_path / "embeddings.db", rows))
+    result = archive.rebuild(tmp_path, _TextEmbedder(), write_old_vectors(tmp_path / "embeddings.db", rows))
     assert (result.vectors_taken_over, result.vectors_embedded) == (0, 10)
     assert "of the 64 vectors checked are not what" in str(result.old_vectors_note)
 
 
 def test_a_locked_old_vector_file_means_embed_as_before(archive: _Archive, tmp_path: Path) -> None:
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive))
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive))
     open_ro = legacy_reader.open_legacy_ro
 
     def impatient(path: Path) -> sqlite3.Connection:
@@ -2016,7 +2016,7 @@ def test_a_locked_old_vector_file_means_embed_as_before(archive: _Archive, tmp_p
 
 
 def test_old_vectors_still_in_a_running_releases_wal_are_taken(archive: _Archive, tmp_path: Path) -> None:
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:4])
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:4])
     with contextlib.closing(sqlite3.connect(old)) as running:
         running.execute("PRAGMA journal_mode = WAL")
         running.executemany(
@@ -2039,7 +2039,7 @@ def test_a_file_that_breaks_off_gives_what_was_read_before_it(archive: _Archive,
     # The first of each ten is the same text, which is all that the sample looks at.
     rows = [whole[0] if i % 10 == 0 else (f"{i} {filler}", bytes(64)) for i in range(640)]
     rows[1:4], rows[634:] = whole[1:4], whole[4:]
-    old = _write_old_vectors(tmp_path / "embeddings.db", rows)
+    old = write_old_vectors(tmp_path / "embeddings.db", rows)
     raw = bytearray(old.read_bytes())
     page = raw.index(f"46 {filler}".encode()) // 4096 * 4096
     raw[page : page + 4096] = b"\xff" * 4096
@@ -2056,7 +2056,7 @@ def test_an_interrupted_take_over_is_finished_by_the_next_rebuild(archive: _Arch
     an uninterrupted run."""
     # Side by side at the head of a long file, so that one of them is in the sample, which is taken first.
     erased = [(f"{i} of a conversation since erased", bytes(64)) for i in range(633)]
-    old = _write_old_vectors(tmp_path / "embeddings.db", [*_all_kept(archive)[:7], *erased])
+    old = write_old_vectors(tmp_path / "embeddings.db", [*_all_kept(archive)[:7], *erased])
     add = VectorStore.add
     for stop_after, taken in enumerate([1, 2, 4, 6, 7], start=1):  # the sample, then four batches of two
         root = tmp_path / f"stopped after {stop_after}"
@@ -2080,7 +2080,7 @@ def test_an_interrupted_take_over_is_finished_by_the_next_rebuild(archive: _Arch
 
 
 def test_an_embedder_that_fails_after_the_take_over_loses_none_of_it(archive: _Archive, tmp_path: Path) -> None:
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
     # Call 1 embeds the sample, call 2 the texts the old file lacks.
     result = archive.rebuild(tmp_path, _TextEmbedder(fails_at=2), old)
     assert (result.vectors_taken_over, result.vectors_embedded, result.without_vectors) == (7, 0, 3)
@@ -2095,7 +2095,7 @@ def test_an_embedder_that_fails_after_the_take_over_loses_none_of_it(archive: _A
 def test_a_first_ingest_takes_old_vectors_over_and_later_ones_leave_the_file_alone(
     archive: _Archive, tmp_path: Path
 ) -> None:
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
     (tmp_path / "vault").mkdir()
     ingest = lambda: update_index(  # noqa: E731
         index_path=tmp_path / "index.db",
@@ -2118,7 +2118,7 @@ def test_old_vectors_are_there_as_soon_as_the_new_ones_are_made(
     archive: _Archive, tmp_path: Path, embeds_first: bool
 ) -> None:
     """They are taken over before what takes long, once, by the run that makes the index or the first that embeds."""
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
     (tmp_path / "vault").mkdir()
     idx, shown, embedder = tmp_path / "index.db", [], _TextEmbedder()
     embedder.batch = 1
@@ -2146,7 +2146,7 @@ def test_what_runs_that_embed_nothing_leave_one_that_embeds_makes_up_for(
     over what the old file has, as a first ingest does, and makes the rest. What it made is kept."""
     old = tmp_path / "embeddings.db"
     if held:
-        _write_old_vectors(old, _all_kept(archive)[:held])
+        write_old_vectors(old, _all_kept(archive)[:held])
     embedder = _TextEmbedder()
 
     def ran(run: Callable[..., RebuildResult], embed_new: bool) -> tuple[int, int, int, int]:
@@ -2190,7 +2190,7 @@ def test_vectors_that_a_provider_made_for_the_old_release_are_not_paid_for_again
     prefix, shows in a sample. While nobody answers who could tell, the index is made without vectors, and none is
     made instead of those that the next run may take."""
     meta = {"backend": f"remote:{backend}", "model": "m", "dimension": "16"}
-    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive), meta)
+    old = write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive), meta)
     with EmbeddingServer(dimension=now.get("dimensions", 16)) as server, patch("siftd.index.embedder.WAITS", (0, 0)):
         said = {"model": "m", "base_url": server.url, "api_key": "k", **now}
 
@@ -2229,7 +2229,7 @@ def test_the_take_over_holds_a_batch_of_the_old_file_not_the_file(archive: _Arch
         root = tmp_path / str(extra)
         root.mkdir()
         rows = [(f"{i} " + "erased " * 800, bytes(64)) for i in range(extra)]
-        old = _write_old_vectors(root / "embeddings.db", [*rows, *_all_kept(archive)])
+        old = write_old_vectors(root / "embeddings.db", [*rows, *_all_kept(archive)])
         del rows
         tracemalloc.start()
         try:

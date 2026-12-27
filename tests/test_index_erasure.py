@@ -11,15 +11,20 @@ Covers ``specs/multi_device_sync.spock`` (``erased_session_never_indexed``):
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 from ftsvec import VectorStore
 from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam
@@ -29,12 +34,14 @@ from hypothesis import strategies as st
 from rawcask import Address, Span, Vault, VaultError
 from rawcask.address import disk_name
 from test_index_oracle import OPENS, assert_indexes_equal
-from verify.helpers import ConceptStubEmbedder, RoamSession, build_rich_v16_db
+from test_legacy import write_old_vectors
+from verify.helpers import ConceptStubEmbedder, EmbeddingServer, RoamSession, build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.capture.vault import note_received
 from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, canonical_sid, imported_source, session_id, session_ref
+from siftd.index.embedder import EmbedderSettings, Making, RemoteEmbedder
 from siftd.index.query import (
     captured_logs,
     get_conversation_detail,
@@ -42,13 +49,13 @@ from siftd.index.query import (
     list_conversations,
     list_workspaces,
 )
-from siftd.index.rebuild import rebuild_index
-from siftd.index.schema import open_index_ro
+from siftd.index.rebuild import RebuildResult, rebuild_index
+from siftd.index.schema import index_write_lock, open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.legacy.rows import open_old_database
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, index_lock_path
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -742,6 +749,168 @@ def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goe
     assert told() == set(ids)
     vault.put(imported_source(cref), rows)
     assert told() == set(ids)
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    exchanges=st.lists(st.integers(1, 3), min_size=2, max_size=5),
+    how=st.sampled_from(["rebuild", "update", "update with what is new", "two passes"]),
+    old_vectors=st.booleans(),
+    batch=st.integers(1, 3),
+    seconds=st.sampled_from([0.0, 1e9]),
+    erases=st.lists(st.sampled_from(["nothing", "in hand", "not sent yet", "not sent yet, and slowly"]), max_size=9),
+    replies=st.lists(st.sampled_from([None, None, 429, 413, 0]), max_size=9),
+)
+@example([1] * 5, "update", False, 1, 1e9, ["not sent yet"], [])
+@example([1] * 2, "update", False, 1, 1e9, ["in hand"], [])
+@example([1] * 2, "update", False, 1, 1e9, ["in hand"], [429])
+@example([1] * 2, "update", False, 2, 1e9, ["in hand"], [413])
+@example([1] * 4, "rebuild", False, 1, 1e9, ["not sent yet, and slowly"] * 3, [])
+@example([3] * 5, "update", True, 1, 1e9, ["nothing", "not sent yet"], [])
+def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
+    exchanges: list[int], how: str, old_vectors: bool, batch: int, seconds: float, erases: list[str], replies: list[Any]
+) -> None:
+    """While vectors are made, somebody erases a conversation, as `siftd erase` does: one with a text in the request on
+    its way, or in the answer to it, or one that comes later. Once they were told that it is done, no request begins
+    that has a text of it, or a part of one, also where the server wants to be asked again or in halves; and no vector
+    of it is in the store at any time, so that it does not matter where the run ends. What the index still has gets its
+    own, from the old release's file where that has them."""
+    wrong, begun, gone, acting = list[str](), list[str](), set[str](), threading.local()
+    turn, happens, replied = threading.Lock(), iter(erases), iter(replies)
+    with (
+        tempfile.TemporaryDirectory(prefix="siftd_erases_") as tmp,
+        EmbeddingServer() as server,
+        patch.multiple(Making, LONG=seconds, PORTION=seconds),
+        patch("siftd.index.embedder.WAITS", (0, 0)),
+        patch("siftd.index.rebuild.TAKE_OVER_BATCH", 2),
+    ):
+        root, vault = Path(tmp), Vault(Path(tmp) / "vault", "laptop")
+        idx, stores = root / "index.db", {"vault_dir": vault.root, "device": "laptop"}
+        there: dict[str, str] = {}
+
+        def say(some: Iterable[int]) -> None:
+            for nr in some:
+                sid, log = f"c{nr}", root / f"c{nr}.jsonl"
+                said = [f"{who} {nr} {nth} {'and more ' * 100}" for nth in range(exchanges[nr]) for who in "qa"]
+                lines = [_record("user" if one[0] == "q" else "assistant", one) | {"sessionId": sid} for one in said]
+                log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+                capture_source(vault, claude_code.HARNESS, log, force=True)
+                there[session_id(session_ref("claude_code", sid))] = f"claude_code/{sid}"
+
+        def texts_in(index: Path) -> dict[str, set[str]]:
+            texts: dict[str, set[str]] = {}
+            with contextlib.closing(open_index_ro(index)) as conn:
+                rows = "SELECT d.doc, c.text FROM searchidx_docs d JOIN searchidx_chunks c ON c.doc = d.ord"
+                for doc, text in conn.execute(rows):
+                    texts.setdefault(doc, set()).add(text)
+            return texts
+
+        def embedder() -> RemoteEmbedder:
+            settings = EmbedderSettings(backend="custom", model="m", base_url=server.url, api_key="k")
+            made = RemoteEmbedder.from_settings(settings)
+            made.batch = batch
+            return made
+
+        store = VectorStore(root / "vectors", embedder())
+
+        def look() -> None:
+            if {*store.missing(gone)} != gone:
+                wrong.append("the store has a vector of what was erased")
+
+        def meanwhile(sent: Sequence[str]) -> None:
+            """What somebody does while these are in hand."""
+            if getattr(acting, "now", False):
+                return
+            with turn:
+                acting.now = True
+                what = next(happens, "nothing")
+                in_hand = {doc for doc in there if any(text.startswith(tuple(sent)) for text in texts[doc])}
+                docs = {"nothing": set(), "in hand": in_hand}.get(what, there.keys() - in_hand)
+                if docs and len(there) > 1:
+                    begun.append(min(docs))
+                    erase_source(vault, Address("laptop", there.pop(begun[-1])))
+                if begun and not what.endswith("slowly"):
+                    update_index(**where, embedder=embedder(), embed_new=how != "update with what is new", survey=False)
+                    while begun:
+                        gone.update(texts[begun.pop()])
+                    look()
+                acting.now = False
+
+        def answers(_nr: int, asked: dict[str, Any]) -> tuple[int, dict[str, str], bytes] | None:
+            if asked["input"] == ["word"]:
+                return None
+            sent[:] = asked["input"]
+            if any(text.startswith(tuple(sent)) for text in gone):
+                wrong.append("what was erased is sent")
+            look()
+            try:
+                meanwhile(sent)
+            except BaseException as exc:  # which nobody hears of in the server's thread
+                wrong.append(repr(exc))
+            return None if (status := next(replied, None)) is None else (status, {}, b"")
+
+        @contextlib.contextmanager
+        def lock(path: Path) -> Iterator[None]:
+            if path == idx:
+                meanwhile(sent)
+            with real_lock(path):
+                yield
+
+        def add(self: VectorStore, texts: Sequence[str], vectors: Any) -> int:
+            with index_lock_path(idx).open("a") as held:
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                    meanwhile(sent)  # nobody would be kept from it
+            added = real_add(self, texts, vectors)
+            look()
+            return added
+
+        first = 1 if how == "update with what is new" else len(exchanges)
+        say(range(first))
+        where = {**stores, "index_path": idx, "vectors_dir": root / "vectors"}
+        rebuild_index(**where, embedder=embedder(), embed_new=False)
+        say(range(first, len(exchanges)))
+        rebuild_index(**stores, index_path=root / "all.db")
+        texts, sent, real_lock, real_add = texts_in(root / "all.db"), list[str](), index_write_lock, VectorStore.add
+        if old_vectors:
+            where["legacy_vectors"] = root / "embeddings.db"
+            made = [(text, np.array(server.vector(text), "<f4").tobytes()) for of in texts.values() for text in of]
+            meta = {"backend": "remote:custom", "model": "m", "dimension": "8"}
+            write_old_vectors(
+                root / "embeddings.db", [*made, *((f"another {nr}", bytes(32)) for nr in range(600))], meta
+            )
+        server.answers = answers
+
+        def run(make: Callable[..., RebuildResult] = update_index) -> RebuildResult:
+            return make(**where, embedder=embedder())
+
+        with patch("siftd.index.schema.index_write_lock", lock), patch.object(VectorStore, "add", add):
+            if how == "two passes":
+                with ThreadPoolExecutor(2) as both:
+                    for one in [both.submit(run) for _ in range(2)]:
+                        one.result(timeout=60)
+            else:
+                run(rebuild_index if how == "rebuild" else update_index)
+        assert wrong == []
+        happens, replied = iter(()), iter(())
+        done = run()
+        assert (done.vectors_stopped, done.without_vectors, done.sessions_indexed) == (None, 0, len(there))
+        kept = {doc: texts[doc] for doc in there}
+        assert texts_in(idx) == kept and wrong == []
+        look()
+        assert wrong == []
+        if 413 not in replies:  # else a text may have been refused for good, until the index is made anew
+            assert store.missing(set().union(*kept.values())) == []
+            shutil.copyfile(idx, root / "rebuilt.db")
+            rebuild_index(**{**where, "index_path": root / "rebuilt.db"}, embedder=embedder())
+            assert_indexes_equal(idx, root / "rebuilt.db")
+        paid = [server.paid[text] for of in kept.values() for text in of if server.paid[text]]
+        times = 1 + len(exchanges) - len(there)  # once, and again where the answer was dropped
+        if old_vectors:  # of which each pass checks a sample
+            times *= 2 if how == "two passes" else 1
+            assert how == "update with what is new" or {*replies} - {None} or len(paid) <= 4 * times
+        assert max(paid, default=0) <= times + old_vectors
 
 
 @pytest.mark.parametrize("anew", [False, True], ids=["updated in place", "made anew"])

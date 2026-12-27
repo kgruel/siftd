@@ -107,6 +107,7 @@ from siftd.index.rebuild import (
     count_not_recognized,
     desired_tags,
     docs_without_vectors,
+    erased_up_to,
     finalize_meta_and_vectors,
     meta_of,
     refused_texts,
@@ -681,11 +682,16 @@ def _make_for_plan(index_path: Path, making: Making, plan: _IncPlan) -> None:
 def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None) -> bool:
     """Have vectors made for what the index has none of, until ``making`` is over; those that ``old_vectors``, the
     ``embeddings.db`` of siftd 0.17, holds are taken from there. Whether there is something now for the index to take
-    in: also what an earlier run had made, before it was cut off."""
+    in: also what an earlier run had made, before it was cut off. None is made where the index may still have something
+    that was told to be erased: the next update takes that out."""
     gained, refused = False, making.newly_refused
+    making.read_anew()
     with contextlib.closing(idx_schema.open_index_ro(index_path)) as ro:
+        if erased_up_to(ro) != making.as_of:
+            making.stood = making.made, making.as_of, None
+            return False
         docs = docs_without_vectors(ro, making.store.space, making.refused)
-        making.stood = making.made, docs
+        making.stood = making.made, making.as_of, docs
         if docs and old_vectors is not None and old_vectors.is_file():
             take_over_vectors(ro, making, old_vectors)
 
@@ -1244,7 +1250,6 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
     return replace(result, atlas_status=make_due_survey(inputs["index_path"]) or result.atlas_status)
 
 
-@idx_rebuild.forgets_what_was_erased
 def _with_a_portion(*, making: Making, **inputs: Any) -> RebuildResult:
     """Have a portion of the vectors made that the index lacks, and the index brought up to date with that. Only the
     vectors say how far they are: the update between two portions is short."""
@@ -1384,6 +1389,8 @@ def update_index(
     # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
     # sources, embed what they say where that is soon done.
     vault_as_of = last_kept(vault_dir)
+    if making is not None:
+        making.read_anew()
     try:
         accounts = _open_accounts(
             states,
