@@ -16,6 +16,7 @@ from siftd.capture.exchange import Diverged, source_of
 from siftd.cli.progress import Line
 from siftd.config import lacks_a_name
 from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.index.projects import KNOWN
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import CannotImport, OldImport, import_old_database
@@ -290,20 +291,21 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
             f"{what}. `siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` "
             f"{'tells it' if is_there else f'sends {_it(len(those))}'}"
         )
-        said.append(Remainder("another-project" if is_there else "not-sent", note, len(those)))
+        said.append(Remainder("not-known-there" if is_there else "not-sent", note, len(those)))
     return said
 
 
-#: What there is to say of conversations that a server has, or would have, in another project than they are in here: by
-#: whether it has them, and whether that is known here or only may be.
+#: What there is to say of conversations that a server does not know to be where they are here, or would not: by whether
+#: it has them, and whether that is sure or only may be so.
 _ASTRAY = {
-    (False, True): "{not_sent}, as {remote} would not have {it} in the project that {it_is} in here: it does not get "
-    "what says so",
-    (False, False): "{not_sent}, as {remote} may not have {it} in the project that {it_is} in here: it has logs that "
-    "are not here as they are there, and `siftd db pull {remote}` gets those of other machines",
-    (True, True): "on {remote} already and not in the project there that {it_is} in here: it does not get what says so",
-    (True, False): "on {remote} already and maybe not in the project there that {it_is} in here: it has logs that are "
-    "not here as they are there, and `siftd db pull {remote}` gets those of other machines",
+    (False, True): "{not_sent}, as {remote} would not know which project {it_is} in here: what says so does not go "
+    "there, or {remote} has heard otherwise",
+    (False, False): "{not_sent}, as {remote} may not know which project {it_is} in here: it has logs that are not here "
+    "as they are there, and `siftd db pull {remote}` gets those of other machines",
+    (True, True): "on {remote} already, and it does not know which project {it_is} in here: what says so does not go "
+    "there, or {remote} has heard otherwise",
+    (True, False): "on {remote} already, and it may not know which project {it_is} in here: it has logs that are not "
+    "here as they are there, and `siftd db pull {remote}` gets those of other machines",
 }
 
 
@@ -314,7 +316,7 @@ def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, list[Astr
         those = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
         if count := len(those):
             it_is = "it is" if count == 1 else "they are"
-            said = what.format(not_sent=not_sent, remote=done.remote, it=_it(count), it_is=it_is)
+            said = what.format(not_sent=not_sent, remote=done.remote, it_is=it_is)
             yield is_there, f"{_conversations(count)} {said}", those
 
 
@@ -343,9 +345,9 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
             "mixed": choice.mixed,
             "in_no_project": choice.in_none,
             "guessed": [asdict(guess) for guess in choice.guesses],
-            "in_another_project": [asdict(one) for one in choice.would_stray],
+            "not_known_there": [asdict(one) for one in choice.would_stray],
         }
-        out["in_another_project"] = [asdict(one) for one in choice.stray]
+        out["not_known_there"] = [asdict(one) for one in choice.stray]
     return out
 
 
@@ -420,6 +422,8 @@ def _said_of_each(done: Pushed, choice: Choice) -> list[str]:
 
 def _there(one: Astray) -> tuple[str, str, Astray]:
     there = f"there in {one.there or 'none'}" if one.is_known else "there maybe in another"
+    if one.there_by is not None and one.there_by not in KNOWN:
+        there += f", {KNOWN_BY[one.there_by]}"
     return one.project or "in no project here", there, one
 
 

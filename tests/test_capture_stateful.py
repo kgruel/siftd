@@ -2727,8 +2727,8 @@ def _ran(folder: str, parent: int | None = None, *, branch: str | None = "main",
     return where_it_ran(folder, **{"remote": None, "repository": None} | git, branch=branch), parent
 
 
-def _log(*ran: Any, harness: str = "claude_code", given: bool = False) -> tuple[Any, ...]:
-    return "log", _Log("laptop", harness, ran, read=True, given=given)
+def _log(*ran: Any, harness: str = "claude_code", given: bool = False, device: str = "laptop") -> tuple[Any, ...]:
+    return "log", _Log(device, harness, ran, read=True, given=given)
 
 
 _PUSH, _BELOW = ("push", "laptop"), _ran("/w/open/lib")
@@ -2782,6 +2782,18 @@ def _moved(target: int | str) -> list[tuple[Any, ...]]:
         ("say", "laptop", 0, "secret"),
     ]
 )
+# or whose log only the server has, from another machine, so that nobody here knows who sent that one
+@example(
+    steps=[
+        _log(_ran("/w/open")),
+        _log(_ran("/w/open", 0), device="bench"),
+        _log(_ran("/w/open", 1)),
+        ("push", "bench"),
+        _PUSH,
+        ("say", "laptop", 0, "secret"),
+        _PUSH,
+    ]
+)
 @settings(max_examples=200, deadline=None)
 def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no_other_name(
     steps: list[tuple[Any, ...]],
@@ -2807,7 +2819,7 @@ def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no
         seen: Counter[str] = Counter()  # of what the property is about, that a run may never come to
 
         def capture(log: _Log) -> None:
-            at, facts = (log.device, f"{log.harness}/log-{len(logs)}"), list[Facts]()
+            at, facts = (log.device, f"{log.harness}/c{len(refs)}"), list[Facts]()  # named after the first in it
             for n, (where, parent) in enumerate(log.ran, start=len(refs)):
                 refs.append(f"session:{log.harness}/c{n}")
                 sent_by = f"c{parent % n}" if parent is not None and n else None
@@ -2853,7 +2865,7 @@ def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no
             ]
 
             def places_by(
-                has: Collection[tuple[str, str]], said: Said, *, device: str, without: Collection[str] = ()
+                has: Collection[tuple[str, str]], said: Said, *, without: Collection[str] = (), **_told: Any
             ) -> dict[str, Placed]:
                 ones = (one for ref, one in conversations.items() if one.logs[0] in has and ref not in without)
                 facts = {session_id(one.facts.ref): replace(one.facts, elsewhere=False) for one in ones}
@@ -2883,17 +2895,20 @@ def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no
             for at, held in own.items():
                 if at not in has and all(map(is_open, held)):
                     assert not held_back.isdisjoint(held) or logs[at].harness == "opencode"
-            known = {at for at in here if at[0] != name or logs[at].read}
-            if not (has <= known and {*heard} <= {*said, *map(AnnotationEvent.without_the_name, said)}):
-                return  # it has more than this machine can know of
 
             def is_right(ref: str, there: Placed) -> bool:
-                project = conversations[ref].place.project
-                return there.project == project or (there.project is None and project != "open")
+                here = conversations[ref].place
+                is_there = there.project == here.project or (there.project is None and here.project != "open")
+                return is_there and (there.by in KNOWN or here.by not in KNOWN)
 
             at_work, facts = index("work")
-            for ref in (ref for at in own.keys() & has for ref in own[at] if ref not in guessed):
-                assert is_right(ref, at_work[ref].place) == (ref not in stray | held_back)
+            sent = {ref for at in own.keys() & has for ref in own[at] if ref not in guessed}
+            wrong, named = {ref for ref in sent if not is_right(ref, at_work[ref].place)}, sent & (stray | held_back)
+            unknown = has - {at for at in here if at[0] != name or logs[at].read}
+            if unknown or not {*heard} <= {*said, *map(AnnotationEvent.without_the_name, said)}:
+                assert wrong <= named or any(len(ran[at]) > 1 for at in unknown)  # it knows of the first in each
+                return
+            assert wrong == named
             going_on = held_back & {ref for at in own.keys() & already for ref in own[at]}
             seen.update({"held back": len(held_back - going_on), "going on": len(going_on)})
             seen["stray"] += len(stray)

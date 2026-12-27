@@ -54,6 +54,7 @@ from siftd.annotations import (
     append_annotations,
     fold_annotations,
     of_another_kind,
+    parse_utc_instant,
     read_annotations,
     whole_lines,
 )
@@ -1498,9 +1499,13 @@ class Then(NamedTuple):
     """What the other side has once it was sent something."""
 
     logs: frozenset[tuple[str, str]]  # each by its device and its source
-    said: list[AnnotationEvent]  # of which project a thing is in
-    #: The logs of sessions of which it has something that is not here, or not all that is, or more.
-    otherwise: frozenset[tuple[str, str]]
+    said: list[AnnotationEvent]  # of which project a thing is in, by this machine
+    heard: list[AnnotationEvent]  # the same, and what it says that others said of that
+    #: Those of the logs that went on here since: how long the manifest of each source is there, its own and those of
+    #: what stands beside it.
+    before: Mapping[tuple[str, str], Mapping[str, int]]
+    otherwise: frozenset[tuple[str, str]]  # those of which it has something that is not here
+    erased: frozenset[tuple[str, str]]  # those that something was erased of there and not here
 
 
 class Offer:
@@ -1576,12 +1581,29 @@ class Offer:
 
     @cached_property
     def _otherwise(self) -> frozenset[tuple[str, str]]:
-        """The logs of sessions of which the other side does not have what is here, each by its device and source."""
+        """The logs of sessions of which the other side does not have what is here, or not all the text of it, each by
+        its device and source."""
         logs = [(device, log, at) for device in self._named for log, at in self.held(device).items()]
         those = (
-            (device, log) for device, log, at in logs if log not in _ABOUT_ALL and self._held_here(device, log) != at
+            (device, log)
+            for device, log, at in logs
+            if log not in _ABOUT_ALL and (at.whole is not None or self._held_here(device, log) != at)
         )
         return frozenset((device, primary_of(source_of(log))) for device, log in those)
+
+    @cached_property
+    def _behind(self) -> dict[tuple[str, str], dict[str, int]]:
+        """Those of which it has just what was here once."""
+        there: dict[tuple[str, str], dict[str, Held]] = {at: {} for at in self._otherwise}
+        for device in {device for device, _ in there}:
+            for log, held in self.held(device).items():
+                if log not in _ABOUT_ALL and (at := (device, primary_of(source_of(log)))) in there:
+                    there[at][log] = held
+        return {
+            at: {source_of(log): held.size for log, held in logs.items()}
+            for at, logs in there.items()
+            if all(held.whole is None and self._ours.holds(at[0], log, held) for log, held in logs.items())
+        }
 
     def _held_here(self, device: str, log: str) -> Held:
         its_own = self._here.get(log) if device == self._me else None
@@ -1591,6 +1613,9 @@ class Offer:
         if device not in self._lines_there:
             manifests = {log: there for log, there in self.held(device).items() if log not in _ABOUT_ALL}
             said = self._lines_there[device] = {log: set() for log in _ABOUT_ALL}
+            if all(self._ours.held_of(device, log) == self.held(device).get(log, _NOTHING) for log in said):
+                said.update({log: set(self._ours.said(device, log)) for log in said})  # nobody has to be asked
+                return said
             for tail in (tail for parcel in self._theirs.parcels(device, manifests) for tail in parcel.tails):
                 if tail.log in _ABOUT_ALL:  # A long one comes in several parcels.
                     said[tail.log].update(_lines(tail.data))
@@ -1600,8 +1625,20 @@ class Offer:
     def _erased_there(self) -> frozenset[str]:
         """The sessions of this machine that something was erased of on the other side: a new disk does not take those
         from a server that is sent some projects (:meth:`_FromOne._erases`), and is not behind for that."""
-        said = (_erased(json.loads(line)) for d in self._named for line in self._said_there(d).get(ERASURES, ()))
-        return frozenset(primary_of(at.source) for at in said if at.device == self._me)
+        return frozenset(source for _, (device, source) in self._erasures_there if device == self._me)
+
+    @cached_property
+    def _erasures_there(self) -> list[tuple[bytes, tuple[str, str]]]:
+        """Each line of an erasure that the other side has, and the log it is about, by its device and its source."""
+        lines = {line for device in self._named for line in self._said_there(device)[ERASURES]}
+        told = ((line, _erased(json.loads(line))) for line in lines)
+        return [(line, (at.device, primary_of(at.source))) for line, at in told]
+
+    @cached_property
+    def _erased_only_there(self) -> frozenset[tuple[str, str]]:
+        """The logs that something was erased of there and not here."""
+        here = {line for device in self._ours.erased_by() for line in self._ours.said(device, ERASURES)}
+        return frozenset(at for line, at in self._erasures_there if line not in here)
 
     @cached_property
     def _placed_there(self) -> frozenset[str]:
@@ -1609,6 +1646,20 @@ class Offer:
         whoever makes one up is told nothing."""
         both = (self._said_there(d)[ANNOTATIONS].intersection(self._ours.said(d, ANNOTATIONS)) for d in self._named)
         return frozenset(said["target"] for lines in both for said in map(json.loads, lines) if "project" in said)
+
+    @cached_property
+    def _heard_there(self) -> list[AnnotationEvent]:
+        """What the other side has been told of which project a thing is in, by whatever machine. What makes no sense
+        it leaves out itself, once it reads that."""
+        heard = list[AnnotationEvent]()
+        for line in {line for device in self._named for line in self._said_there(device)[ANNOTATIONS]}:
+            with contextlib.suppress(*_MISSHAPEN):
+                record = json.loads(line)
+                if _is_of_a_project(record):
+                    parse_target((said := AnnotationEvent.from_dict(record)).target)
+                    parse_utc_instant(said.at)
+                    heard.append(said)
+        return heard
 
     @cached_property
     def _said_here(self) -> dict[bytes, dict]:
@@ -1631,7 +1682,16 @@ class Offer:
         words = (json.loads(line) for line in self._words_for(chosen))
         said = [AnnotationEvent.from_dict(record) for record in words if _is_of_a_project(record)]
         going = self._captured & chosen.logs
-        return Then(self.there | going, said, self._otherwise - {at for at in going if at[1] not in self._apart})
+        not_as_here = self._otherwise - {at for at in going if at[1] not in self._apart}
+        before = {at: self._behind[at] for at in not_as_here if at in self._behind}
+        return Then(
+            logs=self.there | going,
+            said=said,
+            heard=[*said, *self._heard_there],
+            before=before,
+            otherwise=not_as_here - before.keys(),
+            erased=self._erased_only_there,
+        )
 
     def parcels(
         self, chosen: Chosen | None = None, *, say: Callable[[Iterable[AnnotationEvent]], None] | None = None
