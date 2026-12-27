@@ -2296,11 +2296,13 @@ def test_a_push_names_a_log_that_was_erased_and_is_in_the_vault_again(
         assert on_hub() == {"plums", "figs 0", "figs 1"} and ok(*push)[0] == "Nothing new for hub\n"
 
         (tmp_path / "laptop" / "index.db").write_bytes(b"SQLite format 3\0 and no more")
+        capture("last", "limes")
+        rc, out, err = siftd(*push)
+        assert (rc, out) == (1, "") and "limes" not in on_hub() and "`siftd ingest` makes the index anew" in err
         if to_get == "everything":  # which needs no index, but where there is one it is to say
-            out, err = ok(*push)
-            assert out == "Nothing new for hub\n" and "nobody can say whether the vault has a log again" in err
+            assert "it may know of something erased that the vault has again" in err
             (tmp_path / "laptop" / "index.db").unlink()
-            assert "nobody" not in ok(*push)[1]
+            assert "Pushed 1 conversation" in ok(*push)[0] and "limes" in on_hub()
 
 
 def test_a_push_says_to_import_first_where_only_the_old_database_knows_the_project(

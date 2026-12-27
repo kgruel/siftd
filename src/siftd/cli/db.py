@@ -225,12 +225,6 @@ def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     choice, warnings = done.choice, [*_apart(done, ctx), *_warnings(done, done.choice)]
     if done.erased_before and not done.dry_run:
         warnings.append(Remainder("erased-before", f"not sent: {_kept_back(done)}", len(done.erased_before)))
-    if done.unchecked:
-        note = (
-            f"the index at {ctx.index_path} cannot be read, so nobody can say whether the vault has a log again that "
-            "something was erased from, and which would not have been sent: `siftd ingest` makes the index anew"
-        )
-        warnings.append(Remainder("not-checked", note))
     return _Done(done, _as_json(done, choice), _said(done, choice), warnings)
 
 

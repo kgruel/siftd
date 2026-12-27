@@ -131,7 +131,6 @@ class Pushed:
     not_own: Mapping[str, int] = field(default_factory=dict)  # by the server that alone says they are this machine's
     other_names: Mapping[str, int] = field(default_factory=dict)  # by the name that this machine had, and they go under
     erased_before: tuple[ErasedBefore, ...] = ()
-    unchecked: bool = False  # whether the index, which knows of such, cannot be read
 
 
 @dataclass(frozen=True)
@@ -387,12 +386,15 @@ def _not_own(ctx: CallContext, ours: Store) -> dict[str, int]:
     return {server: len(conversations_in(ctx.index_path, logs)) for server, logs in sorted(given.items())}
 
 
-def _logs_in_doubt(ctx: CallContext) -> dict[tuple[str, str], set[str]] | None:
+def _logs_in_doubt(ctx: CallContext) -> dict[tuple[str, str], set[str]]:
     """The logs in the vault, by device and source, of conversations that something was erased from as the index knows,
-    and the vault does not say; None where there is an index and nobody can read it. Where there is none, or it knows of
-    nothing that was erased, there is nothing to look for."""
-    if not (meta := meta_by(ctx.index_path)):
-        return None if ctx.index_path.is_file() else {}
+    and the vault does not say. Where there is no index, or it knows of nothing that was erased, there is nothing to
+    look for; where there is one and nobody can read it, nothing is sent."""
+    if not (meta := meta_by(ctx.index_path)) and ctx.index_path.is_file():
+        raise RemoteError(
+            f"nothing was sent, as the index at {ctx.index_path} cannot be read: it may know of something erased that "
+            "the vault has again. `siftd ingest` makes the index anew, or says what is in the way"
+        )
     has_accounts = ctx.accounts_dir is not None and is_there(ctx.accounts_dir)
     if not (known := kept_out(meta, over_accounts=has_accounts).get("")):
         return {}
@@ -449,7 +451,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
             '  push = ["siftd", "notes"]   to send the sessions of the projects you name'
         )
     ours, doubted = own_store(ctx), cache(partial(_logs_in_doubt, ctx))
-    offer, going, choice = Offer(ours, side, lambda: doubted() or {}), None, None
+    offer, going, choice = Offer(ours, side, doubted), None, None
     if remote.push != EVERYTHING:
         logs, conversations, copies = captured_logs(ctx.index_path, ctx.vault_dir, ctx.annotations_dir, ours.device)
         logs = [log for log in logs if (ours.device, log.source) not in offer.staying]
@@ -470,7 +472,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         choice = going.without(choice, moved.left_out) if going and choice else None
     not_own = _not_own(ctx, ours) if remote.push == EVERYTHING else {}
     sessions = len(conversations_in(ctx.index_path, moved.said_in))
-    stay = [at for at in sorted(doubted() or ()) if at[0] == ours.device]
+    stay = [at for at in sorted(doubted()) if at[0] == ours.device]
     return Pushed(
         remote.name,
         sessions,
@@ -482,7 +484,6 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         not_own,
         others,
         tuple(ErasedBefore(str(Address(*at)), at in offer.there) for at in stay),
-        unchecked=doubted() is None,
     )
 
 
