@@ -51,7 +51,7 @@ def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> d
         "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.received, "
         "s.workspace_path, s.git_remote, s.old_remote, s.repository, s.branch, "
         "l.parent_external_id AS sent_by FROM sessions s "
-        "LEFT JOIN session_links l ON l.session_id = s.id AND l.kind = 'subagent' WHERE s.owner IS ? ORDER BY s.id",
+        "LEFT JOIN session_links l ON l.session_id = s.id AND l.kind = 'subagent' WHERE s.owner IS ?",
         (account,),
     )
     here = normalize_device(device)

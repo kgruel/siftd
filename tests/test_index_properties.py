@@ -37,7 +37,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from harnesslog.decoders import claude_code, codex_cli, pi_agent
-from hypothesis import event, example, given, settings
+from hypothesis import event, example, given, settings, target
 from hypothesis import strategies as st
 from rawcask import Address, Reader, Vault
 from rawcask.address import disk_name
@@ -60,6 +60,7 @@ from siftd.ids import (
     account_folder,
     folder_ref,
     imported_source,
+    project_ref,
     repository_ref,
     session_id,
     session_ref,
@@ -89,7 +90,8 @@ from siftd.paths import account_dirs, pricing_override_file
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
-from siftd.surface.sync import choose
+from siftd.surface.remote import Remote
+from siftd.surface.sync import Astray, choose, push_to
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -2191,3 +2193,107 @@ def test_a_server_never_widens_what_it_is_sent(
                 push(disk, hub)
             no_wider(told(disk, "other")[0])
             assert hub.held("laptop") == own_word and not any((root / "hub").rglob("received.jsonl"))
+
+
+#: Conversations of which one is placed by what the log of another says, as often as not.
+_LEANS_ST = st.builds(
+    Ran,
+    n=st.integers(0, 4),
+    folder=st.sampled_from(["/w/api", "/w/api", "/w/api/docs", "/w/api/docs", "/w/loose", "/w/diary"]),
+    parent=st.sampled_from([None, None, None, 0, 1]),
+    branch=st.sampled_from([None, "main", "main"]),
+    remote=st.sampled_from([None, None, "git@host:me/diary.git"]),
+    repository=st.sampled_from([None, None, None, "/w/api", "/w/diary"]),
+).filter(lambda ran: ran.n != ran.parent)
+
+
+@given(
+    logs=st.lists(_LEANS_ST, min_size=2, max_size=5, unique_by=lambda ran: ran.n),
+    says=_SAYS_ST,
+    first=st.tuples(st.integers(0, 5), st.integers(0, 4)),
+    twice=st.just(frozenset()) | st.frozensets(st.integers(0, 4), min_size=1),
+    bench_pushes=st.booleans(),
+)
+@example(  # That /w/api is a repository, the log of the other one says, and that one is in another project.
+    logs=[_ran(0, branch="main"), replace(_ran(1, branch="main"), folder="/w/api/docs")],
+    says=[AnnotationEvent.placing(session_ref("claude_code", "s0"), "diary", at="2026-04-02T12:00:10Z", by="ada")],
+    first=(0, 0),
+    twice=frozenset(),
+    bench_pushes=False,
+)
+@example(  # Or where the repository with this address was. What is said of that folder is told, and does not help.
+    logs=[
+        _ran(0, remote="git@host:me/diary.git", repository="/w/api"),
+        replace(_ran(1, remote="git@host:me/diary.git"), folder="/w/loose"),
+    ],
+    says=[
+        AnnotationEvent.placing(session_ref("claude_code", "s0"), "diary", at="2026-04-02T12:00:10Z", by="ada"),
+        AnnotationEvent.placing(folder_ref("/w/api"), "api", at="2026-04-02T12:00:11Z", by="ada"),
+    ],
+    first=(0, 0),
+    twice=frozenset(),
+    bench_pushes=False,
+)
+@settings(max_examples=60, deadline=None)
+def test_a_server_has_what_it_is_sent_where_it_is_here(
+    logs: list[Ran], says: list[AnnotationEvent], first: tuple[int, int], twice: frozenset[int], bench_pushes: bool
+) -> None:
+    """By the index of each: the project of all that the server has from this machine, in an account, and what that
+    project is tagged. Some logs and words may come after a first push. Of some conversations the index here goes by a
+    copy of another machine, which may have pushed that too. What a push names is right as well, once somebody says
+    which project it is in here."""
+    with workdir() as root:
+        own = {"vectors_dir": root / "vectors", "legacy_db": root / "none.db", "config_path": root / "config.toml"}
+        here = CallContext(root / "index.db", root / "vault", root / "annotations", device="laptop", **own)
+        server = {"accounts_dir": root / "accounts", "device": "work", "vectors_dir": root / "work-vectors"}
+        there = CallContext(root / "work.db", root / "work", root / "work-annotations", **(own | server))
+        work = Store(*account_dirs(root / "accounts", "ada"), "work")
+        remote = Remote("work", "https://work.example", ("api",), {}, "[auth]")
+
+        def read(ctx: CallContext) -> dict[str, tuple[str | None, bool]]:
+            """Each conversation of an index, by its reference: the project, and whether it has the tag of ``api``."""
+            update_index_of(ctx)
+            with contextlib.closing(sqlite3.connect(ctx.index_path)) as conn:
+                rows = conn.execute(
+                    "SELECT canonical_ref, project, EXISTS (SELECT 1 FROM session_tags t WHERE t.session_id = s.id "
+                    "AND t.tag = 'flag') FROM sessions s"
+                ).fetchall()
+            return {ref: (project, bool(flagged)) for ref, project, flagged in rows}
+
+        def pushed() -> list[Astray]:
+            """What a push names. All else that the server has then, it has as it is here."""
+            mine = read(here)
+            choice = push_to(here, remote, work).choice
+            assert choice is not None
+            theirs, stray = read(there), {one.id for one in choice.stray}
+            held_back = {one.id for one in (*choice.would_stray, *choice.guesses)}
+            assert all(flagged == (project == "api") for project, flagged in theirs.values())
+            from_here = {f"session:{at.source}" for at in Reader(work.vault).sources(device="laptop")}
+            for ref, (project, flagged) in ((ref, theirs[ref]) for ref in from_here & theirs.keys()):
+                is_right = (project, flagged) == mine[ref] or (project is None and mine[ref][0] != "api")
+                assert is_right == (session_id(ref) not in stray) or session_id(ref) in held_back
+            assert stray <= {*map(session_id, from_here)}
+            return [*choice.would_stray, *choice.stray]
+
+        flag = AnnotationEvent(project_ref("api"), "flag", "present", "2026-04-02T11:00:00Z", "ada")
+        append_annotations(here.annotations_dir, "laptop", [flag])
+        named: list[Astray] = []
+        for some, words in ((logs[: first[0]], says[: first[1]]), (logs[first[0] :], says[first[1] :])):
+            for ran in some:
+                ran.capture(root / "logs", here.vault_dir, "laptop")
+                for vault in (here.vault_dir, work.vault)[: 1 + bench_pushes] if ran.n in twice else ():
+                    ran.capture(root / "logs", vault, "bench", turns=2)
+            append_annotations(here.annotations_dir, "laptop", words)
+            named = pushed() if some else named
+        event(f"names {len(named)}")
+        target(float(min(len(named), 3)), label="conversations that a push names")
+        refs = {session_id(ran.ref): ran.ref for ran in logs}
+        for minute in range(len(logs)):  # What goes then may say something of the folder of another one.
+            lines = [
+                AnnotationEvent.placing(refs[one.id], one.project, at=f"2026-04-03T12:{minute:02d}:00Z", by="ada")
+                for one in named
+                if one.project is not None
+            ]
+            append_annotations(here.annotations_dir, "laptop", lines)
+            named = pushed() if lines else named
+        assert all(one.project is None for one in named)

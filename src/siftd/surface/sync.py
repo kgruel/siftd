@@ -3,14 +3,18 @@
 A push says first what the server is meant to hold: everything, or the conversations of some projects. Which project
 one is in goes by what people say and by the repository it ran in. Where that is a guess, the conversation is held
 back and counted. Its tags have no say in it, and neither has the server.
+
+The server finds out by itself which project a conversation is in, by the same rule. What that goes by may be what the
+log of another one says of a folder, and that one may not go. So what the server would have in another project than it
+is in here is held back too (:class:`Going`).
 """
 
 from __future__ import annotations
 
 import socket
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 from faceplate import Remainder
@@ -20,20 +24,27 @@ from siftd.capture.exchange import (
     Chosen,
     LeftOut,
     Moved,
+    Offer,
     Side,
     Store,
     holds_conversation,
     log_of,
-    offered,
     pull,
-    push,
+    source_of,
 )
-from siftd.capture.vault import received_logs
+from siftd.capture.vault import primary_of, received_logs
 from siftd.config import device_name
 from siftd.ids import session_id
 from siftd.index import require_stores
-from siftd.index.projects import KNOWN
-from siftd.index.query import CapturedLog, OwnConversation, captured_logs, conversations_in, damaged_logs
+from siftd.index.projects import KNOWN, Placed, Said, Touched, place_all
+from siftd.index.query import (
+    CapturedLog,
+    OwnConversation,
+    captured_logs,
+    conversations_in,
+    damaged_logs,
+    touched_files,
+)
 from siftd.keys import EVERYTHING
 from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext, update_index_of
@@ -65,6 +76,18 @@ class Guess:
 
 
 @dataclass(frozen=True)
+class Astray:
+    """A conversation that is in one project here, and in another by all that a server has."""
+
+    id: str
+    title: str
+    project: str | None
+    project_by: str | None
+    folder: str | None
+    there: str | None
+
+
+@dataclass(frozen=True)
 class Choice:
     """The sessions of some projects, and what the choice leaves out for want of knowing."""
 
@@ -75,6 +98,8 @@ class Choice:
     mixed: int  # logs with sessions of these projects and of others
     guesses: tuple[Guess, ...]  # those that are kept from going by nothing else
     in_none: int  # conversations that are in no project
+    would_stray: tuple[Astray, ...] = ()  # known to be in one of these projects, and kept from going as they would
+    stray: tuple[Astray, ...] = ()  # those that the server has, and in another project
 
 
 @dataclass(frozen=True)
@@ -114,9 +139,10 @@ def choose(
     *,
     device: str,
     server: str,
+    astray: frozenset[str] = frozenset(),
 ) -> Choice:
     """The sessions of the projects ``names``, of the logs that ``device``, this machine, has captured, for a server
-    that is called ``server`` here.
+    that is called ``server`` here; but for those that would be ``astray`` there, by reference.
 
     A log goes whole or not at all. So it goes only if the index has read all of it, and all that is said in it is
     known to be of a chosen project. One that keeps every project of a person never goes: what it was told to delete is
@@ -140,9 +166,9 @@ def choose(
         elif guessed := [(ref, place) for ref, place in zip(log.refs, log.places) if place.by not in KNOWN]:
             for ref, place in guessed:
                 one = conversations[ref]
-                guess = Guess(session_id(ref), one.title, place.project or "", place.by or "", one.folder)
+                guess = Guess(session_id(ref), one.title, place.project or "", place.by or "", one.facts.folder)
                 guesses.setdefault(ref, guess)
-        else:
+        elif astray.isdisjoint(log.refs):
             goes.add((device, log.source))
             going |= set(log.refs)
 
@@ -155,7 +181,7 @@ def choose(
         return frozenset(of).union(*(one.ran_in | one.sent_by for one in ones))
 
     for ref, one in conversations.items():
-        if one.place.project in names and one.place.by in KNOWN:
+        if one.place.project in names and one.place.by in KNOWN and ref not in astray:
             of[one.place.project].append(one)
             refs.add(ref)
     return Choice(
@@ -170,8 +196,8 @@ def choose(
             Project(
                 name,
                 len(ones),
-                tuple(sorted({one.folder for one in ones if one.folder})),
-                tuple(sorted({one.remote for one in ones if one.remote})),
+                tuple(sorted({one.facts.folder for one in ones if one.facts.folder})),
+                tuple(sorted({one.facts.remote for one in ones if one.facts.remote})),
             )
             for name, ones in sorted(of.items())
         ),
@@ -183,9 +209,87 @@ def choose(
     )
 
 
+@dataclass(frozen=True)
+class Going:
+    """What there is here, and a ``server`` that is sent the projects ``names``: which conversations it is to get."""
+
+    offer: Offer
+    logs: Collection[CapturedLog]
+    conversations: Mapping[str, OwnConversation]
+    names: Collection[str]
+    device: str
+    server: str
+    files_of: Callable[[Collection[str]], Mapping[str, Touched]]  # by which a project is guessed, where that is left
+
+    def choice(self) -> Choice:
+        """What :func:`choose` does, less the conversations that the server would have in another project than they are
+        in here; with those, and with the ones that it has so already.
+
+        What a person says goes with the conversation. What the log of another one says of its folder may not: that one
+        may be in another project, or its log may never go. So the rule itself is asked, with all that the server will
+        have, and again when that is less for what is held back, until all that goes is right. What the server has
+        already counts, wherever that is by now. Whatever it may say that it has, no more goes than by :func:`choose`.
+        """
+        held_back: dict[str, Astray] = {}
+        while True:
+            choice = choose(
+                self.logs,
+                self.conversations,
+                self.names,
+                device=self.device,
+                server=self.server,
+                astray=frozenset(held_back),
+            )
+            astray = self._astray(choice.chosen)
+            going = [log for log in self.logs if (self.device, log.source) in choice.chosen.logs]
+            wrong = {ref for log in going for ref in log.refs if ref in astray}
+            if not wrong:
+                return self._with_stray(replace(choice, would_stray=tuple(held_back.values())), astray)
+            # What is there already may be wrong for one that is not, and without that one may go on as before
+            new = {ref for log in going if (self.device, log.source) not in self.offer.there for ref in log.refs}
+            held_back |= {ref: astray[ref] for ref in (wrong & new or wrong)}
+
+    def without(self, choice: Choice, left_out: Iterable[LeftOut]) -> Choice:
+        """``choice``, after a push that could not send all of it: others may have gone by what was ``left_out``."""
+        out = {(left.device, primary_of(source_of(left.log))) for left in left_out}
+        if out.isdisjoint(choice.chosen.logs):
+            return choice
+        return self._with_stray(choice, self._astray(replace(choice.chosen, logs=choice.chosen.logs - out)))
+
+    @staticmethod
+    def _with_stray(choice: Choice, astray: Mapping[str, Astray]) -> Choice:
+        told = {one.id for one in (*choice.guesses, *choice.would_stray)}
+        return replace(choice, stray=tuple(one for one in astray.values() if one.id not in told))
+
+    def _astray(self, chosen: Chosen) -> dict[str, Astray]:
+        """Of the conversations of which the server has this machine's own log, those that it has in another project
+        than they are in here, once it has what is ``chosen``. In none is right for one that is here in a project that
+        the server is not to hear of."""
+        has, said = self.offer.then_there(chosen)
+        there, found = self._places_by(has, Said.of(said)), dict[str, Astray]()
+        own = (log for log in self.logs if self.offer.is_own(log.source) and (self.device, log.source) in has)
+        for ref in (ref for log in own for ref in log.refs):
+            one, project = self.conversations[ref], there[ref].project
+            if project != one.place.project and (project is not None or one.place.project in self.names):
+                here = one.place.project, one.place.by, one.facts.folder
+                found[ref] = Astray(session_id(ref), one.title, *here, project)
+        return found
+
+    def _places_by(self, has: Collection[tuple[str, str]], said: Said) -> dict[str, Placed]:
+        """The project of each conversation, by reference, as a siftd finds out by the rule that ``has`` these of the
+        logs that are here, and has heard what is ``said``."""
+        facts = {
+            session_id(ref): replace(one.facts, device=copy[0], elsewhere=False)  # there it is nobody's doubtful word
+            for ref, one in self.conversations.items()
+            if (copy := next((at for at in one.logs if at in has), None)) is not None
+        }
+        places = place_all(facts, said, self.files_of)
+        return {one.ref: places[sid] for sid, one in facts.items()}
+
+
 def _not_own(ctx: CallContext, ours: Store) -> dict[str, int]:
     """How many conversations are here in this machine's name because a server says so that is sent some projects, by
-    that server. Nobody is sent these (:func:`siftd.capture.exchange.offered`)."""
+    that server. Nobody is sent these (:class:`siftd.capture.exchange.Offer`)."""
     here = ours.logs_of(ours.device) if (received := received_logs(ours.vault)) else {}
     given: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for source, logs in here.items():
@@ -239,21 +343,25 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
             f'  push = "{EVERYTHING}"         to send every session on this machine, or\n'
             '  push = ["siftd", "notes"]   to send the sessions of the projects you name'
         )
-    ours, choice = own_store(ctx), None
+    ours = own_store(ctx)
+    offer, going, choice = Offer(ours, side), None, None
     if remote.push != EVERYTHING:
         logs, conversations = captured_logs(ctx.index_path, ctx.vault_dir, ctx.annotations_dir, ours.device)
-        choice = choose(logs, conversations, remote.push, device=ours.device, server=remote.name)
+        touched = partial(touched_files, ctx.index_path)
+        going = Going(offer, logs, conversations, remote.push, ours.device, remote.name, touched)
+        choice = going.choice()
     chosen, others = choice.chosen if choice else None, _under_other_names(ctx, ours, remote, side, choice)
     if dry_run:
         moved = Moved()
-        for one in offered(ours, side, chosen):
+        for one in offer.parcels(chosen):
             if isinstance(one, LeftOut):
                 moved += Moved(left_out=(one,))
             else:
                 device, parcel = one
                 moved += Moved.of(device, parcel, sum(len(tail.data) for tail in parcel.tails))
     else:
-        moved = push(ours, side, chosen)
+        moved = offer.push(chosen)
+        choice = going.without(choice, moved.left_out) if going and choice else None
     not_own = _not_own(ctx, ours) if remote.push == EVERYTHING else {}
     sessions = len(conversations_in(ctx.index_path, moved.said_in))
     return Pushed(remote.name, sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own, others)

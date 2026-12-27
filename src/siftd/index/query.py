@@ -1238,33 +1238,36 @@ class OwnConversation:
     """A conversation of this machine's own index, for whoever sends some of them to a server."""
 
     place: Placed
+    facts: Facts  # that the rule goes by
     title: str = ""
-    folder: str | None = None
-    remote: str | None = None
+    logs: tuple[tuple[str, str], ...] = ()  # by device and source, the copies of it here; first the one that was read
     ran_in: frozenset[str] = frozenset()  # the references of the folders and repositories that a rule may name
     sent_by: frozenset[str] = frozenset()  # what its log calls the conversation that sent it, by reference
     given_by: frozenset[str] = frozenset()  # the servers that all there is of it here came from, by their names here
 
 
-def _ran_in(one: Facts, place: Placed) -> frozenset[str]:
-    """What a rule for a conversation may be about, and the one that put it in ``place``. Where its log is from a server
-    that is sent some projects only, that would be what the server says."""
-    if one.elsewhere:
-        return frozenset()
-    rule = {place.at} if place.by == "place" and place.at is not None else set()
-    return frozenset({*places_over(one.folder, one.repository, one.remote), *rule})
+def _ran_in(one: Facts) -> frozenset[str]:
+    """What a rule for a conversation may be about, by its own log. One that is about what another log says of its
+    folder goes with that log. Where its log is from a server that is sent some projects only, that would be what the
+    server says."""
+    return frozenset(() if one.elsewhere else places_over(one.folder, one.repository, one.remote))
 
 
-def _given_by(received: Mapping[tuple[str, str], str], sources: Mapping[str, Any]) -> dict[str, frozenset[str]]:
-    """The servers that are sent some projects only and that all there is here of a conversation came from, by its
-    reference: each conversation of which that can be said of any (:func:`received_logs`)."""
-    given_by: dict[str, frozenset[str]] = {}
-    for key, kept in sources.items() if received else ():
-        at, source = split_source_key(key)
-        servers = frozenset(name for name in (received.get((at, source)),) if name)
-        for ref in decode_source_entry(source, kept).refs:
-            given_by[ref] = given_by.get(ref, servers) & servers
-    return given_by
+def _given_by(received: Mapping[tuple[str, str], str], copies: Iterable[tuple[str, str]]) -> frozenset[str]:
+    """The servers that are sent some projects only and that all these ``copies`` came from: of a conversation of which
+    that can be said of any (:func:`received_logs`)."""
+    servers = [frozenset({received[at]} if at in received else ()) for at in copies]
+    return frozenset.intersection(*servers) if servers else frozenset()
+
+
+def _copies(sources: Mapping[str, Any]) -> dict[str, list[tuple[str, str]]]:
+    """The logs of each conversation, by its reference: each log by its device and its source."""
+    copies: dict[str, list[tuple[str, str]]] = {}
+    for key, kept in sources.items():
+        at = split_source_key(key)
+        for ref in decode_source_entry(at[1], kept).refs:
+            copies.setdefault(ref, []).append(at)
+    return copies
 
 
 def _noted(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -1290,6 +1293,12 @@ def conversations_in(index_path: Path, logs: Collection[tuple[str, str]]) -> fro
     return frozenset(found)
 
 
+def touched_files(index_path: Path, sids: Collection[str]) -> dict[str, list[tuple[str, bool]]]:
+    """The files that each of these conversations read or changed, and which: what a guess at its project goes by."""
+    with ro_connection(index_path) as conn:
+        return touched_by_each(conn, sids)
+
+
 def captured_logs(
     index_path: Path, vault_dir: Path, annotations_dir: Path, device: str
 ) -> tuple[list[CapturedLog], dict[str, OwnConversation]]:
@@ -1303,28 +1312,28 @@ def captured_logs(
     with ro_connection(index_path) as conn:
         state = _noted(conn)
         facts = facts_of(conn, None, device=device)
-        given_by = _given_by(received, state["sources"])
         places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
         rows = conn.execute("SELECT id, source_device, source_ref, title FROM sessions WHERE owner IS NULL").fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
     titles = {str(row[0]): str(row[3]) for row in rows}
+    read_from = {facts[str(row[0])].ref: (row[1], row[2]) for row in rows}
+    copies = _copies(state["sources"])
     placed = {
         one.ref: OwnConversation(
             places[sid],
+            one,
             titles[sid],
-            one.folder,
-            one.remote,
-            _ran_in(one, places[sid]),
+            tuple(sorted(copies.get(one.ref, ()), key=lambda at: at != read_from[one.ref])),
+            _ran_in(one),
             frozenset(candidate_parent_refs(one.harness, one.sent_by) if one.sent_by and not one.elsewhere else ()),
-            given_by.get(one.ref, frozenset()),
+            _given_by(received, copies.get(one.ref, ())),
         )
         for sid, one in facts.items()
     }
-    read_from = {(row[1], row[2], facts[str(row[0])].ref) for row in rows}
 
     def place_in(source: str, ref: str) -> Placed:
         place = placed[ref].place if ref in placed else Placed()
-        by_this = place.by == "said" or (device, source, ref) in read_from or imported_ref(source) is not None
+        by_this = place.by == "said" or read_from.get(ref) == (device, source) or imported_ref(source) is not None
         return place if by_this or place.by is None else replace(place, by="elsewhere")
 
     logs = []

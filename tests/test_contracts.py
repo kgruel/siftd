@@ -64,7 +64,7 @@ from siftd.ids import (
     session_ref,
     workspace_id,
 )
-from siftd.index.projects import KNOWN, Placed
+from siftd.index.projects import KNOWN, Facts, Placed
 from siftd.index.query import CapturedLog, OwnConversation
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
@@ -1047,6 +1047,7 @@ _PLACE_ST = st.just(Placed()) | st.builds(
             f"session:x/{c}": st.builds(
                 OwnConversation,
                 _PLACE_ST,
+                st.just(Facts(f"session:x/{c}", "x", c, c)),
                 ran_in=st.frozensets(st.sampled_from(["folder:/w", "folder:/w/api", "repository:host"])),
                 given_by=st.frozensets(st.sampled_from(["work", "other"])),
             )
@@ -1054,14 +1055,16 @@ _PLACE_ST = st.just(Placed()) | st.builds(
         }
     ),
     names=st.sets(st.sampled_from(["api", "notes", "gone"]), min_size=1).map(sorted),
+    astray=st.frozensets(st.sampled_from([f"session:x/{c}" for c in "abc"])) | st.just(frozenset()),
 )
 def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
-    logs: list[CapturedLog], conversations: dict[str, OwnConversation], names: list[str]
+    logs: list[CapturedLog], conversations: dict[str, OwnConversation], names: list[str], astray: frozenset[str]
 ) -> None:
     """And it is told of a conversation only what that has to do with: where it ran, and the names it was given. What
     is not sent and is not plainly another project's is counted. A guess is said to be one, with its conversation: once
-    for all the logs that this has, and not where one of them goes."""
-    choice = choose(logs, conversations, names, device="laptop", server="work")
+    for all the logs that this has, and not where one of them goes. Nor does a log go with one in it that would be
+    astray there, and nothing is told of that one."""
+    choice = choose(logs, conversations, names, device="laptop", server="work", astray=astray)
     goes, unread, mixed = list[CapturedLog](), 0, 0
     guessed, in_none = set[str](), set[str]()
     for log in logs:
@@ -1076,7 +1079,7 @@ def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
             mixed += 1
         elif doubtful := {ref for ref, place in zip(log.refs, log.places, strict=True) if place.by not in KNOWN}:
             guessed |= doubtful
-        else:
+        elif not astray & set(log.refs):
             goes.append(log)
     assert choice.chosen.logs == {("laptop", log.source) for log in goes}
     assert (choice.unread, choice.mixed, choice.in_none) == (unread, mixed, len(in_none))
@@ -1084,7 +1087,11 @@ def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
     assert sorted(guess.id for guess in choice.guesses) == sorted(map(session_id, guessed))
     assert all(guess.project in names and guess.project_by not in KNOWN for guess in choice.guesses)
 
-    of_them = {r: c for r, c in conversations.items() if c.place.project in names and c.place.by in KNOWN}
+    of_them = {
+        ref: one
+        for ref, one in conversations.items()
+        if one.place.project in names and one.place.by in KNOWN and ref not in astray
+    }
     assert choice.chosen.refs == of_them.keys() | {r for r, c in conversations.items() if "work" in c.given_by}
     assert choice.chosen.places == frozenset().union(*(c.ran_in for c in of_them.values()))
     assert choice.chosen.projects == set(names)

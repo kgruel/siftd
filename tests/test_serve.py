@@ -1856,7 +1856,13 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert rc == 0 and json.loads(out)["sessions"] == 1
         guessed = {"id": guess, "title": "about the api", "project": "api"}
         guessed |= {"project_by": "folder", "folder": "/gone/api"}
-        assert json.loads(out)["held_back"] == {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": [guessed]}
+        assert json.loads(out)["held_back"] == {
+            "unread": 0,
+            "mixed": 0,
+            "in_no_project": 0,
+            "guessed": [guessed],
+            "in_another_project": [],
+        }
         rc, out, err = siftd("laptop", "db", "push", "hub")
         assert out == "Nothing new for hub\n" and "1 conversation not sent, as the project of it is a guess" in err
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
@@ -2058,6 +2064,80 @@ def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
         assert sorted(row["prompts"] for row in rows) == ([2, 4] if has_more else [2])
 
 
+def test_a_push_names_what_the_server_would_have_in_another_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commands: of a folder in a repository only another conversation says so, and that one does not go; or comes
+    only when the server has the first already; or it cannot be sent, for its text is gone. Each time the push names the
+    one that goes by it, and how to have it right there."""
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    siftd = functools.partial(_siftd_of, tmp_path, "laptop")
+
+    def capture(sid: str, folder: str) -> str:
+        _capture_one(tmp_path, sid, folder, f"about {sid}", git=True)
+        assert siftd("ingest", "--skip-capture", "--no-atlas")[0] == 0
+        return session_id(session_ref("claude_code", sid))
+
+    def there() -> dict[str, str | None]:
+        """Where the server has each, as whoever pulls all of it finds out."""
+        at = tmp_path / "hub" / "accounts"
+        shutil.rmtree(tmp_path / "copy", ignore_errors=True)
+        vault, annotations = account_dirs(at, "ada")
+        shutil.copytree(vault, tmp_path / "copy" / "vault")
+        shutil.copytree(annotations, tmp_path / "copy" / "tags")
+        assert _siftd_of(tmp_path, "copy", "ingest", "--skip-capture", "--no-atlas")[0] == 0
+        rows = json.loads(_siftd_of(tmp_path, "copy", "query", "-n", "0", "--set-aside", "--json")[1])["conversations"]
+        return {row["id"]: row["project"] for row in rows}
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        (tmp_path / "config.toml").write_text(
+            f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["green", "tool", "kit"]\n'
+            f'[auth]\ntoken = "{_mint_jwt("ada", scopes="siftd:write")}"\n'
+        )
+        push, dry_run = ("db", "push", "hub"), ("db", "push", "hub", "--dry-run")
+        moved, below = capture("moved", "/code/green"), capture("below", "/code/green/lib")
+        assert siftd("project", "orange", moved)[0] == 0
+        rc, out, err = siftd(*dry_run)
+        assert rc == 0 and out.startswith("Nothing to send to hub\n") and "orange" not in out
+        assert "Not to be sent, as hub would not have them in the project that they are in here" in out
+        assert f"  green: 1 conversation, there in lib\n    /code/green/lib\n      {below}  about below\n" in out
+        assert "`siftd project NAME ID` says it" in out
+        told = json.loads(siftd(*push, "--json")[1])
+        one = {"id": below, "title": "about below", "project": "green", "project_by": "repository"}
+        one |= {"folder": "/code/green/lib", "there": "lib"}
+        assert (told["sessions"], told["held_back"]["in_another_project"], told["in_another_project"]) == (0, [one], [])
+        assert "1 conversation not sent, as hub would not have it in the project that it is in here" in siftd(*push)[2]
+        assert siftd("project", "green", below)[0] == 0
+        rc, out, err = siftd(*push)
+        assert out.startswith("Pushed 1 conversation to hub") and "in here" not in err and there() == {below: "green"}
+
+        tool = capture("tool", "/code/mono/tool")
+        assert siftd(*push)[1].startswith("Pushed 1 conversation to hub") and there()[tool] == "tool"
+        capture("late", "/code/mono")
+        rc, out, err = siftd(*push)
+        assert (
+            out == "Nothing new for hub\n"
+            and "1 conversation on hub is not in the project there that it is in here" in err
+        )
+        assert (
+            f"  mono: 1 conversation, there in tool\n    /code/mono/tool\n      {tool}  about tool\n"
+            in siftd(*dry_run)[1]
+        )
+        assert siftd("project", "mono", tool)[0] == 0
+        assert "in here" not in siftd(*push)[2] and there()[tool] is None
+
+        part = capture("part", "/code/kit/part")
+        kit = capture("kit", "/code/kit")
+        vault = Reader(tmp_path / "laptop" / "vault")
+        (chunk,) = vault.generation(Address("laptop", "claude_code/kit")).chunks
+        (vault.root / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst").unlink()
+        rc, out, err = siftd(*push)
+        assert out.startswith("Pushed 1 conversation to hub") and "left out" in err
+        assert "1 conversation on hub is not in the project there that it is in here" in err
+        assert there()[part] == "part" and kit not in there()
+
+
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2093,7 +2173,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert siftd("laptop", "db", "import")["conversations"] == 7
 
         sent = siftd("laptop", "db", "push", "hub")
-        held_back = {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []}  # one is guessed to be in another
+        held_back = {"unread": 0, "mixed": 0, "in_no_project": 0, "guessed": []} | {"in_another_project": []}
         assert (sent["sessions"], sent["held_back"]) == (4, held_back)
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))

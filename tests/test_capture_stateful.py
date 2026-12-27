@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -27,7 +28,7 @@ import pytest
 import rawcask._zstd as rawcask_zstd
 from harnesslog import Line, assemble, cache_key, open_file
 from harnesslog.decoders import claude_code, pi_roam, vscode
-from hypothesis import assume, example, given, settings
+from hypothesis import assume, event, example, given, settings, target
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Generation, Reader, Span, Vault, VaultError, normalize_device
@@ -39,7 +40,6 @@ from siftd.annotations import (
     append_annotations,
     fold_annotations,
     read_annotations,
-    read_device_log,
 )
 from siftd.capture import (
     capture_source,
@@ -62,6 +62,7 @@ from siftd.capture.exchange import (
     ExchangeError,
     Held,
     Misplaced,
+    Offer,
     Parcel,
     StandIn,
     Store,
@@ -71,7 +72,6 @@ from siftd.capture.exchange import (
     device_named,
     erasures_left_out,
     log_of,
-    offered,
     pull,
     push,
     source_of,
@@ -90,13 +90,14 @@ from siftd.capture.wire import (
 )
 from siftd.ids import OLD_KINDS, folder_ref, imported_source, project_ref, repository_ref, session_id
 from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.index.lineage import candidate_parent_refs
 from siftd.index.projects import KNOWN, Facts, Placed, Said, place_all, places_over, where_it_ran
 from siftd.index.query import CapturedLog, OwnConversation
 from siftd.keys import as_device
 from siftd.paths import account_dirs, list_accounts
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
-from siftd.surface.sync import choose
+from siftd.surface.sync import Going
 from siftd.surface.sync_desk import SyncDesk
 
 PEOPLE = ("ada", "Bob B")  # who have an account on a server
@@ -2501,7 +2502,7 @@ def test_a_false_record_of_an_erasure_takes_the_lines_that_it_names_and_no_other
                 told = [str(one.why) for one in done.left_out if noted]
                 assert not is_plain or [str(one.why) for one in erasures_left_out(ours.vault)] == told
         assert reads(laptop, own_at) == [b"its first\n", None if place is not None else b"SECRET\n", b"its last\n"]
-        offers = [tail.data for one in offered(eve, clean) if isinstance(one, tuple) for tail in one[1].tails]
+        offers = [tail.data for one in Offer(eve, clean).parcels() if isinstance(one, tuple) for tail in one[1].tails]
         assert not is_plain or offers == ([lie] if misplaced else [])
         for store in (laptop, clean):
             taken_in = {*store.said("aaa", ERASURES)}
@@ -2654,127 +2655,274 @@ TestExchange = ExchangeMachine.TestCase
 TestExchange.settings = settings(max_examples=60, stateful_step_count=25, deadline=None)
 
 
-#: Three conversations and all that they ran in, by its references: the first two in repositories of their own, and of
-#: the third no more is known than its folder, which is called as the first's project is.
-_RAN = {
-    "mine": ("/", "/w", "/w/open", "host", "host/org", "host/org/open"),
-    "hers": ("/", "/w", "/w/secret", "host", "host/org", "host/org/secret"),
-    "lost": ("/", "/x", "/x/open"),
-}
-_OVER = {
-    f"session:claude_code/{sid}": {(folder_ref if at.startswith("/") else repository_ref)(at) for at in over}
-    for sid, over in _RAN.items()
-}
+#: Folders of which what a log says of one may place what ran in another; and the addresses of repositories.
+_NEAR = (
+    ("/w/open", "/w/open/lib"),
+    ("/w/open", "/w/open/lib"),
+    ("/w/open", "/x/gone"),
+    ("/w/open", "/w/open/lib", "/w/.worktrees/open/fix"),
+    ("/w", "/w/open", "/w/open/lib", "/w/secret"),
+)
+_REMOTES = ("git@host:org/open.git", "git@host:org/backend.git")
+_PLACES = (
+    *(folder_ref(at) for at in {"/x", *itertools.chain(*_NEAR)}),
+    *map(repository_ref, ("host/org", "host/org/open")),
+)
+
+
+@dataclass(frozen=True)
+class _Log:
+    """A log and the conversations in it. It is ``read`` when the index has all of it, and ``given`` when it is here
+    from a server for some projects, which has it."""
+
+    device: str
+    harness: str
+    ran: tuple[tuple[dict[str, Any], int | None], ...]
+    read: bool
+    given: bool
+
+
+def _often(**each: int) -> st.SearchStrategy[str]:
+    """One of these, each as often as it stands."""
+    return st.sampled_from([one for one, often in each.items() for _ in range(often)])
 
 
 @st.composite
-def _words(draw: st.DrawFn) -> list[tuple[Any, ...]]:
-    """What people say of a few things, and where it goes meanwhile."""
-    of = draw(st.lists(st.sampled_from([*_OVER, *sorted(set().union(*_OVER.values()))]), min_size=1, max_size=3))
-    who = st.sampled_from([*_SPOKES, "hub"])
-    tagged = st.sampled_from([*_OVER, "project:open", "project:secret"])
-    step = st.one_of(
-        st.tuples(st.just("say"), who, st.sampled_from(of), st.sampled_from(["open", "open", "secret", None])),
-        st.tuples(st.just("tag"), who, tagged, st.sampled_from("ab")),
-        st.tuples(st.sampled_from(["push", "push", "exchange"]), st.sampled_from(_SPOKES)),
+def _said_and_done(draw: st.DrawFn) -> list[tuple[Any, ...]]:
+    """What two machines capture, what people say of a few things, and where it goes meanwhile."""
+    near, remote = draw(st.sampled_from(_NEAR)), draw(st.sampled_from([None, None, *_REMOTES]))
+    ran = st.tuples(
+        st.builds(
+            where_it_ran,
+            st.sampled_from(near),
+            remote=st.sampled_from([None, remote]),
+            branch=st.sampled_from([None, None, "main", "main", "main", "HEAD"]),
+            repository=st.sampled_from([None, None, None, near[0], "/w", ""]),
+        ),
+        st.sampled_from([None, None, None, None, 0, 1, 2]),  # which of the ones before sent it
     )
-    return draw(st.lists(step, min_size=3, max_size=16))
+    log = st.builds(
+        _Log,
+        device=_often(laptop=5, bench=1),
+        harness=_often(claude_code=3, opencode=1),
+        ran=st.lists(ran, min_size=1, max_size=2).map(tuple),
+        read=st.sampled_from([True, True, True, True, False]),
+        given=st.sampled_from([False, False, False, False, False, False, True]),
+    )
+    who, which = st.sampled_from([*_SPOKES, "hub"]), st.integers(0, 3)  # of those that there are by then
+    steps = {
+        "log": st.tuples(log),
+        "say": st.tuples(who, which, st.sampled_from(["secret", "secret", "open", None])),
+        "say of a place": st.tuples(who, st.sampled_from(_PLACES), st.sampled_from(["secret", "open", "open", None])),
+        "tag": st.tuples(who, which | st.sampled_from(["project:open", "project:secret"]), st.sampled_from("ab")),
+        "push": st.tuples(_often(laptop=3, bench=1)),
+        "exchange": st.tuples(st.sampled_from(_SPOKES)),
+        "read": st.just(("",)),
+    }
+    kinds = _often(**{"log": 4, "say": 3, "say of a place": 1, "tag": 1, "push": 3, "exchange": 1, "read": 1})
+    return [(kind, *draw(steps[kind])) for kind in draw(st.lists(kinds, min_size=4, max_size=16))]
 
 
-_PUSH, _LOST = ("push", "laptop"), "session:claude_code/lost"
+def _ran(folder: str, parent: int | None = None, *, branch: str | None = "main", **git: str) -> Any:
+    return where_it_ran(folder, **{"remote": None, "repository": None} | git, branch=branch), parent
 
 
-def _moved(target: str) -> list[tuple[Any, ...]]:
-    return [("say", "laptop", target, "open"), _PUSH, ("say", "laptop", target, "secret"), _PUSH]
+def _log(*ran: Any, harness: str = "claude_code", given: bool = False) -> tuple[Any, ...]:
+    return "log", _Log("laptop", harness, ran, read=True, given=given)
 
 
-@given(steps=_words())
-@example(steps=_moved("session:claude_code/mine"))
+_PUSH, _BELOW = ("push", "laptop"), _ran("/w/open/lib")
+
+
+def _moved(target: int | str) -> list[tuple[Any, ...]]:
+    return [_log(_ran("/w/open")), ("say", "laptop", target, "open"), _PUSH, ("say", "laptop", target, "secret"), _PUSH]
+
+
+@given(steps=_said_and_done())
+@example(steps=_moved(0))
 @example(steps=_moved(folder_ref("/w/open")))
-@example(steps=[("say", "laptop", folder_ref("/x"), "open"), _PUSH, ("say", "bench", _LOST, "secret")])
-@example(steps=[("say", "bench", _LOST, "open")])
+# That /w/open is a repository the log of another says, or where the one with this address is; and that log does not go
+@example(steps=[_log(_ran("/w/open")), _log(_BELOW), ("tag", "laptop", 1, "a"), ("say", "laptop", 0, "secret"), _PUSH])
+@example(
+    steps=[
+        _log(_ran("/w/open", remote=_REMOTES[1], repository="/w/open")),
+        _log(_ran("/x/gone", remote=_REMOTES[1])),
+        ("say", "laptop", 0, "secret"),
+        ("say", "laptop", folder_ref("/w/open"), "open"),
+    ]
+)
+# or went before, and still says so there; or goes with one that is held back; or comes when the other one is there
+@example(steps=[_log(_ran("/w/open")), _log(_BELOW), _PUSH, ("say", "laptop", 0, "secret")])
+@example(
+    steps=[
+        _log(_ran("/w/open"), harness="opencode"),
+        _log(_BELOW, _ran("/x/open")),
+        _log(_ran("/x/open/lib")),
+    ]
+)
+@example(steps=[_log(_ran("/w/open")), _PUSH, _log(_ran("/w/open", repository="/w"), harness="opencode")])
+# Nor is a log that the server gave a witness here, and there it is one
+@example(steps=[_log(_ran("/w/open", repository="/w"), given=True), _log(_ran("/w/open"))])
+# Two that say different things of a folder, of which one was there and was right: that one may go on
+@example(
+    steps=[
+        _log(_ran("/w/open"), harness="opencode"),
+        _log(_ran("/w/open", branch=None)),
+        _PUSH,
+        _log(_ran("/w/open", branch="HEAD")),
+    ]
+)
+# An agent that was sent by an agent whose log does not go, and what is said of the one that sent that
+@example(
+    steps=[
+        _log(_ran("/w/open")),
+        _log(_ran("/w/open", 0), _ran("/w/secret")),
+        _log(_ran("/w/open", 1)),
+        _PUSH,
+        ("say", "laptop", 0, "secret"),
+    ]
+)
 @settings(max_examples=200, deadline=None)
 def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no_other_name(
     steps: list[tuple[Any, ...]],
 ) -> None:
-    """Two machines, one of which three conversations ran on, say of them, and of what they ran in, which project they
-    are in; they exchange that with a hub, and push to a server that is sent the project called open. Every line there
-    is about a conversation that was sent there or was known to be of that project, or about what that ran in, and
-    names no other. In the end the server derives of each conversation that it has the project that it is known to be
-    in here, by whoever said so, or that it is in none that it knows; and what is a guess here is no more there."""
-    ran = {
-        session_id(ref): Facts(
-            **{"ref": ref, "harness": "claude_code", "external_id": sid, "sid": sid, "device": "laptop"},
-            **where_it_ran(
-                folder,
-                remote=None if sid == "lost" else f"git@host:org/{folder.rpartition('/')[2]}.git",
-                branch=None if sid == "lost" else "main",
-                repository=None,
-            ),
-        )
-        for sid, folder in (("mine", "/w/open"), ("hers", "/w/secret"), ("lost", "/x/open"))
-        for ref in (f"session:claude_code/{sid}",)
-    }
+    """Two machines capture conversations, some of which are placed by what the logs of others say of a folder or an
+    address, and whose logs may go to no such server. People say of them, and of what they ran in, which project they
+    are in; the machines exchange that with a hub, and push to a server that is sent the project called open.
+
+    Every line there is about a conversation that was sent there or was known to be of that project, or about what that
+    ran in, and names no other. And whenever a machine that knows all that is there has pushed, the server derives of
+    each conversation that it has from it the project that it is in here, or that it is in none that it knows; but for
+    those that the push names. What is not sent, and would be right there, is named as well."""
     with tempfile.TemporaryDirectory(prefix="siftd_words_") as tmp:
         stores = {
             name: Store(Path(tmp, name, "vault"), Path(tmp, name, "tags"), name) for name in (*_SPOKES, "hub", "work")
         }
         for name, store in stores.items():
             Vault(store.vault, name)
-        for sid in _RAN:
-            log = Path(tmp, f"{sid}.jsonl")
-            log.write_text(f"Said in {sid}\n")
-            Vault(stores["laptop"].vault, "laptop").capture(f"claude_code/{sid}", log, force=True)
-        work, may_hear = stores["work"], set[str]()
+        logs: dict[tuple[str, str], _Log] = {}  # each by its device and its source
+        ran: dict[tuple[str, str], tuple[Facts, ...]] = {}  # and the conversations in it
+        refs: list[str] = []
+        work, may_hear = stores["work"], {"project:open"}
+        seen: Counter[str] = Counter()  # of what the property is about, that a run may never come to
 
-        def places(at: Store, those: Iterable[Facts]) -> dict[str, Placed]:
-            by_ref = {one.ref: one for one in those}
-            return place_all(by_ref, Said.of(read_annotations(at.annotations)), lambda _refs: {})
+        def capture(log: _Log) -> None:
+            at, facts = (log.device, f"{log.harness}/log-{len(logs)}"), list[Facts]()
+            for n, (where, parent) in enumerate(log.ran, start=len(refs)):
+                refs.append(f"session:{log.harness}/c{n}")
+                sent_by = f"c{parent % n}" if parent is not None and n else None
+                facts.append(Facts(refs[n], log.harness, f"c{n}", f"c{n}", log.device, **where, sent_by=sent_by))
+            logs[at], ran[at] = log, tuple(facts)
+            file = Path(tmp, "log.jsonl")
+            file.write_text(f"Said in {at[1]}\n")
+            for name in (log.device, "work") if log.given else (log.device,):
+                Vault(stores[name].vault, log.device).capture(at[1], file, force=True)
+            if log.given:
+                note_received(stores[log.device].vault, log.device, {at: "work"})
+
+        def logs_in(name: str) -> set[tuple[str, str]]:
+            return {(at.device, at.source) for at in Reader(stores[name].vault).sources()}
+
+        def index(name: str) -> tuple[dict[str, OwnConversation], dict[str, Facts]]:
+            """What a store makes of the logs that it has and has read: its conversations, and the facts by their id."""
+            noted, held = received_logs(stores[name].vault), logs_in(name)
+            copy = {session_id(one.ref): (at, one) for at in held if logs[at].read or name != at[0] for one in ran[at]}
+            facts = {sid: replace(one, elsewhere=at in noted) for sid, (at, one) in copy.items()}
+            said = Said.of(read_annotations(stores[name].annotations))
+            places = place_all(facts, said, lambda _ids: {})
+            of = {}
+            for sid, (at, one) in copy.items():
+                over = () if at in noted else places_over(one.folder, one.repository, one.remote)
+                sent_by = candidate_parent_refs(one.harness, one.sent_by) if one.sent_by and at not in noted else ()
+                of[one.ref] = OwnConversation(
+                    places[sid], facts[sid], logs=(at,), ran_in=frozenset(over), sent_by=frozenset(sent_by)
+                )
+            return of, facts
 
         def push_to_work(name: str) -> None:
-            of = {one.ref: (one, frozenset(places_over(one.folder, None, one.remote))) for one in ran.values()}
-            placed = places(stores[name], ran.values())
-            conversations = {ref: OwnConversation(placed[ref], "", ran_in=over) for ref, (_, over) in of.items()}
-            logs = [
-                CapturedLog(ref.removeprefix("session:"), (placed[ref],), (ref,), True)
-                for ref in (of if name == "laptop" else ())
-            ]
-            known = {ref for ref, place in placed.items() if place.project == "open" and place.by in KNOWN}
-            hears = {"project:open", *known, *(at for ref in known for at in _OVER[ref])}
-            may_hear.update(hears)
-            chosen = choose(logs, conversations, ["open"], device=name, server="work").chosen
-            before = stores[name].said(name, ANNOTATIONS)
-            for _ in offered(stores[name], work, chosen):  # as a dry run goes over it
-                assert stores[name].said(name, ANNOTATIONS) == before
-            push(stores[name], work, chosen)
-            there = read_annotations(work.annotations)
-            assert {line.project for line in there} <= {"open", None}
-            assert {line.target for line in there} <= may_hear
-            own = read_device_log(stores[name].annotations / f"{name}.jsonl")
-            assert {line for line in own if line.target in hears and line.project in (None, "open")} <= {*there}
+            store, here = stores[name], logs_in(name)
+            conversations, _ = index(name)
 
-        everything = [("exchange", name) for name in (*_SPOKES, *_SPOKES)]
+            def is_open(ref: str) -> bool:
+                return conversations[ref].place.project == "open" and conversations[ref].place.by in KNOWN
+
+            captured = [
+                CapturedLog(at[1], tuple(conversations[ref].place for ref in held), held, logs[at].read)
+                for at in sorted(at for at in here if at[0] == name)
+                for held in (tuple(one.ref for one in ran[at]) if logs[at].read else (),)
+            ]
+            offer = Offer(store, work)
+            choice = Going(offer, captured, conversations, ["open"], name, "work", lambda _ids: {}).choice()
+            of_id = {session_id(ref): ref for ref in conversations}
+            guessed, held_back, stray = (
+                {of_id[one.id] for one in some} for some in (choice.guesses, choice.would_stray, choice.stray)
+            )
+            for ref, one in conversations.items():
+                if is_open(ref) and ref not in held_back:
+                    may_hear.update({ref}, one.ran_in, one.sent_by)
+            before, already = store.said(name, ANNOTATIONS), logs_in("work")
+            for _ in offer.parcels(choice.chosen):  # as a dry run goes over it
+                assert store.said(name, ANNOTATIONS) == before
+            offer.push(choice.chosen)
+            heard, said = read_annotations(work.annotations), read_annotations(store.annotations)
+            assert {line.project for line in heard} <= {"open", None}
+            assert {line.target for line in heard} <= may_hear
+
+            has, noted = logs_in("work"), received_logs(store.vault)
+            own = {
+                at: [one.ref for one in ran[at]] for at in here if at[0] == name and at not in noted and logs[at].read
+            }
+            for at, held in own.items():
+                if at not in has and all(map(is_open, held)):
+                    assert not held_back.isdisjoint(held) or logs[at].harness == "opencode"
+            known = {at for at in here if at[0] != name or logs[at].read}
+            if not (has <= known and {*heard} <= {*said, *map(AnnotationEvent.without_the_name, said)}):
+                return  # it has more than this machine can know of
+
+            def is_right(ref: str, there: Placed) -> bool:
+                project = conversations[ref].place.project
+                return there.project == project or (there.project is None and project != "open")
+
+            at_work, facts = index("work")
+            for ref in (ref for at in own.keys() & has for ref in own[at] if ref not in guessed):
+                assert is_right(ref, at_work[ref].place) == (ref not in stray | held_back)
+            going_on = held_back & {ref for at in own.keys() & already for ref in own[at]}
+            seen.update({"held back": len(held_back - going_on), "going on": len(going_on)})
+            seen["stray"] += len(stray)
+            # What it names, no word would put right that anybody said here: the log that does is not there. Of those
+            # that are held back that is so of one at least, if all of them went.
+            unnamed = Said.of(line if line.project in ("open", None) else line.without_the_name() for line in said)
+            would = place_all(facts, unnamed, lambda _ids: {})
+            assert not any(is_right(ref, would[session_id(ref)]) for ref in stray)
+            if kept := [held for at, held in own.items() if at not in has and not held_back.isdisjoint(held)]:
+                facts |= {session_id(ref): conversations[ref].facts for held in kept for ref in held}
+                would = place_all(facts, unnamed, lambda _ids: {})
+                assert not all(is_right(ref, would[session_id(ref)]) for held in kept for ref in held)
+
+        everything = [("read", ""), *(("exchange", name) for name in (*_SPOKES, *_SPOKES))]
         for number, (step, name, *words) in enumerate([*steps, *everything, ("push", "bench"), ("push", "laptop")]):
-            at, tags = f"2026-12-22T10:00:{number:02d}Z", stores[name].annotations
-            if step == "tag":
-                append_annotations(tags, name, [AnnotationEvent(words[0], words[1], "present", at, name)])
-            elif step == "say":
-                append_annotations(tags, name, [AnnotationEvent.placing(words[0], words[1], at=at, by=name)])
+            at = f"2026-12-22T10:00:{number:02d}Z"
+            of = words[0] if words else None
+            if isinstance(of, int):
+                if not refs:
+                    continue
+                of = refs[of % len(refs)]
+            if step == "log":
+                capture(name)
+            elif step == "read":
+                logs.update({at: replace(log, read=True) for at, log in logs.items()})
+            elif step == "tag":
+                append_annotations(stores[name].annotations, name, [AnnotationEvent(of, words[1], "present", at, name)])
+            elif step.startswith("say"):
+                append_annotations(
+                    stores[name].annotations, name, [AnnotationEvent.placing(of, words[1], at=at, by=name)]
+                )
             elif step == "exchange":
                 push(stores[name], stores["hub"])
                 pull(stores[name], stores["hub"])
             else:
                 push_to_work(name)
 
-        here = places(stores["laptop"], ran.values())
-        sent = {f"session:{at.source}" for at in Reader(work.vault).sources()}
-        there = places(work, (one for one in ran.values() if one.ref in sent))
-        assert {ref for ref, place in here.items() if place.project == "open" and place.by in KNOWN} <= sent
-        for ref, place in there.items():
-            if here[ref].by in KNOWN:
-                assert place == here[ref] or (place.project is None and here[ref].project == "secret")
-            else:
-                assert place.by not in KNOWN
         pushed = [*map(read_annotations, (stores[name].annotations for name in _SPOKES))]
         for name in _SPOKES:
             push(stores[name], stores["hub"])
@@ -2782,6 +2930,9 @@ def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no
         assert [*map(fold_annotations, pushed)] == [
             fold_annotations(read_annotations(stores[name].annotations)) for name in _SPOKES
         ], "what it said for a server is the last word nowhere that it was not before"
+        event(", ".join(sorted(what for what, times in seen.items() if times)) or "names nothing")
+        for what in ("held back", "going on", "stray"):
+            target(float(min(seen[what], 3)), label=what)
 
 
 @pytest.mark.parametrize("lines", [0, 2], ids=["names alone", "a log that goes on"])

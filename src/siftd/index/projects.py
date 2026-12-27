@@ -352,8 +352,7 @@ def place_all(
     only: Collection[str] | None = None,
 ) -> dict[str, Placed]:
     """The project of each conversation of one account, by its id, or of ``only`` some of them by all that is known.
-    ``files_of`` is asked once, for those that nothing else places. The order they come in decides which log is asked
-    first of a folder that two say different things of."""
+    ``files_of`` is asked once, for those that nothing else places."""
     placed = _Placing(facts, said).all(files_of, facts if only is None else only)
     return placed if only is None else {sid: placed[sid] for sid in only}
 
@@ -362,7 +361,9 @@ class _Placing:
     def __init__(self, facts: Mapping[str, Facts], said: Said) -> None:
         self._facts, self._said = facts, said
         self._of_device: dict[str, list[Facts]] = {}
-        for one in facts.values():
+        # Of a folder that two logs say different things of, the first one says it: by its reference, which is the same
+        # in every index, and not by its id, which is another one for each account.
+        for one in sorted(facts.values(), key=lambda one: one.ref):
             self._of_device.setdefault(one.device, []).append(one)
         self._folders = {device: Folders(ones) for device, ones in self._of_device.items()}
         self._ran_in: dict[tuple[object, ...], Placed | None] = {}
