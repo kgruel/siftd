@@ -125,7 +125,7 @@ only_mutate = [
     "src/siftd/surface/current.py",
 ]
 mutants_dir = "mutants"
-also_copy = ["tests", "src/siftd/data"]
+also_copy = ["tests", "src/siftd/data", "README.md"]
 pytest_add_cli_args = ["-n", "0", "-p", "no:cacheprovider"]
 pytest_add_cli_args_test_selection = [
     "tests/test_contracts.py",
