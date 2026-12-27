@@ -533,31 +533,52 @@ class Making:
     Each answer is in the store before the next is asked for, so a run that is cut off has lost none but the one on its
     way. The first trouble ends the making, not the run: ``why`` says what it was, nothing is asked for after it, and
     the next run goes on from there. A text that is ``refused`` is remembered by its key, and not asked for again.
-    How far it is goes by what it was told to :meth:`expect`."""
+    How far it is goes by what it was told to :meth:`expect`.
+
+    An archive takes hours, and meanwhile what was read is to be there to list and to search by words. So a run makes
+    them for so many seconds at most before its index stands (``LONG``), and then for as many at a time as are between
+    one time that it gives them to the index and the next (``PORTION``): :meth:`begin`. A few new texts take neither."""
+
+    LONG, PORTION = 60.0, 300.0
 
     def __init__(self, store: VectorStore, *, refused: Collection[bytes] = (), step: Step = nobody) -> None:
         self.store, self.made, self.taken = store, 0, 0
         self._step, self._expected = step, 0
+        self._until, self._asked = float("inf"), False
         self.why: str | None = None
+        #: How many were made when the last portion began, and what the index had none of.
+        self.stood: tuple[int, Sequence[int]] | None = None
         self.old_vectors_note: str | None = None
+        self.looked_at_old = False  # which takes a while, and is done once
         self.refused, self.newly_refused = set(refused), 0
 
     def lacking(self, texts: Iterable[str]) -> list[str]:
         return [text for text in self.store.missing(texts) if chunk_key(text) not in self.refused]
 
-    def expect(self, texts: Iterable[str]) -> None:
-        """Count those of ``texts`` that the store lacks, which are to be made."""
-        self._expected += len(self.lacking(texts))
+    def expect(self, texts: Iterable[Iterable[str]]) -> None:
+        """Count those of ``texts``, given some at a time, that the store lacks: they are to be made next. Fewer than
+        were to be made anyway say nothing new."""
+        self._expected = max(self._expected, self.made + sum(len(self.lacking(some)) for some in texts))
+
+    def begin(self, seconds: float) -> None:
+        """Make vectors for so long from now on, and once at least."""
+        self._until, self._asked = time.monotonic() + seconds, False
+
+    @property
+    def over(self) -> bool:
+        """Whether none is made any more now: the time is up, or there was trouble."""
+        return self.why is not None or self._asked and time.monotonic() >= self._until
 
     def make(self, texts: Iterable[str]) -> None:
-        """Have those of ``texts`` made that the store lacks."""
-        if self.why is not None:
-            return
+        """Have those of ``texts`` made that the store lacks, until it is :attr:`over`."""
         embedder = self.store.embedder
         for some in itertools.batched(self.lacking(texts), getattr(embedder, "batch", 64)):
+            if self.over:
+                return
             self._step("making vectors", self.made, self._expected)
             with self._alone():
                 asked = self.lacking(some)  # another run may have had them made since
+                self._asked |= bool(asked)
                 got: set[str] = set()
                 try:
                     for texts_got, vectors in in_pieces(embedder, asked):

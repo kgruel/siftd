@@ -885,7 +885,8 @@ def search_index(
     ``to_read`` is for whoever reads the answer as it is, as an agent does, and not on a page that asks further. What
     was found in a turn that itself searched siftd (:func:`is_search_of_siftd`) comes behind everything else, so that it
     is left out where there is enough else, and is marked ``searched_siftd``. Where the words were loosened, those that
-    say ``all_words`` come first. A result has the time it was said, ``said_at``, and under a prompt the ``reply``."""
+    say ``all_words`` come first. A result has the time it was said, ``said_at``, and under a prompt the ``reply``.
+    ``without_vectors`` counts the conversations that a search by meaning could only find by words, if any."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
@@ -965,7 +966,10 @@ def search_index(
             if mode != "auto":
                 raise ValueError(f"mode {mode!r}: {_NO_VECTORS}")
             why = _NO_VECTORS
-        because = {"by_words_as": why} if why is not None else {}
+        because: dict[str, Any] = {"by_words_as": why} if why is not None else {}
+        if to_read and store is not None and rem.engine == "hybrid" and rem.unvectored:
+            if waiting := len(docs_without_vectors(conn, store.space, refused_texts(read_index_meta(conn)))):
+                because["without_vectors"] = waiting
         executed = "semantic" if mode == "semantic" else "hybrid" if rem.engine == "hybrid" else "fts"
         if not hits:
             return {

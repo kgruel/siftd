@@ -2908,11 +2908,15 @@ def _made(server: EmbeddingServer) -> dict[str, int]:
 
 @pytest.mark.parametrize("stop", ["HTTP 503", "HTTP 401", "hangs up", "one too few"])
 @pytest.mark.parametrize("good", range(5))  # seven texts, two at a time: four answers
+@pytest.mark.parametrize("long", [False, True])
 def test_a_run_that_a_server_leaves_halfway_is_finished_by_the_next_and_no_text_is_paid_for_twice(
-    server: EmbeddingServer, tmp_path: Path, good: int, stop: str
+    server: EmbeddingServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, good: int, stop: str, long: bool
 ) -> None:
     """The index is made with the vectors there are, search goes by words and says why, and each run after that asks for
-    the rest and nothing else."""
+    the rest and nothing else; once, also where that takes so ``long`` that the index gets them a portion at a time."""
+    if long:
+        monkeypatch.setattr(Making, "LONG", 0.0)
+        monkeypatch.setattr(Making, "PORTION", 0.0)
     run = _conversations(tmp_path, server)
     _fresh(server, lambda nr, asked: _ANSWERS[stop](server, asked) if nr > good else None)
 
@@ -2920,8 +2924,9 @@ def test_a_run_that_a_server_leaves_halfway_is_finished_by_the_next_and_no_text_
         where = {"vectors_dir": tmp_path / "vectors", "embedder": _remote(server)}
         return search_index(tmp_path / "index.db", "lantern", **where)
 
-    made = min(2 * good, 7)
+    made, tries = min(2 * good, 7), 4 if stop in ("HTTP 503", "hangs up") else 1  # where waiting may help
     first = run()
+    assert len(server.asked) == min(good + tries, 4 if made == 7 else 8)
     assert (first.sessions_indexed, first.vectors_embedded, first.without_vectors) == (7, made, 7 - made)
     assert (first.vectors_stopped is None) == (made == 7)
     if good:
@@ -2930,7 +2935,7 @@ def test_a_run_that_a_server_leaves_halfway_is_finished_by_the_next_and_no_text_
     asked, stood = len(server.asked), (tmp_path / "index.db").read_bytes()
     again = run()  # as a server's own ingest does every five minutes
     assert (again.vectors_embedded, again.vectors_stopped) == (0, first.vectors_stopped)
-    assert (len(server.asked) > asked) == (made < 7) and (tmp_path / "index.db").read_bytes() == stood
+    assert len(server.asked) - asked == (tries if made < 7 else 0) and (tmp_path / "index.db").read_bytes() == stood
 
     server.answers = lambda _nr, _asked: None
     last = run()
@@ -2971,6 +2976,30 @@ def test_two_runs_at_once_share_the_work(server: EmbeddingServer, tmp_path: Path
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(lambda making: making.make(TEXTS), makings))
     assert server.paid == Counter(TEXTS) and sum(making.made for making in makings) == len(TEXTS)
+
+
+def test_a_server_that_makes_vectors_beside_its_updates_pays_for_no_text_twice(
+    server: EmbeddingServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One run makes all that waits, and beside it updates come and go, each with a new conversation of its own: both
+    see what lacks a vector, and one of them asks for it."""
+    monkeypatch.setattr(Making, "LONG", 0.0)
+    monkeypatch.setattr(Making, "PORTION", 0.0)
+    _fresh(server, lambda _nr, _asked: time.sleep(0.02))
+    run, vault = _conversations(tmp_path, server, count=9), Vault(tmp_path / "vault", "bench")
+    run(embed_new=False)
+    with ThreadPoolExecutor(1) as other:
+        rest = other.submit(run)
+        for nr in range(6):
+            log = tmp_path / "logs" / f"later-{nr}.jsonl"
+            ts = f"2026-03-0{nr + 1}T10:00:00Z"
+            _write_vault_cc_log(log, f"later-{nr}", workspace="/work/b", topic=f"later {nr}", ts=ts)
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+            assert run(survey=False).sessions_indexed == 10 + nr
+        assert rest.result(timeout=60).vectors_stopped is None
+    last = run()
+    assert (last.sessions_indexed, last.without_vectors, last.chunks_with_vectors) == (15, 0, 15)
+    assert len(_made(server)) == 15 and {*_made(server).values()} == {1}
 
 
 def test_new_text_is_paid_for_and_what_was_said_before_is_not(server: EmbeddingServer, tmp_path: Path) -> None:

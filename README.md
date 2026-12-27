@@ -132,6 +132,8 @@ api_key = "env:VOYAGE_API_KEY"          # or file:PATH, or the key itself; or ap
 - `model` asks for another model than the usual one, and `dimensions` for shorter vectors, where the model can make them.
 - `backend = "off"` ends it. `auto_index = false` has no ingest make vectors but one that is told to, with `--embed`.
 
+For a whole archive that can take hours on a machine of your own. Everything is listed and found by words before that, and by meaning as its vectors come in; the map on the page is drawn when all are there. `siftd ingest` and `siftd rebuild` stay until then. Stop one with Ctrl-C and the next ingest goes on from there, also one that a timer starts. `siftd serve` does all this by itself, and takes in what is new meanwhile. `siftd erase`, `siftd db pull` and `siftd db import` do not wait for it: they leave what takes longer than a minute to the next ingest, and say so.
+
 Each answer is kept as it comes in. When a key is wrong or nobody answers, the ingest finishes without the rest and says why, search goes by words and says so too, and the next `siftd ingest` goes on where this one stopped, without asking again for what it was answered. Another model, address, length or `document_prefix` means other vectors, so all are made anew, but the old ones stay on the disk for when you go back. Another key or `query_prefix` changes nothing. What is erased later stays with whoever it was sent to.
 
 ## Upgrading from 0.17

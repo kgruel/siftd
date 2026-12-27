@@ -342,15 +342,9 @@ def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: b
     return as_minutes(every)
 
 
-def _python(code: str, *given: str) -> list[str]:
-    """The command that runs ``code`` of siftd's as another process, with the arguments ``given``. Told to stop, it
-    clears away what it was making first."""
-    stop = "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))"
-    return [sys.executable, "-P", "-c", f"import signal, sys; {stop}; {code}", *given]
-
-
 def _siftd(ctx: CallContext, *command: str) -> list[str]:
-    """The siftd ``command`` that does its work in the stores of ``ctx``, and says nothing unless it fails."""
+    """The siftd ``command`` that does its work in the stores of ``ctx``, as another process, and says nothing unless it
+    fails. Told to stop, it clears away what it was making first."""
     paths = {
         "--index": ctx.index_path,
         "--vault": ctx.vault_dir,
@@ -362,14 +356,9 @@ def _siftd(ctx: CallContext, *command: str) -> list[str]:
         "--device": ctx.device,
     }
     given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
-    run = "from siftd.cli import main; sys.exit(main())"
-    return _python(run, *given, "--quiet", *command)
-
-
-def _due_survey(ctx: CallContext) -> list[str]:
-    """The command that surveys the atlas of the index anew where that is due."""
-    run = "from pathlib import Path; from siftd.index.update import make_due_survey; make_due_survey(Path(sys.argv[1]))"
-    return _python(run, str(ctx.index_path))
+    stop = "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))"
+    run = f"import signal, sys; {stop}; from siftd.cli import main; sys.exit(main())"
+    return [sys.executable, "-P", "-c", run, *given, "--quiet", *command]
 
 
 def _run_serve(
@@ -460,8 +449,8 @@ def _run_serve(
             config_path=ctx.config_path,
             live=LiveDesk(LiveBoard(harnesses(ctx.config_path))) if live else None,
             refresher=Refresher(
-                _siftd(ctx, "ingest", "--skip-capture", "--no-survey"),  # who waits for it waits for no new survey
-                survey=_due_survey(ctx),
+                _siftd(ctx, "ingest", "--skip-capture", "--no-survey"),  # who waits for it does not wait for the rest
+                rest=_siftd(ctx, "ingest", "--skip-capture"),
                 capture=_siftd(ctx, "capture"),
                 every=60 * every,
                 at_start=True,
