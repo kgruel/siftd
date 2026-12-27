@@ -1630,9 +1630,9 @@ class Offer:
     @cached_property
     def _erasures_there(self) -> list[tuple[bytes, tuple[str, str]]]:
         """Each line of an erasure that the other side has, and the log it is about, by its device and its source."""
-        lines = {line for device in self._named for line in self._said_there(device)[ERASURES]}
-        told = ((line, _erased(json.loads(line))) for line in lines)
-        return [(line, (at.device, primary_of(at.source))) for line, at in told]
+        lines = sorted({line for device in self._named for line in self._said_there(device)[ERASURES]})
+        told = _records_of_erasures(Tail(ERASURES, _NOTHING, b"".join(lines))) if lines else ()
+        return [(line, (at.device, primary_of(at.source))) for line, (at, _) in zip(lines, told, strict=True)]
 
     @cached_property
     def _erased_only_there(self) -> frozenset[tuple[str, str]]:
