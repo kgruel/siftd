@@ -1025,10 +1025,11 @@ def test_git_says_which_repository_a_folder_is_in(tmp_path: Path, monkeypatch: p
             patched.setenv("GIT_DIR", of_the_caller) if of_the_caller else None
             told = {folder: collect_host_facts(tmp_path / folder).repository for folder, _ in places}
         assert told == {folder: str(tmp_path / at) if at else at for folder, at in places}
-    with (
-        monkeypatch.context() as patched
-    ):  # Of somebody else's repository git says nothing, which is not that none is there.
+    with monkeypatch.context() as patched:
+        # Git says nothing of another person's repository, unless told to trust it: not that there is none.
         patched.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        for config in ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL"):  # as on GitHub's machines, for every folder
+            patched.setenv(config, os.devnull)
         assert collect_host_facts(repo) == HostFacts()
     zone = ZoneInfo("UTC")
     assert collect_host_facts(tmp_path / "plain", tz=zone) == HostFacts(tz=zone, repository="")
