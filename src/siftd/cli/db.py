@@ -19,6 +19,7 @@ from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.index.projects import KNOWN
 from siftd.surface import journal
 from siftd.surface.backup import BackupResult, back_up
+from siftd.surface.doctor import erased_before
 from siftd.surface.importing import CannotImport, OldImport, import_old_database
 from siftd.surface.ops import CallContext
 from siftd.surface.projects import KNOWN_BY
@@ -221,8 +222,27 @@ def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     with HttpSide(remote, step=ctx.step) as side:
         side.check()
         done = push_to(ctx, remote, side, dry_run=ns.dry_run)
-    choice = done.choice
-    return _Done(done, _as_json(done, choice), _said(done, choice), (*_apart(done, ctx), *_warnings(done, choice)))
+    choice, warnings = done.choice, [*_apart(done, ctx), *_warnings(done, done.choice)]
+    if done.erased_before and not done.dry_run:
+        warnings.append(Remainder("erased-before", f"not sent: {_kept_back(done)}", len(done.erased_before)))
+    if done.unchecked:
+        note = (
+            f"the index at {ctx.index_path} cannot be read, so nobody can say whether the vault has a log again that "
+            "something was erased from, and which would not have been sent: `siftd ingest` makes the index anew"
+        )
+        warnings.append(Remainder("not-checked", note))
+    return _Done(done, _as_json(done, choice), _said(done, choice), warnings)
+
+
+def _kept_back(done: Pushed) -> str:
+    """Why some logs are never sent, and what a person can do."""
+    count, there = len(done.erased_before), sum(one.is_there for one in done.erased_before)
+    logs, at_most = [one.log for one in done.erased_before], _MOST_NAMED if done.dry_run else _NAMED
+    why = f"{counted(count, 'log')}, {erased_before(logs, at_most=at_most)}"
+    if not there:
+        return why
+    has = _it(there) if there == count else f"{there:,} of them"
+    return f"{why}. {done.remote} has {has} from before"
 
 
 def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
@@ -287,11 +307,8 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
         )
         said.append(Remainder("not-sent", note, count))
     astray = _astray(done, choice) if choice and isinstance(done, Pushed) and not done.dry_run else ()
-    for is_there, what, those in astray:
-        note = (
-            f"{what}. `siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` "
-            f"{'tells it' if is_there else f'sends {_it(len(those))}'}"
-        )
+    for is_there, what, to_do, those in astray:
+        note = f"{what}. `siftd db push {done.remote} --dry-run` says which, and {to_do}"
         said.append(Remainder("not-known-there" if is_there else "not-sent", note, len(those)))
     return said
 
@@ -310,15 +327,22 @@ _ASTRAY = {
 }
 
 
-def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, list[Astray]]]:
-    """Those, by whether the server has them, and with what there is to say of them."""
+def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, str, list[Astray]]]:
+    """Those, by whether the server has them, with what there is to say of them, and with what a person can do."""
     not_sent = "not to be sent" if done.dry_run else "not sent"
     for (is_there, is_known), what in _ASTRAY.items():
-        those = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
-        if count := len(those):
-            it_is = "it is" if count == 1 else "they are"
+        alike = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
+        for by_old in (False, True):
+            if not (those := [one for one in alike if one.by_old_database == by_old]):
+                continue
+            it_is, them = ("it is", "it") if len(those) == 1 else ("they are", "them")
             said = what.format(not_sent=not_sent, remote=done.remote, it_is=it_is)
-            yield is_there, f"{_conversations(count)} {said}", those
+            to_do = f"`siftd project NAME ID` {'tells it' if is_there else f'sends {them}'}"
+            if by_old:
+                said += f". Here only siftd.db says it, of which {done.remote} hears nothing"
+                to_do = "`siftd db import` takes that in, and the next push after it "
+                to_do += "tells it" if is_there else f"sends {them}"
+            yield is_there, f"{_conversations(len(those))} {said}", to_do, those
 
 
 def _it(count: int) -> str:
@@ -334,6 +358,7 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
     }
     if isinstance(done, Pushed):
         out |= {"dry_run": done.dry_run, "not_own": done.not_own, "other_names": done.other_names}
+        out["erased_before"] = [asdict(one) for one in done.erased_before]
     else:
         out["erased"] = [asdict(log) for log in done.erased]
         out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name}
@@ -379,8 +404,12 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
             lines.append(f"  Not taken in: {counted(done.not_erased, 'erasure')} of what {done.remote} was not sent")
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
-    else:
+        if done.erased_before:
+            lines.append(f"Not to be sent: {_kept_back(done)}")
+    elif done.size or not done.erased_before:
         lines = [f"Pushed {what} to {done.remote}, {size}" if done.size else f"Nothing new for {done.remote}"]
+    else:
+        lines = [f"Nothing sent to {done.remote}, and {counted(len(done.erased_before), 'log')} held back"]
     if choice and isinstance(done, Pushed) and done.dry_run:
         lines.append("It is to get the conversations of these projects:")
         for project in choice.projects:
@@ -412,13 +441,18 @@ def _said_of_each(done: Pushed, choice: Choice) -> list[str]:
         "Not to be sent, as it is a guess that they are of these projects:",
         [(one.project, KNOWN_BY[one.project_by], one) for one in choice.guesses],
     )
-    for _, what, those in _astray(done, choice):
-        lines += _listed(f"{what}:", [_there(one) for one in those])
+    by_old = list[str]()
+    for _, what, to_do, those in _astray(done, choice):
+        named = [_there(one) for one in those]
+        if those[0].by_old_database:
+            by_old += _listed(f"{what}: {to_do}:", named)
+        else:
+            lines += _listed(f"{what}:", named)
     if lines:
         lines.append(
             "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
         )
-    return lines
+    return lines + by_old
 
 
 def _there(one: Astray) -> tuple[str, str, Astray]:

@@ -41,12 +41,13 @@ from siftd.index.query import (
     require_none_newer,
     shares_of_old_database,
 )
-from siftd.index.rebuild import StoreDirs, store_dirs
+from siftd.index.rebuild import StoreDirs, had_logs, lost_vault, meta_by, store_dirs
 from siftd.legacy.reader import LegacySession, read_legacy_db
 from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
 from siftd.paths import is_there, list_accounts
 from siftd.progress import Step, each
 from siftd.surface.backup import MARKER, in_backup, packed
+from siftd.surface.doctor import no_vault_there
 from siftd.surface.ops import CallContext, begin_accounts, update_index_of
 
 _NO_FILE_NAME = "an id that is too long for the name of a file"
@@ -101,6 +102,10 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
         accounts_dir=ctx.accounts_dir,
         legacy_db=legacy_db,
     )
+    lost = lost_vault(had_logs(meta_by(ctx.index_path)), ctx.vault_dir)
+    if lost is not None and not is_there(ctx.vault_dir / "vault.json"):
+        why = no_vault_there(lost, legacy_db).note
+        raise CannotImport(f"nothing was imported, as that would begin a new vault: {why}")
     begin_accounts(ctx)
     require_none_newer(ctx.index_path)
     shares = None

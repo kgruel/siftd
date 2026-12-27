@@ -118,7 +118,7 @@ from siftd.surface.backup import MARKER, back_up
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
-from siftd.surface.importing import import_old_database
+from siftd.surface.importing import CannotImport, import_old_database
 from siftd.surface.install import this_install
 from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context, translate_error
@@ -3637,6 +3637,51 @@ def test_a_store_that_is_not_there_empties_no_index(tmp_path: Path, monkeypatch:
     stores["legacy-db"].unlink()
     assert run("rebuild", "--no-atlas", "--quiet") == (0, "", "") and rows() == [mine]
     assert run(*ingest) == (0, "", "")
+
+
+@pytest.mark.parametrize("for_good", [False, True], ids=["for a while", "for good"])
+def test_an_index_made_without_the_vault_says_that_it_is_not_there(tmp_path: Path, for_good: bool) -> None:
+    """Each time that one is made, and the doctor says it too, until the vault is back or another is begun. Nothing is
+    imported before that, for it would begin one where the disk is to be mounted."""
+    ctx = replace(_ctx(tmp_path), device="laptop")
+    assert ctx.legacy_db is not None
+    build_rich_v16_db(ctx.legacy_db)
+
+    def capture(sid: str) -> None:
+        log = tmp_path / f"{sid}.jsonl"
+        log.write_text((FIXTURES / "claude_code_minimal.jsonl").read_text().replace("test-session-1", sid))
+        capture_vault.capture_source(Vault(ctx.vault_dir, "laptop"), claude_code.HARNESS, log, force=True)
+
+    def about_stores(said: Sequence[dict[str, Any]]) -> list[str]:
+        return [one["note"] for one in said if one["kind"] in ("stores-gone", "old-database")]
+
+    def run(op: str, **args: Any) -> list[str]:
+        catalog, what = _op(op, ctx)
+        done = faceplate_call(catalog, what, args, source="json", caller=Caller("python", context=ctx))
+        return about_stores(to_json(done).get("remainder", []))
+
+    def told() -> list[str]:
+        return about_stores(_doctor(ctx)["findings"])
+
+    capture("s1"), capture("s2")
+    run("ingest", skip_capture=True, atlas=False)
+    assert "siftd db import" in told()[0]
+    ctx.vault_dir.rename(tmp_path / "away")
+    for op, args in (("rebuild", {}), ("rebuild", {}), ("ingest", {"skip_capture": True})):
+        said = [*run(op, atlas=False, **args), *told()]
+        assert len(said) == (2 if op == "rebuild" else 1)
+        assert all(one.startswith(f"the index had 2 logs from {ctx.vault_dir}, and there is nothing") for one in said)
+        for dry_run in (True, False):
+            with pytest.raises(CannotImport, match="nothing was imported"):
+                import_old_database(ctx, dry_run=dry_run)
+        assert not ctx.vault_dir.exists()
+    if for_good:
+        capture("s3")
+    else:
+        (tmp_path / "away").rename(ctx.vault_dir)
+    run("ingest", skip_capture=True, atlas=False)
+    assert "siftd db import" in told()[0] and "nothing there" not in told()[0]
+    assert import_old_database(ctx).conversations and told() == []
 
 
 def _another_file(path: Path, what: str) -> None:

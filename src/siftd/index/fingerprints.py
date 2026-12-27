@@ -24,7 +24,7 @@ from rawcask.address import disk_name
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
 from siftd.capture.exchange import BESIDES, UNPACKS_TO
-from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, kept_of, name_of
+from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, conversation_named, kept_of, name_of
 from siftd.ids import OLD_NAMES, imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
@@ -370,8 +370,18 @@ def was_received(fingerprint: str) -> bool:
 
 
 def cut_in(entries: Mapping[str, SourceEntry]) -> set[str]:
-    """The conversations of logs that lines were erased from, and others are left."""
-    return {ref for entry in entries.values() if _CUT in entry.fingerprint for ref in entry.refs}
+    """The conversations of logs that something was erased from. What such a log is called is among them: a file that
+    keeps several is known by that also before it is read."""
+    cut = ((split_source_key(key)[1], entry) for key, entry in entries.items() if _CUT in entry.fingerprint)
+    return {ref for source, entry in cut for ref in (*entry.refs, conversation_named(source))}
+
+
+def went_with(before: Mapping[str, SourceEntry], now: Mapping[str, SourceEntry]) -> set[str]:
+    """The conversations that a log was about ``before`` something was erased from it that was not then. Of a file that
+    keeps several, what is left does not say which these were."""
+    cut = {key: entry.fingerprint.partition(_CUT)[2] for key, entry in with_text(now).items()}
+    more = (entry for key, entry in before.items() if cut.get(key) and cut[key] != entry.fingerprint.partition(_CUT)[2])
+    return {ref for entry in more for ref in entry.refs}
 
 
 def something_erased(entries: ErasureExpansion) -> set[str]:

@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import socket
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Container, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
 
 from faceplate import Remainder
-from rawcask import normalize_device
+from rawcask import Address, normalize_device
 
 from siftd.capture.exchange import (
     Chosen,
@@ -34,8 +34,10 @@ from siftd.capture.exchange import (
 )
 from siftd.capture.vault import conversation_named, primary_of, received_logs
 from siftd.config import device_name
-from siftd.ids import session_id
+from siftd.ids import imported_ref, session_id
 from siftd.index import require_stores
+from siftd.index.changes import split_source_key
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.projects import KNOWN, Placed, Said
 from siftd.index.query import (
     CapturedLog,
@@ -44,7 +46,9 @@ from siftd.index.query import (
     conversations_in,
     damaged_logs,
 )
+from siftd.index.rebuild import in_doubt, kept_out, meta_by, noted_logs
 from siftd.keys import EVERYTHING
+from siftd.paths import is_there
 from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.remote import Remote, RemoteError
@@ -88,6 +92,7 @@ class Astray:
     there: str | None
     there_by: str | None = None  # where that is one of siftd.index.projects.KNOWN, it is no guess there
     is_known: bool = True
+    by_old_database: bool = False  # whether siftd.db says where it is here, and `siftd db import` was not run since
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,15 @@ class Choice:
 
 
 @dataclass(frozen=True)
+class ErasedBefore:
+    """A log of this machine that is not sent, whatever the server is to get: something was erased of what it says, as
+    the index knows, and the vault does not say so. It was captured anew, or came from an older backup."""
+
+    log: str  # its address
+    is_there: bool  # whether the server has it already
+
+
+@dataclass(frozen=True)
 class Pushed:
     remote: str
     sessions: int  # of which there is more on the server
@@ -116,6 +130,8 @@ class Pushed:
     erasures: int = 0  # that the server heard of
     not_own: Mapping[str, int] = field(default_factory=dict)  # by the server that alone says they are this machine's
     other_names: Mapping[str, int] = field(default_factory=dict)  # by the name that this machine had, and they go under
+    erased_before: tuple[ErasedBefore, ...] = ()
+    unchecked: bool = False  # whether the index, which knows of such, cannot be read
 
 
 @dataclass(frozen=True)
@@ -334,6 +350,9 @@ class Going:
             there=there.project if there is not None else None,
             there_by=there.by if there is not None else None,
             is_known=there is not None,
+            by_old_database=one.facts.by_log is not None
+            and one.place.by != "said"
+            and not any(imported_ref(source) for _, source in one.logs),
         )
 
     def _is_as_here(self, here: Placed, there: Placed) -> bool:
@@ -342,7 +361,7 @@ class Going:
         return is_there and (there.by in KNOWN or here.by not in KNOWN)
 
     def _is_own(self, at: tuple[str, str]) -> bool:
-        return at[0] == self.device and self.offer.is_own(at[1])
+        return at[0] == self.device and self.offer.may_go(at[1])
 
     def _refs_of(self, logs: Iterable[tuple[str, str]]) -> set[str]:
         """The conversations that these logs are about, also where they are not here."""
@@ -368,8 +387,21 @@ def _not_own(ctx: CallContext, ours: Store) -> dict[str, int]:
     return {server: len(conversations_in(ctx.index_path, logs)) for server, logs in sorted(given.items())}
 
 
+def _logs_in_doubt(ctx: CallContext) -> dict[tuple[str, str], set[str]] | None:
+    """The logs in the vault, by device and source, of conversations that something was erased from as the index knows,
+    and the vault does not say; None where there is an index and nobody can read it. Where there is none, or it knows of
+    nothing that was erased, there is nothing to look for."""
+    if not (meta := meta_by(ctx.index_path)):
+        return None if ctx.index_path.is_file() else {}
+    has_accounts = ctx.accounts_dir is not None and is_there(ctx.accounts_dir)
+    if not (known := kept_out(meta, over_accounts=has_accounts).get("")):
+        return {}
+    logs = scan_vault_fingerprints(ctx.vault_dir, device=ctx.device).logs
+    return {split_source_key(key): refs for key, refs in in_doubt(known, noted_logs(meta, ""), logs).logs.items()}
+
+
 def _under_other_names(
-    ctx: CallContext, ours: Store, remote: Remote, side: Side, choice: Choice | None
+    ctx: CallContext, ours: Store, remote: Remote, side: Side, choice: Choice | None, stays: Container[tuple[str, str]]
 ) -> dict[str, int]:
     """How many conversations this server lacks that a push would send if this machine still had the name that they are
     here under, by that name.
@@ -391,7 +423,10 @@ def _under_other_names(
         logs = {
             (name, source)
             for source, its in ours.logs_of(name).items()
-            if log_of(source) not in there and (name, source) not in received and any(map(holds_conversation, its))
+            if log_of(source) not in there
+            and (name, source) not in received
+            and any(map(holds_conversation, its))
+            and (name, source) not in stays
         }
         lacking = conversations_in(ctx.index_path, logs) - own
         if count := sum(choice is None or ref in choice.chosen.refs for ref in lacking):
@@ -413,13 +448,15 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
             f'  push = "{EVERYTHING}"         to send every session on this machine, or\n'
             '  push = ["siftd", "notes"]   to send the sessions of the projects you name'
         )
-    ours = own_store(ctx)
-    offer, going, choice = Offer(ours, side), None, None
+    ours, doubted = own_store(ctx), cache(partial(_logs_in_doubt, ctx))
+    offer, going, choice = Offer(ours, side, lambda: doubted() or {}), None, None
     if remote.push != EVERYTHING:
         logs, conversations, copies = captured_logs(ctx.index_path, ctx.vault_dir, ctx.annotations_dir, ours.device)
+        logs = [log for log in logs if (ours.device, log.source) not in offer.staying]
         going = Going(offer, logs, conversations, remote.push, ours.device, remote.name, copies.places)
         choice = going.choice()
-    chosen, others = choice.chosen if choice else None, _under_other_names(ctx, ours, remote, side, choice)
+    chosen = choice.chosen if choice else None
+    others = _under_other_names(ctx, ours, remote, side, choice, offer.staying)
     if dry_run:
         moved = Moved()
         for one in offer.parcels(chosen):
@@ -433,7 +470,20 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         choice = going.without(choice, moved.left_out) if going and choice else None
     not_own = _not_own(ctx, ours) if remote.push == EVERYTHING else {}
     sessions = len(conversations_in(ctx.index_path, moved.said_in))
-    return Pushed(remote.name, sessions, moved.size, moved.left_out, choice, dry_run, moved.erasures, not_own, others)
+    stay = [at for at in sorted(doubted() or ()) if at[0] == ours.device]
+    return Pushed(
+        remote.name,
+        sessions,
+        moved.size,
+        moved.left_out,
+        choice,
+        dry_run,
+        moved.erasures,
+        not_own,
+        others,
+        tuple(ErasedBefore(str(Address(*at)), at in offer.there) for at in stay),
+        unchecked=doubted() is None,
+    )
 
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:

@@ -75,6 +75,7 @@ from siftd.surface.doctor import (
     left_out,
     no_account,
     no_such_keys,
+    no_vault_there,
     not_captured,
     not_recognized,
     unread,
@@ -710,7 +711,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         refuse_early(ctx.index_path)
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False, over_newer=True)
         data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, embed=embed)
-        if first_with:
+        had = idx_rebuild.had_logs(idx_rebuild.meta_by(ctx.index_path))
+        if (lost := idx_rebuild.lost_vault(had, ctx.vault_dir)) is not None:
+            remainders += (no_vault_there(lost, ctx.legacy_db if data["from_legacy"] else None),)
+        elif first_with:
             remainders += (after_the_first_index(data["from_legacy"], first_with, captured=False),)
         return Answer(data=data, remainder=_with_not_recognized(data, remainders))
 

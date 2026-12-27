@@ -9,7 +9,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -113,11 +113,10 @@ from siftd.index.reading import LogReader
 from siftd.index.rebuild import (
     docs_without_vectors,
     erased_up_to,
-    had_logs,
     kept_out,
-    left_out_in_doubt,
     refused_texts,
     tag_events,
+    with_sense,
 )
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version, run_folder
 from siftd.index.stamp import FOLD_VERSION
@@ -199,9 +198,8 @@ class IndexState:
     unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
     without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
     erased_up_to: dict[str, int] | None = None  # what is gone from its pages too (rebuild.told_to_erase)
-    had_logs: frozenset[str] = frozenset()  # the accounts, also one whose vault is lost since (rebuild.had_logs)
-    #: The logs of conversations that something was erased from by no word of the vault (rebuild.left_out_in_doubt).
-    in_doubt: tuple[tuple[str, str], ...] = ()
+    #: What it says of itself, for rebuild.kept_out, had_logs and noted_logs; nothing if it is not this siftd's.
+    meta: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
@@ -298,10 +296,9 @@ def get_index_state(index_path: Path) -> IndexState:
                 if (space := meta.get("vectors_space"))
                 else 0,
                 erased_up_to=erased_up_to(meta),
-                had_logs=frozenset(had_logs(meta)),
-                in_doubt=tuple(left_out_in_doubt(meta)),
+                meta=with_sense(meta),
             )
-    except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+    except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError, TypeError, AttributeError):
         return IndexState("unreadable")
 
 

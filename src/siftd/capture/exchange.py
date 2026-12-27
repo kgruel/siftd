@@ -1537,7 +1537,7 @@ class Offer:
     other side is not to hear of. So this machine says it too, with ``say`` in its own log, where that has no such line
     yet: by the same person and at the same time, and without that name. It is the last word nowhere that it was not
     before. A log that came from a server that is sent some projects goes nowhere: only that server says that it is
-    this machine's.
+    this machine's. Nor does one that ``stays``, by its device and its source, whatever the other side has of it.
     Of anything else the other side hears nothing, not even in what it is asked: only about devices it names itself.
 
     A log of which the other side holds as much or less, but something else, is left out with all that stands beside it,
@@ -1546,7 +1546,7 @@ class Offer:
     lost part of it.
     """
 
-    def __init__(self, ours: Store, theirs: Side) -> None:
+    def __init__(self, ours: Store, theirs: Side, stays: Callable[[], Container[tuple[str, str]]] = tuple) -> None:
         self._ours, self._theirs, self._me = ours, theirs, ours.device
         if normalize_device(self._me) == normalize_device(theirs.device):
             raise ExchangeError(f"the other side writes under the name {self._me} too: give this machine another")
@@ -1555,6 +1555,8 @@ class Offer:
         self._lines_there: dict[str, dict[str, set[bytes]]] = {}
         self._noted = {source for device, source in received_logs(ours.vault) if device == self._me}
         self._refused = {*_refused_by(ours.vault).get(normalize_device(theirs.device), ())}
+        self._mine = ours.held(self._me)
+        self.staying = stays()  # by the logs that there were by then, for no other one goes
 
     def push(self, chosen: Chosen | None) -> Moved:
         moved = _deliver_all(self.parcels(chosen, say=self._ours.say), self._ours, self._theirs)
@@ -1572,18 +1574,17 @@ class Offer:
             self._there[device] = self._theirs.held(device) if device in self._named else {}
         return self._there[device]
 
-    def is_own(self, source: str) -> bool:
-        """Whether the log of a session is this machine's own, and not one that only a server says is."""
-        return primary_of(source) not in self._noted
+    def may_go(self, source: str) -> bool:
+        """Whether the log of a session of this machine may go: not one that only a server says is, or that stays."""
+        return (primary := primary_of(source)) not in self._noted and (self._me, primary) not in self.staying
 
-    def _own(self, logs: Mapping[str, Held]) -> dict[str, Held]:
-        """Those of ``logs`` that are the sessions of this machine, and here as it captured them."""
-        return {log: at for log, at in logs.items() if log not in _ABOUT_ALL and self.is_own(source_of(log))}
+    def _that_may_go(self, logs: Mapping[str, Held]) -> dict[str, Held]:
+        return {log: at for log, at in logs.items() if log not in _ABOUT_ALL and self.may_go(source_of(log))}
 
     @cached_property
     def _here(self) -> dict[str, Held]:
         """The logs that go, where they are chosen."""
-        return self._own(self._ours.held(self._me))
+        return self._that_may_go(self._mine)
 
     @cached_property
     def _captured(self) -> frozenset[tuple[str, str]]:
@@ -1715,7 +1716,9 @@ class Offer:
     ) -> Iterator[tuple[str, Parcel] | LeftOut]:
         """What a push sends, by the device whose logs they are, and what it has to leave out."""
         me, here = self._me, self._here
-        ahead = [log for log, there in self._own(self.held(me)).items() if there.size > here.get(log, _NOTHING).size]
+        ahead = [
+            log for log, there in self._that_may_go(self.held(me)).items() if there.size > here.get(log, _NOTHING).size
+        ]
         if ahead := [
             log
             for log in ahead

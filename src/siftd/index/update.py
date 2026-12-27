@@ -91,6 +91,7 @@ from siftd.index.fingerprints import (
     scan_vault_fingerprints,
     something_erased,
     was_received,
+    went_with,
 )
 from siftd.index.folds import FoldedSession
 from siftd.index.lineage import (
@@ -113,6 +114,7 @@ from siftd.index.rebuild import (
     erased_up_to,
     finalize_meta_and_vectors,
     had_logs,
+    is_left_out,
     kept_out,
     lost_accounts,
     meta_of,
@@ -165,7 +167,7 @@ class _IncPlan:
     own_old_names: Mapping[str, OldNames]  # the same without what a server gave that is sent some projects
     renamed: frozenset[str]  # those for which that may have changed
     named_before: frozenset[str]  # and those of which the vault had something of siftd.db's before
-    erased: set[str]  # those that something was erased from, by all there is now
+    erased: set[str]  # those that something was erased from, by all there is now, and what went with it
 
 
 @dataclass
@@ -560,8 +562,9 @@ def _plan_incremental_vault(
         live_affected_refs=live_affected,
     )
 
-    erased = something_erased(expansion)
-    winners = {ref: won for ref, won in winners.items() if ref in erased or ref not in account.kept_out}
+    erased, went = something_erased(expansion), went_with(prev_info, expansion.decoded)
+    is_kept_out = functools.partial(is_left_out, known=account.kept_out | went, erased=erased)
+    winners = {ref: (rank, copy) for ref, (rank, copy) in winners.items() if not is_kept_out(ref, rank.source_ref)}
 
     to_delete: list[str] = []
     to_leave_out = [(ref, unsaid[ref].why) for ref in untagged]
@@ -616,7 +619,7 @@ def _plan_incremental_vault(
         join_old_names(old_names),
         frozenset(renamed),
         frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
-        erased,
+        erased | went,
     )
 
 
@@ -1070,7 +1073,7 @@ def _apply_phase2_incremental(
     annotations_applied = _reconcile_projects_and_tags(conn, accounts)
 
     records = {inc_state_key(account.name): account.record for account in accounts}
-    erased = {a.name or "": a.plan.erased for a in accounts if a.plan is not None and a.plan.new_sources}
+    logs = {a.name or "": (len(a.plan.new_sources), a.plan.erased) for a in accounts if a.plan and a.plan.new_sources}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
     store = VectorStore(vectors_dir, embedder) if vectors_dir is not None and embedder is not None else None
     if store is not None:  # which gives each text the vector it has for it, and has none made: that was done before
@@ -1094,7 +1097,7 @@ def _apply_phase2_incremental(
         vault_as_of=vault_as_of,
         update_atlas=redraw,
         extra_meta=[
-            *to_remember(read_index_meta(conn), erased, left_out),
+            *to_remember(read_index_meta(conn), logs, left_out),
             *((key, record) for key, record in records.items() if raw_states.get(key) != record),
             *meta_of(making),
         ],
