@@ -4447,9 +4447,10 @@ def test_no_log_from_elsewhere_makes_a_project_known(
     others that ran here."""
     alone = _placed(own, lines)
     refs = {one.ref for one in own}
-    by_log = {"device": "laptop", "remote": None, "repository": None, "in_repository": None}
+    told = {"device": "laptop", "sent_by": None}
+    by_log = {**told, "remote": None, "repository": None, "in_repository": None}
     theirs = [
-        replace(one, device="laptop", by_log=replace(one, **by_log))
+        replace(one, **told, by_log=replace(one, **by_log))
         if at == "siftd.db"
         else replace(one, device=at, elsewhere=at == "laptop" or noted)
         for one, at, noted in forged
