@@ -41,6 +41,7 @@ from siftd.capture.wire import (
 )
 from siftd.config import SecretError, load_config, printed_by, referred
 from siftd.keys import EVERYTHING, as_address, names_or
+from siftd.progress import Step, nobody
 from siftd.surface.credentials import Issuer, SignInError, current
 
 _AT_ONCE = 8  # chunks on their way at a time: one after the other, a first push waits for the network all day
@@ -197,10 +198,12 @@ def _is_text(body: bytes) -> bool:
 
 
 class HttpSide:
-    """The store that a server keeps of whoever is signed in, as one end of an exchange."""
+    """The store that a server keeps of whoever is signed in, as one end of an exchange. ``step`` is told how much has
+    gone over, chunk by chunk, for they are nearly all of it."""
 
-    def __init__(self, remote: Remote, *, client: httpx.Client | None = None) -> None:
+    def __init__(self, remote: Remote, *, client: httpx.Client | None = None, step: Step = nobody) -> None:
         self._remote, self._token = remote, _Token(remote)
+        self._step, self._gone_over = step, Counter[str]()
         self._client = client if client is not None else httpx.Client(timeout=_TIMEOUT)
         self._shown = self._token.now()
         self._renewing = Lock()
@@ -270,6 +273,7 @@ class HttpSide:
 
     def check(self) -> None:
         """Refuse, before anything is sent and any token shown, a server that does not speak this exchange."""
+        self._step(f"asking {self._remote.name} what it has", 0, 0)
         # No token: nobody has said yet that this is the server.
         answer = self._send("GET", "status", shown=None, at_most=MAX_WORDS)
         told = answer.told() if httpx.codes.is_success(answer.status) else None
@@ -348,6 +352,10 @@ class HttpSide:
             raise RemoteError(f"{self._remote.name} answered with logs that it was not asked for")
         return parcel
 
+    def _count(self, what: str, size: int) -> None:
+        self._gone_over[what] += size
+        self._step(f"{what} {self._remote.name}, in MiB", self._gone_over[what] >> 20, 0)
+
     def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
         """Several at a time, for nearly all are small. One that is not is given up, and asked for again when it is its
         turn: together they may be more than fits in memory. Raises :class:`TooLarge` for one that siftd does not read.
@@ -357,6 +365,7 @@ class HttpSide:
             for sha, packed in zip(wanted, pool.map(lambda sha: self._chunk(sha, TARGET), wanted), strict=True):
                 if packed is None and (packed := self._chunk(sha, MAX_PACKED)) is None:
                     raise TooLarge(f"chunk {sha} has more than {in_bytes(MAX_PACKED)}")
+                self._count("receiving from", len(packed))
                 yield sha, packed
 
     def _chunk(self, sha256: str, at_most: int) -> bytes | None:
@@ -367,9 +376,13 @@ class HttpSide:
             return None
 
     def stage(self, chunks: Iterable[tuple[str, bytes]]) -> None:
+        def put(chunk: tuple[str, bytes]) -> int:
+            self._ask("PUT", f"chunks/{chunk[0]}", content=chunk[1])
+            return len(chunk[1])
+
         with ThreadPoolExecutor(_AT_ONCE) as pool:
-            for _ in pool.map(lambda chunk: self._ask("PUT", f"chunks/{chunk[0]}", content=chunk[1]), chunks):
-                pass
+            for size in pool.map(put, chunks):
+                self._count("sending to", size)
 
     def receive(self, device: str, parcel: Parcel) -> tuple[str, ...]:
         path = f"devices/{quote(device, safe='')}"

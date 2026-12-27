@@ -1475,6 +1475,25 @@ def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_la
             assert most < 40 * PARCEL_LOG_BYTES or path.startswith("sync/chunks")
 
 
+def test_a_push_and_a_pull_say_how_much_has_gone_over(tmp_path: Path) -> None:
+    """While it does, for whoever looks on. The logs beside the chunks are too small to count."""
+    app, _pushes = _sync_server(tmp_path / "hub")
+    laptop = _machine(tmp_path / "laptop", "laptop", *(os.urandom(1 << 20).hex() for _ in range(3)))
+    said: list[tuple[str, int, int]] = []
+    with TestClient(app=app) as client:
+        for store, exchange, what in (
+            (laptop, push, "sending to hub, in MiB"),
+            (_machine(tmp_path / "bench", "bench"), pull, "receiving from hub, in MiB"),
+        ):
+            side = HttpSide(_as(client, "")._remote, client=client, step=lambda *step: said.append(step))
+            side.check()
+            size = exchange(store, side).size
+            assert said[0] == ("asking hub what it has", 0, 0) and {step[0] for step in said[1:]} == {what}
+            counts = [done for _, done, _ in said[1:]]
+            assert counts == sorted(counts) and size >> 20 == counts[-1] >= 3
+            said.clear()
+
+
 def test_a_chunk_that_is_left_half_sent_is_given_up_and_a_slow_one_is_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1759,7 +1778,9 @@ def test_two_that_ran_in_one_folder_go_each_with_its_own_project(
             assert [one["conversations"] for one in found] == [list(expected.values()).count(project)], step
 
     with TestClient(app=app) as client:
-        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
         for project, sent, guessed in (("diary", {"two"}, 0), ("api", {"one", "three", "four"}, 1)):
             token = _mint_jwt(f"for-{project}", scopes="siftd:write")
             remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["{project}"]\n'
@@ -1839,7 +1860,9 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         said = _capture_one(tmp_path, name, folder, f"about the {Path(folder).name}", git=name != "api-2")
 
     with TestClient(app=app) as client:
-        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
         token = _mint_jwt("ada", scopes="siftd:write")
         remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\n{{push}}\n[auth]\ntoken = "{token}"\n'
         config.write_text(remote.format(push=""))
@@ -1981,7 +2004,9 @@ def test_a_push_says_what_is_here_under_a_name_that_this_machine_had_before(
         return f"warning: {what} {why}: `siftd --device attic db push {server}` sends {them}\n"
 
     with TestClient(app=app) as client:
-        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
         named = {
             server: f'[sync.remotes.{server}]\npath = "{client.base_url}"\npush = {json.dumps(gets)}\n'
             f'[sync.remotes.{server}.auth]\ntoken = "{_mint_jwt(server, scopes="siftd:write")}"\n'
@@ -2032,7 +2057,9 @@ def test_a_machine_that_began_again_before_it_pulled_is_told_how_to_go_on(
         assert siftd("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
 
     with TestClient(app=app) as client:
-        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
         token = _mint_jwt("ada", scopes="siftd:write")
         remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = "everything"\n[auth]\ntoken = "{token}"\n'
         config.write_text(remote)
@@ -2093,7 +2120,9 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         return {row["id"]: row["project"] for row in rows}
 
     with TestClient(app=app) as client:
-        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
         (tmp_path / "config.toml").write_text(
             f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["green", "tool", "kit"]\n'
             f'[auth]\ntoken = "{_mint_jwt("ada", scopes="siftd:write")}"\n'
@@ -2165,7 +2194,9 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
     (tmp_path / "logs" / "bob-shared.jsonl").write_text(json.dumps({**said, "message": {"content": "Late"}}) + "\n")
 
     with TestClient(app=app) as client:
-        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
         token = _mint_jwt("ada", scopes="siftd:read siftd:write")
         config.write_text(
             f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["shared"]\n[auth]\ntoken = "{token}"\n'

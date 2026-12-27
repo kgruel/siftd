@@ -216,7 +216,7 @@ def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
 
 def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     remote = Remote.configured(ns.remote, ctx.config_path)
-    with HttpSide(remote) as side:
+    with HttpSide(remote, step=ctx.step) as side:
         side.check()
         done = push_to(ctx, remote, side, dry_run=ns.dry_run)
     choice = done.choice
@@ -225,7 +225,7 @@ def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
 
 def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     remote = Remote.configured(ns.remote, ctx.config_path)
-    with HttpSide(remote) as side:
+    with HttpSide(remote, step=ctx.step) as side:
         side.check()
         done = pull_from(ctx, remote, side)
     return _Done(done, _as_json(done, None), _said(done, None), (*done.notes, *_warnings(done, None)))
