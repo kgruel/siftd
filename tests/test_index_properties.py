@@ -2504,6 +2504,11 @@ _ALONE |= {"beside": [], "said_beside": [], "loses": None}
     ],
     says=[],
 )
+@example(  # The siftd.db here alone says it: an import has it go.
+    **_ALONE | {"also": [Also(0, "a siftd.db", "laptop", "here", _ran(0, remote=_API), 1, late=False)]},
+    logs=[_ran(0)],
+    says=[],
+)
 @settings(max_examples=60, deadline=None)
 def test_a_server_has_what_it_is_sent_where_it_is_here(
     logs: list[Ran],
@@ -2522,7 +2527,8 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
     project is tagged. Some logs and words may come after a first push. Of a conversation there may be more here than
     this machine's log, or no such log, and less there: each copy says something else of where it ran. What a push
     names is right as well, once somebody says which project it is in here; but for one that the server has something
-    else in place of, and is told nothing about. It holds nothing back that would be.
+    else in place of, and is told nothing about. So it is where only the siftd.db here says that, once it is imported.
+    It holds nothing back that would be.
 
     So it knows of any part of the copies which projects an index of these has the conversations in."""
     with workdir() as root:
@@ -2644,6 +2650,18 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
             named = pushed()
         others_come(2)
         named = pushed()
+        by_old = {one.id for one in named if one.by_old_database and one.is_known}
+        if by_old and not said_beside:  # which the server may go by: then a person says it, also after an import
+            with tempfile.TemporaryDirectory(dir=root) as tmp:
+                for folder in ("vault", "annotations", "accounts"):
+                    shutil.copytree(root / folder, Path(tmp, folder))
+                stores = {"vault_dir": Path(tmp, "vault"), "annotations_dir": Path(tmp, "annotations")}
+                after = replace(here, index_path=Path(tmp, "index.db"), **stores)
+                update_index_of(after)
+                import_old_database(after)
+                update_index_of(after)
+                done = push_to(after, remote, Store(*account_dirs(Path(tmp, "accounts"), "ada"), "work")).choice
+                assert done is not None and by_old.isdisjoint(one.id for one in (*done.would_stray, *done.stray))
         event(f"names {len(named)}")
         event(f"names one that nobody here can know of: {any(not one.is_known for one in named)}")
         target(float(min(len(named), 3)), label="conversations that a push names")

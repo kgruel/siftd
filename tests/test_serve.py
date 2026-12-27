@@ -2168,6 +2168,7 @@ def test_a_push_names_what_the_server_would_not_know_the_project_of(
         told = json.loads(siftd(*push, "--json")[1])
         one = {"id": below, "title": "about below", "project": "green", "project_by": "repository"}
         one |= {"folder": "/code/green/lib", "there": "lib", "there_by": "repository", "is_known": True}
+        one |= {"by_old_database": False}
         assert (told["sessions"], told["held_back"]["not_known_there"], told["not_known_there"]) == (0, [one], [])
         assert "1 conversation not sent, as hub would not know which project it is in here" in siftd(*push)[2]
         assert siftd("project", "green", below)[0] == 0
@@ -2300,6 +2301,38 @@ def test_a_push_names_a_log_that_was_erased_and_is_in_the_vault_again(
             assert out == "Nothing new for hub\n" and "nobody can say whether the vault has a log again" in err
             (tmp_path / "laptop" / "index.db").unlink()
             assert "nobody" not in ok(*push)[1]
+
+
+def test_a_push_says_to_import_first_where_only_the_old_database_knows_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its log says a folder, and siftd.db which repository that was. So the import is all there is to do."""
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    ok = functools.partial(_ok, functools.partial(_siftd_of, tmp_path, "laptop"))
+    push, sid = ("db", "push", "hub"), session_id(session_ref("claude_code", "bob-shared"))
+    (tmp_path / "laptop").mkdir()
+    build_rich_v16_db(tmp_path / "laptop" / "siftd.db")
+    _capture_one(tmp_path, "bob-shared", "/proj/shared", "Late", git=False)
+    ok("ingest", "--skip-capture", "--no-atlas")
+    with TestClient(app=app) as client:
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
+        (tmp_path / "config.toml").write_text(
+            f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = ["shared"]\n'
+            f'[auth]\ntoken = "{_mint_jwt("ada", scopes="siftd:write")}"\n'
+        )
+        do = "`siftd db import` takes that in, and the next push after it sends it"
+        out, _err = ok(*push, "--dry-run")
+        assert f"Here only siftd.db says it, of which hub hears nothing: {do}:\n  shared: 1 conversation" in out
+        assert f"      {sid}  Late\n" in out and "siftd project" not in out
+        _out, err = ok(*push)
+        assert f"`siftd db push hub --dry-run` says which, and {do}\n" in err and "siftd project" not in err
+        (held_back,) = json.loads(ok(*push, "--json")[0])["held_back"]["not_known_there"]
+        assert held_back["id"] == sid and held_back["by_old_database"]
+        ok("db", "import")
+        out, err = ok(*push)
+        assert out.startswith("Pushed 4 conversations to hub") and "not sent" not in err
 
 
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(

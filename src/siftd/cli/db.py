@@ -307,11 +307,8 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
         )
         said.append(Remainder("not-sent", note, count))
     astray = _astray(done, choice) if choice and isinstance(done, Pushed) and not done.dry_run else ()
-    for is_there, what, those in astray:
-        note = (
-            f"{what}. `siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` "
-            f"{'tells it' if is_there else f'sends {_it(len(those))}'}"
-        )
+    for is_there, what, to_do, those in astray:
+        note = f"{what}. `siftd db push {done.remote} --dry-run` says which, and {to_do}"
         said.append(Remainder("not-known-there" if is_there else "not-sent", note, len(those)))
     return said
 
@@ -330,15 +327,22 @@ _ASTRAY = {
 }
 
 
-def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, list[Astray]]]:
-    """Those, by whether the server has them, and with what there is to say of them."""
+def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, str, list[Astray]]]:
+    """Those, by whether the server has them, with what there is to say of them, and with what a person can do."""
     not_sent = "not to be sent" if done.dry_run else "not sent"
     for (is_there, is_known), what in _ASTRAY.items():
-        those = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
-        if count := len(those):
-            it_is = "it is" if count == 1 else "they are"
+        alike = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
+        for by_old in (False, True):
+            if not (those := [one for one in alike if one.by_old_database == by_old]):
+                continue
+            it_is, them = ("it is", "it") if len(those) == 1 else ("they are", "them")
             said = what.format(not_sent=not_sent, remote=done.remote, it_is=it_is)
-            yield is_there, f"{_conversations(count)} {said}", those
+            to_do = f"`siftd project NAME ID` {'tells it' if is_there else f'sends {them}'}"
+            if by_old:
+                said += f". Here only siftd.db says it, of which {done.remote} hears nothing"
+                to_do = "`siftd db import` takes that in, and the next push after it "
+                to_do += "tells it" if is_there else f"sends {them}"
+            yield is_there, f"{_conversations(len(those))} {said}", to_do, those
 
 
 def _it(count: int) -> str:
@@ -437,13 +441,18 @@ def _said_of_each(done: Pushed, choice: Choice) -> list[str]:
         "Not to be sent, as it is a guess that they are of these projects:",
         [(one.project, KNOWN_BY[one.project_by], one) for one in choice.guesses],
     )
-    for _, what, those in _astray(done, choice):
-        lines += _listed(f"{what}:", [_there(one) for one in those])
+    by_old = list[str]()
+    for _, what, to_do, those in _astray(done, choice):
+        named = [_there(one) for one in those]
+        if those[0].by_old_database:
+            by_old += _listed(f"{what}: {to_do}:", named)
+        else:
+            lines += _listed(f"{what}:", named)
     if lines:
         lines.append(
             "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
         )
-    return lines
+    return lines + by_old
 
 
 def _there(one: Astray) -> tuple[str, str, Astray]:

@@ -34,7 +34,7 @@ from siftd.capture.exchange import (
 )
 from siftd.capture.vault import conversation_named, primary_of, received_logs
 from siftd.config import device_name
-from siftd.ids import session_id
+from siftd.ids import imported_ref, session_id
 from siftd.index import require_stores
 from siftd.index.changes import split_source_key
 from siftd.index.fingerprints import scan_vault_fingerprints
@@ -92,6 +92,7 @@ class Astray:
     there: str | None
     there_by: str | None = None  # where that is one of siftd.index.projects.KNOWN, it is no guess there
     is_known: bool = True
+    by_old_database: bool = False  # whether siftd.db says where it is here, and `siftd db import` was not run since
 
 
 @dataclass(frozen=True)
@@ -349,6 +350,9 @@ class Going:
             there=there.project if there is not None else None,
             there_by=there.by if there is not None else None,
             is_known=there is not None,
+            by_old_database=one.facts.by_log is not None
+            and one.place.by != "said"
+            and not any(imported_ref(source) for _, source in one.logs),
         )
 
     def _is_as_here(self, here: Placed, there: Placed) -> bool:
