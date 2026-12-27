@@ -2378,7 +2378,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         assert {at.source for at in Reader(work.vault).sources()} <= {*_SHARED, *made_up}
         places = {folder_ref("/w/open"), folder_ref("/w"), project_ref("open")}
         heard = {event for event in read_annotations(work.annotations)} - self.made_up
-        assert {event.target for event in heard} <= {f"session:{_OPEN}", *places}
+        its_own = {f"session:{source}" for source in made_up}  # that these are in none of its projects, it may hear
+        about = {event.target for event in heard if event.tag or event.project or event.target not in its_own}
+        assert about <= {f"session:{_OPEN}", *places}
         assert not any(b"secret" in path.read_bytes() for path in work.annotations.glob("*"))
         logs = [path.read_text() for path in work.vault.glob(f"devices/*/{ERASURES}")]
         assert not self.is_honest or not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
