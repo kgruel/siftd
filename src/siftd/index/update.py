@@ -128,7 +128,7 @@ from siftd.index.tags import (
     person_tagged,
 )
 from siftd.legacy import reader as legacy_reader
-from siftd.paths import list_accounts
+from siftd.paths import is_there, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
 from siftd.progress import Step, each, nobody
 
@@ -687,7 +687,7 @@ def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None)
     gained, refused = False, making.newly_refused
     making.read_anew()
     with contextlib.closing(idx_schema.open_index_ro(index_path)) as ro:
-        if erased_up_to(ro) != making.as_of:
+        if erased_up_to(read_index_meta(ro)) != making.as_of:
             making.stood = making.made, making.as_of, None
             return False
         docs = docs_without_vectors(ro, making.store.space, making.refused)
@@ -1230,7 +1230,8 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
 
     An update gives the index each portion, and takes in what is new meanwhile. When this is cut off the next run goes
     on from there; so it does after trouble, which ends this one. An index that is busy just then gets this portion with
-    the one after it.
+    the one after it. Where only a whole index made anew would do, this ends too: the run has had its own by now, so so
+    much came in since that somebody else is at it, or the next run will be. Two at once would take twice the disk.
     """
     inputs.pop("over_newer", None)
     while making is not None and making.why is None and result.without_vectors:
@@ -1241,6 +1242,8 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
             if making.made == made or making.why is not None:
                 raise
             continue
+        except idx_rebuild.Overtaken:
+            return result
         result = replace(result, logs_read=logs_read + result.logs_read)
         if making.stood == stood:
             break  # the portion before this one got nowhere, and nobody says why
@@ -1253,9 +1256,10 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
 def _with_a_portion(*, making: Making, **inputs: Any) -> RebuildResult:
     """Have a portion of the vectors made that the index lacks, and the index brought up to date with that. Only the
     vectors say how far they are: the update between two portions is short."""
-    making.begin(making.PORTION)
+    making.begin(making.PORTION, in_turn=True)
     gives = _make_what_waits(inputs["index_path"], making, inputs.get("legacy_vectors"))
-    return update_index(**inputs | {"step": nobody}, survey=False, making=making, gives=gives)
+    inputs |= {"step": nobody, "on_whole": None, "anew": idx_rebuild.overtaken}
+    return update_index(**inputs, survey=False, making=making, gives=gives)
 
 
 @idx_rebuild.then_what_takes_long
@@ -1328,13 +1332,23 @@ def update_index(
             leave_out=left_out,
             build_atlas=build_atlas,
             survey=False,
+            still_there=still_there,
             making=making,
             step=step,
         )
 
+    def still_there() -> None:
+        require_stores(
+            stands_at or index_path,  # what a rebuild has staged may be from one that was put away since
+            vault_dir=vault_dir,
+            annotations_dir=annotations_dir,
+            accounts_dir=accounts_as_named,
+            legacy_db=legacy_db,
+        )
+
     left_out = dict(leave_out or {})
     accounts_as_named = accounts_dir
-    if accounts_dir is not None and not accounts_dir.is_dir():
+    if accounts_dir is not None and not is_there(accounts_dir):
         accounts_dir = None
     pricing_entries = load_pricing_reference()
     expected_stamp = compute_build_stamp(
@@ -1359,13 +1373,7 @@ def update_index(
                 status0, loaded = "unavailable", None
             else:
                 status0, loaded = _read_index_meta_ro(index_path)
-    require_stores(
-        stands_at or index_path,  # what a rebuild has staged may be from one that was put away since
-        vault_dir=vault_dir,
-        annotations_dir=annotations_dir,
-        accounts_dir=accounts_as_named,
-        legacy_db=legacy_db,
-    )
+    still_there()
     if status0 != "ok" or loaded is None:
         return _fallback()
     ver0, meta0 = loaded
@@ -1402,6 +1410,7 @@ def update_index(
         )
     except VaultError:
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
+    still_there()
     db_id = hashlib.sha256(str((stands_at or index_path).resolve()).encode("utf-8")).hexdigest()
     leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     if making is not None:

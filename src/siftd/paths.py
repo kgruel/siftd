@@ -129,9 +129,22 @@ def account_dirs(accounts: Path, account: str) -> tuple[Path, Path]:
     return folder / "vault", folder / "annotations"
 
 
+def is_there(path: Path) -> bool:
+    """Whether there is anything at ``path``. Where nobody can look, that is not known, and an ``OSError``: for
+    ``Path.exists`` and the like, and for a glob, nothing is there then."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def list_accounts(accounts: Path) -> tuple[list[str], list[Path]]:
-    """The accounts that have a folder under ``accounts``, and the folders there that are no account's."""
-    folders = sorted(p for p in accounts.iterdir() if p.is_dir()) if accounts.is_dir() else []
+    """The accounts that have a folder under ``accounts``, and the folders there that are no account's. Raises
+    ``OSError`` where they cannot be listed."""
+    folders: list[Path] = []
+    with contextlib.suppress(FileNotFoundError), os.scandir(accounts) as there:
+        folders = sorted(accounts / entry.name for entry in there if entry.is_dir())
     named = {folder: account_of_folder(folder.name) for folder in folders}
     return sorted(a for a in named.values() if a is not None), [f for f, a in named.items() if a is None]
 

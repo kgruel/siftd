@@ -523,7 +523,11 @@ def _is_erased(vault: Reader, at: Address) -> bool:
         if exc.code != "source-unknown":
             raise
         return False
-    return gen.shape == "blob" and bool(gen.erased)
+    if gen.shape != "blob" or gen.erased:
+        return gen.shape == "blob"
+    # rawcask passes over a device whose folder it cannot look at, and what that says is erased.
+    said = (text for record in _erasure_records(vault) if (text := record.get("erase")))
+    return any(_generation_of(Address.parse(text)) == gen.address for text in said)
 
 
 def _capture_named(
@@ -768,14 +772,25 @@ def last_kept(vault_dir: Path | None) -> int:
     return max((path.stat().st_ctime_ns for path in noted), default=0)
 
 
-def erasures_told(vaults: Iterable[Path]) -> int:
-    """How many bytes these vaults have of what was erased, as far as they can be looked into. Another answer than
-    before means that something was."""
-    told = 0
-    for vault in vaults:
-        with contextlib.suppress(OSError):
-            told += sum(log.stat().st_size for log in vault.glob("devices/*/erasures.jsonl"))
-    return told
+def erasure_logs(vault_dir: Path) -> dict[Path, os.stat_result]:
+    """Each log of erasures in a vault, one for a device at most. All of them, or an ``OSError``: whoever took one that
+    cannot be looked at for none would show, send or keep what was erased. ``FileNotFoundError`` is that there is no
+    vault, or nothing in it yet."""
+    logs, devices = dict[Path, os.stat_result](), vault_dir / "devices"
+    for device in sorted(devices.iterdir()):
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            logs[device / "erasures.jsonl"] = (device / "erasures.jsonl").stat()
+    devices.stat()  # or it went away while this looked, and what was not there says nothing
+    return logs
+
+
+def erasures_told(vault_dir: Path) -> int | None:
+    """How many bytes a vault has of what was erased; None where there is no vault. Another answer than before means
+    that something was erased since, or that nobody can say."""
+    try:
+        return sum(log.st_size for log in erasure_logs(vault_dir).values())
+    except FileNotFoundError:
+        return None
 
 
 def _is_of_one_log(vault: Vault, exc: Exception) -> bool:
@@ -845,7 +860,7 @@ def scan_vault_sources(
             beside = sorted(sides_by_parent.get((at.device, at.source), ()), key=lambda side: (side[0], side[1].source))
             scanned = _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
             if cut is None:  # rawcask has read the erasure logs by now, and would have refused damaged ones
-                cut = _cut_sources(vault)
+                cut = cut_sources(vault)
             if (at.device, at.source) in cut:
                 if scanned.damage is not None and scanned.generation is None:
                     raise scanned.damage
@@ -917,7 +932,7 @@ def kept_of(vault: Reader, sha256: str) -> int | None:
         return None
 
 
-def _cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
+def cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
     """The primary sources that something is on record as erased from, by device and source, whatever their own files
     say. What one device noted of its own capture is no part of them."""
     cut = set()
@@ -1274,8 +1289,14 @@ class _Erasures:
 
 
 def _erasure_records(vault: Reader) -> Iterator[dict[str, Any]]:
-    for log in sorted(vault.root.glob("devices/*/erasures.jsonl")):
-        yield from map(json.loads, log.read_bytes().split(b"\n")[:-1])
+    logs: Iterable[Path] = ()
+    with contextlib.suppress(FileNotFoundError):  # nothing is captured yet
+        logs = erasure_logs(vault.root)
+    for log in logs:
+        try:
+            yield from map(json.loads, log.read_bytes().split(b"\n")[:-1])
+        except ValueError as exc:
+            raise VaultError("format-unknown", f"{log}: not a JSON object") from exc
 
 
 def _read_erasures(vault: Reader) -> _Erasures:
@@ -1544,11 +1565,8 @@ def conversation_named(source: str) -> str:
 
 
 def has_erasures(vault_dir: Path) -> bool:
-    """Whether a vault says that anything was erased; not opening the folder of a device says so too."""
-    devices = vault_dir / "devices"
-    return devices.is_dir() and any(
-        not os.access(device, os.R_OK | os.X_OK) or (device / "erasures.jsonl").exists() for device in devices.iterdir()
-    )
+    """Whether a vault says that anything was erased."""
+    return bool(erasures_told(vault_dir))
 
 
 def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:

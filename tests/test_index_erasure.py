@@ -11,8 +11,11 @@ Covers ``specs/multi_device_sync.spock`` (``erased_session_never_indexed``):
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
+import itertools
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -49,7 +52,7 @@ from siftd.index.query import (
     list_conversations,
     list_workspaces,
 )
-from siftd.index.rebuild import RebuildResult, rebuild_index
+from siftd.index.rebuild import RebuildResult, rebuild_index, told_to_erase
 from siftd.index.schema import index_write_lock, open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
@@ -130,7 +133,8 @@ def test_cross_device_erasure_in_both_orders(tmp_path: Path, what: str, erased_d
 
 
 def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Whole-erased vault sources (lines, percent-encoded, Aider, collision-disambiguated) never resurrect.
+    """Whole-erased vault sources (lines, percent-encoded, Aider, collision-disambiguated) never resurrect, also where
+    a folder of the vault cannot be looked at just then.
 
     The resurrection source is ``legacy_db``.
     """
@@ -218,6 +222,22 @@ def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: p
     ):
         assert get_conversation_detail(index_path, session_id(erased_ref)) is None
         assert get_conversation_detail(index_path, leg_alias) is None
+
+    folders = [
+        vault_dir,
+        *(path for path in (vault_dir / "devices").rglob("*") if path.is_dir()),
+        vault_dir / "devices",
+    ]
+    for call, folder in itertools.product((os.stat, os.scandir), map(str, folders)):
+
+        def fails(path: Any = ".", *args: Any, _call: Any = call, _at: str = folder, **inputs: Any) -> Any:
+            if str(path) == _at:
+                raise OSError(errno.EIO, "Input/output error", _at)
+            return _call(path, *args, **inputs)
+
+        with patch.object(os, call.__name__, fails), contextlib.suppress(OSError):
+            rebuild_index(index_path=index_path, vault_dir=vault_dir, annotations_dir=ann_dir, legacy_db=legacy_db)
+        assert [it["id"] for it in list_conversations(index_path)["conversations"]] == [session_id(live_legacy_ref)]
 
 
 def test_partial_line_erasure_and_unerased_empty_file_still_index(tmp_path: Path) -> None:
@@ -670,6 +690,44 @@ def test_what_was_erased_is_not_shown_from_elsewhere_while_its_log_cannot_be_rea
     assert listed() and not get_index_state(index).unread
 
 
+def test_what_was_erased_is_not_shown_from_elsewhere_where_the_vault_goes_away_on_the_way(tmp_path: Path) -> None:
+    """A disk that is gone from any moment on is no vault without erasures: the index stays as it was, or follows."""
+    legacy_db, index, cref = tmp_path / "siftd.db", tmp_path / "index.db", session_ref("claude_code", "bob-shared")
+    build_rich_v16_db(legacy_db)
+    vault = Vault(tmp_path / "vault", "laptop")
+    for sid in ("bob-shared", "another"):
+        capture_source(vault, CLAUDE, _log_of(tmp_path, sid), force=True)
+    where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "legacy_db": legacy_db, "build_atlas": False}
+    update_index(**where)
+    erase_source(vault, Address("laptop", "claude_code/bob-shared"), reason="for good")
+    stood, looks, looked = index.read_bytes(), itertools.count(), 0
+
+    def goes_away(call: Callable[..., Any]) -> Callable[..., Any]:
+        def called(path: Any = ".", *args: Any, **inputs: Any) -> Any:
+            if str(path).startswith(str(vault.root)) and next(looks) == looked:
+                vault.root.rename(tmp_path / "away")
+            return call(path, *args, **inputs)
+
+        return called
+
+    while True:
+        index.write_bytes(stood)
+        looks = itertools.count()
+        with (
+            patch.multiple(os, stat=goes_away(os.stat), scandir=goes_away(os.scandir)),
+            contextlib.suppress(OSError, VaultError),
+        ):
+            update_index(**where)
+            followed = get_conversation_detail(index, session_id(cref)) is None
+            assert followed and get_conversation_detail(index, session_id(session_ref("claude_code", "another")))
+        if vault.root.is_dir():
+            break
+        (tmp_path / "away").rename(vault.root)
+        assert index.read_bytes() == stood or get_conversation_detail(index, session_id(cref)) is None
+        looked += 3
+    assert looked > 50
+
+
 @pytest.mark.parametrize("moved", [False, True])
 @pytest.mark.parametrize("steps", [("erased", "breaks"), ("breaks", "erased")], ids=", ".join)
 @pytest.mark.parametrize("whose", ["the main agent's", "an agent's", "a line"])
@@ -751,6 +809,17 @@ def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goe
     assert told() == set(ids)
 
 
+#: What a look at what was erased can fail at, just then, or as that is gone from then on.
+_FAILS = [
+    *((f"vault{at}", False) for at in ("", "/devices", "/devices/laptop", "/devices/laptop/erasures.jsonl")),
+    *(
+        (f"accounts{at}", False)
+        for at in ("", "/ada", "/ada/vault/devices/laptop", "/ada/vault/devices/laptop/erasures.jsonl")
+    ),
+    *((at, True) for at in ("vault", "accounts", "accounts/ada")),
+]
+
+
 @settings(max_examples=60, deadline=None)
 @given(
     exchanges=st.lists(st.integers(1, 3), min_size=2, max_size=5),
@@ -760,23 +829,40 @@ def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goe
     seconds=st.sampled_from([0.0, 1e9]),
     erases=st.lists(st.sampled_from(["nothing", "in hand", "not sent yet", "not sent yet, and slowly"]), max_size=9),
     replies=st.lists(st.sampled_from([None, None, 429, 413, 0]), max_size=9),
+    fails=st.lists(st.none() | st.sampled_from(_FAILS), max_size=15),
 )
-@example([1] * 5, "update", False, 1, 1e9, ["not sent yet"], [])
-@example([1] * 2, "update", False, 1, 1e9, ["in hand"], [])
-@example([1] * 2, "update", False, 1, 1e9, ["in hand"], [429])
-@example([1] * 2, "update", False, 2, 1e9, ["in hand"], [413])
-@example([1] * 4, "rebuild", False, 1, 1e9, ["not sent yet, and slowly"] * 3, [])
-@example([3] * 5, "update", True, 1, 1e9, ["nothing", "not sent yet"], [])
+@example([1] * 5, "update", False, 1, 1e9, ["not sent yet"], [], [])
+@example([1] * 2, "update", False, 1, 1e9, ["in hand"], [], [])
+@example([1] * 2, "update", False, 1, 1e9, ["in hand"], [429], [])
+@example([1] * 2, "update", False, 2, 1e9, ["in hand"], [413], [])
+@example([1] * 4, "rebuild", False, 1, 1e9, ["not sent yet, and slowly"] * 3, [], [])
+@example([3] * 5, "update", True, 1, 1e9, ["nothing", "not sent yet"], [], [])
+@example([1] * 4, "update", False, 1, 1e9, ["not sent yet"], [], [None] * 6 + [("vault", True)])
+@example([1] * 4, "update", False, 1, 1e9, ["in hand"], [], [None] * 8 + [("accounts/ada", False)])
+@example([1] * 4, "update", False, 1, 1e9, ["nothing"] * 8 + ["not sent yet"], [], [None] * 14 + [("vault", False)])
+@example(
+    [1] * 3, "rebuild", True, 1, 1e9, ["in hand"], [], [None] * 7 + [("vault/devices/laptop/erasures.jsonl", False)]
+)
 def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
-    exchanges: list[int], how: str, old_vectors: bool, batch: int, seconds: float, erases: list[str], replies: list[Any]
+    exchanges: list[int],
+    how: str,
+    old_vectors: bool,
+    batch: int,
+    seconds: float,
+    erases: list[str],
+    replies: list[Any],
+    fails: list[tuple[str, bool] | None],
 ) -> None:
     """While vectors are made, somebody erases a conversation, as `siftd erase` does: one with a text in the request on
     its way, or in the answer to it, or one that comes later. Once they were told that it is done, no request begins
     that has a text of it, or a part of one, also where the server wants to be asked again or in halves; and no vector
     of it is in the store at any time, so that it does not matter where the run ends. What the index still has gets its
-    own, from the old release's file where that has them."""
+    own, from the old release's file where that has them.
+
+    Every other conversation is of an account. A look at what was erased ``fails`` where a part of a vault cannot be
+    looked at just then, or where a disk is gone from then on, until the run is over."""
     wrong, begun, gone, acting = list[str](), list[str](), set[str](), threading.local()
-    turn, happens, replied = threading.Lock(), iter(erases), iter(replies)
+    turn, disk, happens, replied = threading.Lock(), threading.Lock(), iter(erases), iter(replies)
     with (
         tempfile.TemporaryDirectory(prefix="siftd_erases_") as tmp,
         EmbeddingServer() as server,
@@ -784,9 +870,10 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
         patch("siftd.index.embedder.WAITS", (0, 0)),
         patch("siftd.index.rebuild.TAKE_OVER_BATCH", 2),
     ):
-        root, vault = Path(tmp), Vault(Path(tmp) / "vault", "laptop")
-        idx, stores = root / "index.db", {"vault_dir": vault.root, "device": "laptop"}
-        there: dict[str, str] = {}
+        root, accounts, away, before = Path(tmp), Path(tmp) / "accounts", dict[Path, Path](), frozenset[str]()
+        vaults = [Vault(at, "laptop") for at in (root / "vault", account_dirs(accounts, "ada")[0])]
+        idx, stores = root / "index.db", {"vault_dir": vaults[0].root, "accounts_dir": accounts, "device": "laptop"}
+        there: dict[str, tuple[Vault, str]] = {}
 
         def say(some: Iterable[int]) -> None:
             for nr in some:
@@ -794,8 +881,9 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
                 said = [f"{who} {nr} {nth} {'and more ' * 100}" for nth in range(exchanges[nr]) for who in "qa"]
                 lines = [_record("user" if one[0] == "q" else "assistant", one) | {"sessionId": sid} for one in said]
                 log.write_text("".join(json.dumps(line) + "\n" for line in lines))
-                capture_source(vault, claude_code.HARNESS, log, force=True)
-                there[session_id(session_ref("claude_code", sid))] = f"claude_code/{sid}"
+                capture_source(vaults[nr % 2], claude_code.HARNESS, log, force=True)
+                doc = session_id(session_ref("claude_code", sid), account="ada" if nr % 2 else None)
+                there[doc] = vaults[nr % 2], f"claude_code/{sid}"
 
         def texts_in(index: Path) -> dict[str, set[str]]:
             texts: dict[str, set[str]] = {}
@@ -811,42 +899,56 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
             made.batch = batch
             return made
 
+        def run(make: Callable[..., RebuildResult] = update_index, **inputs: Any) -> RebuildResult | None:
+            try:
+                return make(**where, embedder=embedder(), **inputs)
+            except (VaultError, OSError):
+                if not away:
+                    raise
+                return None
+
         store = VectorStore(root / "vectors", embedder())
 
         def look() -> None:
-            if {*store.missing(gone)} != gone:
-                wrong.append("the store has a vector of what was erased")
+            erased = {*gone}  # by now
+            if left := erased - {*store.missing(erased)}:
+                wrong.append(f"the store has a vector of what was erased: {sorted(text[:5] for text in left)}")
 
         def meanwhile(sent: Sequence[str]) -> None:
-            """What somebody does while these are in hand."""
-            if getattr(acting, "now", False):
+            """What somebody does while these are in hand, one thing at a time. Nobody has to wait for them."""
+            if not turn.acquire(blocking=False):
                 return
-            with turn:
-                acting.now = True
+            try:
                 what = next(happens, "nothing")
                 in_hand = {doc for doc in there if any(text.startswith(tuple(sent)) for text in texts[doc])}
                 docs = {"nothing": set(), "in hand": in_hand}.get(what, there.keys() - in_hand)
-                if docs and len(there) > 1:
-                    begun.append(min(docs))
-                    erase_source(vault, Address("laptop", there.pop(begun[-1])))
-                if begun and not what.endswith("slowly"):
-                    update_index(**where, embedder=embedder(), embed_new=how != "update with what is new", survey=False)
-                    while begun:
-                        gone.update(texts[begun.pop()])
+                with disk:
+                    if docs and len(there) > 1 and not away:
+                        begun.append(min(docs))
+                        vault, source = there.pop(begun[-1])
+                        erase_source(vault, Address("laptop", source))
+                if begun and not what.endswith("slowly") and not away:
+                    if run(survey=False) is not None:
+                        while begun:
+                            gone.update(texts[begun.pop()])
                     look()
-                acting.now = False
+            finally:
+                turn.release()
 
         def answers(_nr: int, asked: dict[str, Any]) -> tuple[int, dict[str, str], bytes] | None:
             if asked["input"] == ["word"]:
                 return None
+            nonlocal before
             sent[:] = asked["input"]
-            if any(text.startswith(tuple(sent)) for text in gone):
+            # With two passes, something may have been erased since this request began; not so before the last answer.
+            if any(text.startswith(tuple(sent)) for text in (before if how == "two passes" else {*gone})):
                 wrong.append("what was erased is sent")
             look()
             try:
                 meanwhile(sent)
             except BaseException as exc:  # which nobody hears of in the server's thread
                 wrong.append(repr(exc))
+            before = frozenset(gone)
             return None if (status := next(replied, None)) is None else (status, {}, b"")
 
         @contextlib.contextmanager
@@ -866,13 +968,36 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
             look()
             return added
 
+        def told(*where: Any) -> dict[str, int]:
+            """A look at what was erased, as it goes now."""
+            at, goes_away = next(failing, None) or (None, False)
+            with disk:
+                if goes_away and (root / at).exists():
+                    away[root / at] = root / f"away {len(away)}"
+                    (root / at).rename(away[root / at])
+            acting.unreadable = root / at if at is not None and not goes_away else None
+            try:
+                return real_told(*where)
+            finally:
+                acting.unreadable = None
+
+        def unless_it_fails(call: Callable[..., Any]) -> Callable[..., Any]:
+            def called(path: Any = ".", *args: Any, **inputs: Any) -> Any:
+                if (bad := getattr(acting, "unreadable", None)) and Path(path).is_relative_to(bad):
+                    raise OSError(errno.EIO, "Input/output error", str(path))
+                return call(path, *args, **inputs)
+
+            return called
+
         first = 1 if how == "update with what is new" else len(exchanges)
-        say(range(first))
         where = {**stores, "index_path": idx, "vectors_dir": root / "vectors"}
-        rebuild_index(**where, embedder=embedder(), embed_new=False)
+        rebuild_index(**where, embedder=embedder())  # which notes that no text was refused
+        say(range(first))
+        update_index(**where, embedder=embedder(), embed_new=False)
         say(range(first, len(exchanges)))
         rebuild_index(**stores, index_path=root / "all.db")
         texts, sent, real_lock, real_add = texts_in(root / "all.db"), list[str](), index_write_lock, VectorStore.add
+        failing, real_told = iter(fails), told_to_erase
         if old_vectors:
             where["legacy_vectors"] = root / "embeddings.db"
             made = [(text, np.array(server.vector(text), "<f4").tobytes()) for of in texts.values() for text in of]
@@ -882,10 +1007,14 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
             )
         server.answers = answers
 
-        def run(make: Callable[..., RebuildResult] = update_index) -> RebuildResult:
-            return make(**where, embedder=embedder())
-
-        with patch("siftd.index.schema.index_write_lock", lock), patch.object(VectorStore, "add", add):
+        with (
+            patch("siftd.index.schema.index_write_lock", lock),
+            patch("siftd.index.rebuild.told_to_erase", told),
+            patch.object(VectorStore, "add", add),
+            patch.multiple(
+                os, **{name: unless_it_fails(getattr(os, name)) for name in ("stat", "lstat", "listdir", "scandir")}
+            ),
+        ):
             if how == "two passes":
                 with ThreadPoolExecutor(2) as both:
                     for one in [both.submit(run) for _ in range(2)]:
@@ -894,7 +1023,10 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
                 run(rebuild_index if how == "rebuild" else update_index)
         assert wrong == []
         happens, replied = iter(()), iter(())
-        done = run()
+        for at, gone_to in reversed(away.items()):
+            gone_to.rename(at)
+        away.clear()
+        assert (done := run()) is not None
         assert (done.vectors_stopped, done.without_vectors, done.sessions_indexed) == (None, 0, len(there))
         kept = {doc: texts[doc] for doc in there}
         assert texts_in(idx) == kept and wrong == []
@@ -906,10 +1038,11 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
             rebuild_index(**{**where, "index_path": root / "rebuilt.db"}, embedder=embedder())
             assert_indexes_equal(idx, root / "rebuilt.db")
         paid = [server.paid[text] for of in kept.values() for text in of if server.paid[text]]
-        times = 1 + len(exchanges) - len(there)  # once, and again where the answer was dropped
+        times = 1 + len(exchanges) - len(there) + sum(map(bool, fails))  # once, and again where the answer was dropped
         if old_vectors:  # of which each pass checks a sample
             times *= 2 if how == "two passes" else 1
-            assert how == "update with what is new" or {*replies} - {None} or len(paid) <= 4 * times
+            anew = {*replies} - {None} or any(goes_away for _, goes_away in filter(None, fails))
+            assert how == "update with what is new" or anew or len(paid) <= 4 * times
         assert max(paid, default=0) <= times + old_vectors
 
 

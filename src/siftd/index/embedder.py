@@ -541,13 +541,15 @@ class Making:
     An archive takes hours, and meanwhile what was read is to be there to list and to search by words. So a run makes
     them for so many seconds at most before its index stands (``LONG``), and then for as many at a time as are between
     one time that it gives them to the index and the next (``PORTION``): :meth:`begin`. A few new texts take neither.
+    While another run has a request on its way, a portion waits for its turn. Before the index stands nothing is made
+    then, as somebody may wait who has only erased something: the texts are left to the other run, or to a portion.
 
     Once somebody was told that a text is erased, no request has it that begins after that, and the store has no vector
     of it. What is ``told`` to be erased says whether the texts in hand are as they were read (:meth:`read_anew`): it is
     looked at before each request, and again when the answer is stored, then with the index ``held``, as whoever does
     away with what was erased holds it (:func:`siftd.index.rebuild.forgets_what_was_erased`). So either that comes
     after, and finds the vector; or it came before, and the answer is dropped. After an erasure nothing more is made
-    until the texts are read anew."""
+    until the texts are read anew. Where nobody can say what was erased, any text may be, and that is trouble too."""
 
     LONG, PORTION = 60.0, 300.0
 
@@ -556,18 +558,18 @@ class Making:
         store: VectorStore,
         *,
         refused: Collection[bytes] = (),
-        told: Callable[[], str] = str,
+        told: Callable[[], object] = str,
         held: Callable[[], contextlib.AbstractContextManager[None]] = contextlib.nullcontext,
         step: Step = nobody,
     ) -> None:
         self.store, self.made, self.taken = store, 0, 0
         self._step, self._expected = step, 0
-        self._until, self._asked, self._rests = float("inf"), False, False
+        self._until, self._in_turn, self._asked, self._rests = float("inf"), True, False, False
         self._told, self._held = told, held
-        self.as_of, self.erased = told(), False
         self.why: str | None = None
+        self.read_anew()
         #: How the last portion began: how many were made, what was told to be erased, and what the index had none of.
-        self.stood: tuple[int, str, Sequence[int] | None] | None = None
+        self.stood: tuple[int, object, Sequence[int] | None] | None = None
         self.old_vectors_note: str | None = None
         self.looked_at_old = False  # which takes a while, and is done once
         self.refused, self.newly_refused = set(refused), 0
@@ -582,11 +584,19 @@ class Making:
 
     def read_anew(self) -> None:
         """To be called before the texts are read, from where nothing is that was told to be erased by now."""
-        self.as_of, self.erased = self._told(), False
+        self.as_of, self.erased = self._told_by_now(), False
 
-    def begin(self, seconds: float) -> None:
-        """Make vectors for so long from now on, and once at least."""
-        self._until, self._asked = time.monotonic() + seconds, False
+    def _told_by_now(self) -> object:
+        try:
+            return self._told()
+        except OSError as exc:
+            self.why = f"what was erased cannot be read ({exc.filename}: {exc.strerror}), and may be among the texts"
+            return None
+
+    def begin(self, seconds: float, *, in_turn: bool = False) -> None:
+        """Make vectors for so long from now on, and once at least, unless another run is at it: only ``in_turn`` does
+        this one wait for that."""
+        self._until, self._in_turn, self._asked = time.monotonic() + seconds, in_turn, False
 
     @contextlib.contextmanager
     def at_rest(self) -> Iterator[None]:
@@ -610,7 +620,9 @@ class Making:
             if self.over:
                 return
             self._step("making vectors", self.made, self._expected)
-            with self._alone():
+            with self._alone() as alone:
+                if not alone:
+                    return
                 asked = self.lacking(some)  # another run may have had them made since
                 self._asked |= bool(asked)
                 got: set[str] = set()
@@ -638,7 +650,8 @@ class Making:
             yield list(part), embedder.embed(part, "document")
 
     def _look(self) -> None:
-        if self.erased or self._told() != self.as_of:
+        told = None if self.erased else self._told_by_now()
+        if told is None or told != self.as_of:
             self.erased = True
             raise ErasedMeanwhile
 
@@ -656,14 +669,20 @@ class Making:
             raise EmbedderConfigError(f"the vectors do not go with those made before: {exc}") from None
 
     @contextlib.contextmanager
-    def _alone(self) -> Iterator[None]:
-        """Two runs at once take turns, a request each, so that neither has made what the other had."""
+    def _alone(self) -> Iterator[bool]:
+        """Two runs at once take turns, a request each, so that neither has made what the other had. Whether it is this
+        one's turn."""
         self.store.dir.parent.mkdir(parents=True, exist_ok=True)
         held = os.open(self.store.dir.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        alone = True
         try:
-            with contextlib.suppress(OSError):  # a file system without locks
-                fcntl.flock(held, fcntl.LOCK_EX)
-            yield
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX if self._in_turn else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                alone = False
+            except OSError:  # a file system without locks
+                pass
+            yield alone
         finally:
             os.close(held)
 

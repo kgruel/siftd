@@ -110,12 +110,12 @@ from siftd.index.placing import (
 )
 from siftd.index.projects import Facts, Placed, Said, Touched, place_all, places_over
 from siftd.index.reading import LogReader
-from siftd.index.rebuild import ERASED_UP_TO, docs_without_vectors, refused_texts, tag_events
+from siftd.index.rebuild import docs_without_vectors, erased_up_to, refused_texts, tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version, run_folder
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
-from siftd.paths import account_dirs, pricing_override_file
+from siftd.paths import account_dirs, is_there, pricing_override_file
 from siftd.pricing import PricingTable, load_pricing_reference
 
 __all__ = [
@@ -190,7 +190,7 @@ class IndexState:
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
     unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
     without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
-    erased_up_to: str | None = None  # what was erased and is gone from its pages too (rebuild.told_to_erase)
+    erased_up_to: dict[str, int] | None = None  # what is gone from its pages too (rebuild.told_to_erase)
 
 
 def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
@@ -286,7 +286,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 without_vectors=len(docs_without_vectors(conn, space, refused_texts(meta)))
                 if (space := meta.get("vectors_space"))
                 else 0,
-                erased_up_to=meta.get(ERASED_UP_TO, "0"),
+                erased_up_to=erased_up_to(meta),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
@@ -1493,7 +1493,7 @@ def shares_of_old_database(
     What ``device`` has imported since the index was made does not count as another state: an import that was cut off
     goes on where it was.
     """
-    over = accounts_dir if accounts_dir is not None and accounts_dir.is_dir() else None
+    over = accounts_dir if accounts_dir is not None and is_there(accounts_dir) else None
     with ro_connection(index_path) as conn:
         meta = read_index_meta(conn)
         only_there: dict[str | None, set[str]] = {}
@@ -1549,7 +1549,7 @@ def shares_of_old_database(
 
 def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], SourceEntry]) -> Iterator[str]:
     """The conversations that a source says something of, by ``entries``, from which something was erased."""
-    for at in erased_from(Reader(vault_dir)) if (vault_dir / "vault.json").is_file() else ():
+    for at in erased_from(Reader(vault_dir)) if is_there(vault_dir / "vault.json") else ():
         yield from entries[at].refs if at in entries else ()
         if (ref := imported_ref(at[1])) is not None:
             yield ref

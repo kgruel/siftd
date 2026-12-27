@@ -38,7 +38,7 @@ from siftd.capture.vault import (
 from siftd.ids import account_folder
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
-from siftd.paths import account_dirs, list_accounts
+from siftd.paths import account_dirs, is_there, list_accounts
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -170,15 +170,6 @@ def _mark(marker: int, what: Mapping[str, object]) -> None:
     os.ftruncate(marker, len(data))
 
 
-def _there(path: Path) -> bool:
-    """Whether ``path`` exists. Where nobody may look, that is not known, and an error."""
-    try:
-        path.stat()
-    except FileNotFoundError:
-        return False
-    return True
-
-
 def _files(top: Path, suffix: str) -> list[Path]:
     """The files under ``top`` with this ``suffix``, in order. A folder that may not be opened is an error, where a
     glob would pass it over and the backup would lack what is in it without a word."""
@@ -256,7 +247,7 @@ def _check(store: str, vault_dir: Path, annotations_dir: Path, logs: _Logs) -> N
     """Refuse a store that its readers would stop at, before any of it is in the backup: a damaged log there would
     spoil the good copy it is laid over. They read the very bytes that would be written, in a folder made for it, and
     what they say is said of the store's own files."""
-    if _there(vault_dir / "vault.json"):
+    if is_there(vault_dir / "vault.json"):
         Reader(vault_dir)
     with tempfile.TemporaryDirectory(prefix="siftd-backup-") as tmp:
         trial = Path(tmp)
@@ -353,8 +344,8 @@ def _back_up_store(
     written before them.
     """
     copy, devices, logs = into / "vault", vault_dir / "devices", _Logs(into, received_logs(into / "vault"))
-    has_vault = _there(vault_dir / "vault.json") or _there(devices)
-    has_copy = _there(copy / "vault.json")
+    has_vault = is_there(vault_dir / "vault.json") or is_there(devices)
+    has_copy = is_there(copy / "vault.json")
     # No erasure may sweep a chunk between its log and its copy; nor may one in the copy, by a siftd that reads the
     # backup in place, between that and the copy of its log.
     with sync_lock(copy) if has_copy else contextlib.nullcontext():
@@ -476,7 +467,7 @@ def back_up(
             copy = account_dirs(kept_accounts, name)[0]
             try:
                 with reading(name, copy):
-                    if _there(copy / "vault.json"):
+                    if is_there(copy / "vault.json"):
                         _look_for_what_is_missing(run, name, copy, set())
             except UnreadableAccount as exc:
                 left_out[name] = exc.why

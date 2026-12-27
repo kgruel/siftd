@@ -23,7 +23,7 @@ import hashlib
 import itertools
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,7 +98,7 @@ from siftd.index.tags import (
     person_tagged,
 )
 from siftd.legacy import reader as legacy_reader
-from siftd.paths import account_dirs, list_accounts
+from siftd.paths import account_dirs, is_there, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
 from siftd.progress import Step, each, nobody
 
@@ -186,7 +186,8 @@ class Overtaken(Exception):
     it: this one may not take its place."""
 
 
-def _overtaken(**_inputs: Any) -> RebuildResult:
+def overtaken(**_inputs: Any) -> RebuildResult:
+    """For an update that is not to make the whole index where it cannot do its own part in place."""
     raise Overtaken
 
 
@@ -213,9 +214,10 @@ def then_what_takes_long[Make: Callable[..., RebuildResult]](make: Make) -> Make
     def whole(*, survey: bool = True, making: Making | None = None, **inputs: Any) -> RebuildResult:
         vectors_dir, embedder = inputs.get("vectors_dir"), inputs.get("embedder")
         if making is None and inputs.get("embed_new", True) and vectors_dir is not None and embedder is not None:
+            vaults = inputs.get("vault_dir"), inputs.get("accounts_dir"), inputs.get("leave_out")
             making = Making(
                 VectorStore(vectors_dir, embedder),
-                told=functools.partial(told_to_erase, inputs.get("vault_dir"), inputs.get("accounts_dir")),
+                told=functools.partial(told_to_erase, *vaults),
                 held=functools.partial(idx_schema.index_write_lock, inputs["index_path"]),
                 step=inputs.get("step", nobody),
             )
@@ -229,15 +231,26 @@ def then_what_takes_long[Make: Callable[..., RebuildResult]](make: Make) -> Make
     return cast("Make", whole)
 
 
-#: The key of ``index_meta`` that says up to where (:func:`erasures_told`) nothing is left of what was erased.
-ERASED_UP_TO = "erased_up_to"
+#: The key of ``index_meta`` that says, as :func:`told_to_erase` does, of what is erased nothing is left.
+ERASED_UP_TO = "erased_up_to_by_vault"
 
 
-def told_to_erase(vault_dir: Path | None, accounts_dir: Path | None) -> str:
-    """What :data:`ERASED_UP_TO` would say if nothing were left now."""
-    accounts = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
-    vaults = [vault_dir, *(account_dirs(accounts_dir, account)[0] for account in accounts if accounts_dir)]
-    return str(erasures_told(vault for vault in vaults if vault is not None))
+def told_to_erase(
+    vault_dir: Path | None, accounts_dir: Path | None, leave_out: Container[str] | None = None
+) -> dict[str, int]:
+    """How many bytes each vault has of what was erased, by whose it is: this machine's own is that of "". One that is
+    not there is not named, as nobody can say what was erased from it, and nor are the accounts to ``leave_out``.
+    Raises ``OSError`` where one cannot be looked into."""
+    vaults = {"": vault_dir} if vault_dir is not None else {}
+    if accounts_dir is not None:
+        accounts = (account for account in list_accounts(accounts_dir)[0] if account not in (leave_out or ()))
+        vaults |= {account: account_dirs(accounts_dir, account)[0] for account in accounts}
+    return {whose: told for whose, vault in vaults.items() if (told := erasures_told(vault)) is not None}
+
+
+def may_be_left(noted: Mapping[str, int], told: Mapping[str, int]) -> bool:
+    """Whether something is ``told`` to be erased that an index has not ``noted`` as gone."""
+    return any(size != noted.get(whose, 0) for whose, size in told.items())
 
 
 @dataclass(frozen=True)
@@ -256,14 +269,17 @@ def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> M
     after that: whoever makes vectors looks at what was erased, and stores them with the index held (:class:`Making`).
 
     The vectors are one store for this index and those before it, so what no text in this one has goes. Where that
-    cannot be had now, the next update sees to it, and until then ``siftd doctor`` says so.
+    cannot be had now, the next update sees to it, and until then ``siftd doctor`` says so. Where nobody can say what
+    was erased, all of this is done, and is not noted as done: the next update does it again.
     """
 
     @functools.wraps(make)
     def whole(*, stands_at: Path | None = None, **inputs: Any) -> RebuildResult:
         if stands_at is not None:  # A rebuild has it brought up to date, and comes by here itself.
             return make(stands_at=stands_at, **inputs)
-        told = told_to_erase(inputs.get("vault_dir"), inputs.get("accounts_dir"))
+        told = None
+        with contextlib.suppress(OSError):
+            told = told_to_erase(inputs.get("vault_dir"), inputs.get("accounts_dir"), inputs.get("leave_out"))
         result = make(**inputs)
         with contextlib.suppress(sqlite3.Error, OSError, ValueError, IndexBusyError, IndexUnavailableError):
             _forget_what_was_erased(inputs["index_path"], inputs.get("vectors_dir"), told)
@@ -272,31 +288,43 @@ def forgets_what_was_erased[Make: Callable[..., RebuildResult]](make: Make) -> M
     return cast("Make", whole)
 
 
-def erased_up_to(conn: sqlite3.Connection) -> str:
-    """Up to where nothing is left in the index of what was erased; where that is :func:`told_to_erase`, of nothing."""
-    return read_index_meta(conn).get(ERASED_UP_TO, "0")
+def erased_up_to(meta: Mapping[str, str]) -> dict[str, int]:
+    """Of what is told to be erased (:func:`told_to_erase`), that of which nothing is left in the index of ``meta``."""
+    return json.loads(meta.get(ERASED_UP_TO, "{}"))
 
 
-def _forget_what_was_erased(index_path: Path, vectors_dir: Path | None, told: str) -> None:
+def _forget_what_was_erased(index_path: Path, vectors_dir: Path | None, told: dict[str, int] | None) -> None:
     with ro_connection(index_path) as conn:
-        if erased_up_to(conn) == told:
-            return
+        noted = erased_up_to(read_index_meta(conn))
+    if noted == told:
+        return
     with (
         idx_schema.index_write_lock(index_path),
         contextlib.closing(idx_schema.open_index_rw(index_path, ensure_schema=False)) as conn,
     ):
-        index, vectors_space = SearchIndex(conn), read_index_meta(conn).get("vectors_space")
-        for space in sorted(vectors_dir.glob("*/space.sqlite")) if vectors_dir is not None else ():
-            with contextlib.closing(idx_schema.open_index_ro(space)) as named:
-                (identity,) = named.execute("SELECT value FROM meta WHERE key = 'identity'").fetchone()
-            store = VectorStore(space.parent.parent, _Named(identity))
-            for gone in store.holders() - {index.holder}:  # an index that was made anew since
-                store.forget(gone)
-            if store.compact(index) and store.space == vectors_space:
-                index.embed_missing(store, max_texts=0)  # says anew which are whose, and has none made
-        conn.execute("INSERT INTO searchidx_fts (searchidx_fts) VALUES ('optimize')")
-        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (ERASED_UP_TO, told))
+        if told is None or may_be_left(noted, told):
+            _forget_in(conn, vectors_dir)
+        if told is not None:
+            conn.execute(
+                "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (ERASED_UP_TO, json.dumps(told))
+            )
         conn.commit()
+
+
+def _forget_in(conn: sqlite3.Connection, vectors_dir: Path | None) -> None:
+    """Do away, in every space of vectors, with those that no text of the index ``conn`` has, and with the words that
+    the search tables keep of what they no longer have."""
+    index, vectors_space = SearchIndex(conn), read_index_meta(conn).get("vectors_space")
+    folders = sorted(vectors_dir.iterdir()) if vectors_dir is not None and is_there(vectors_dir) else []
+    for space in (path for folder in folders if is_there(path := folder / "space.sqlite")):
+        with contextlib.closing(idx_schema.open_index_ro(space)) as named:
+            (identity,) = named.execute("SELECT value FROM meta WHERE key = 'identity'").fetchone()
+        store = VectorStore(space.parent.parent, _Named(identity))
+        for gone in store.holders() - {index.holder}:  # an index that was made anew since
+            store.forget(gone)
+        if store.compact(index) and store.space == vectors_space:
+            index.embed_missing(store, max_texts=0)  # says anew which are whose, and has none made
+    conn.execute("INSERT INTO searchidx_fts (searchidx_fts) VALUES ('optimize')")
 
 
 def count_not_recognized(conn: sqlite3.Connection) -> int:
@@ -1045,6 +1073,7 @@ def rebuild_index(
     build_atlas: bool = True,
     survey: bool = True,
     over_newer: bool = False,
+    still_there: Callable[[], None] | None = None,
     making: Making | None = None,
     step: Step = nobody,
 ) -> RebuildResult:
@@ -1068,6 +1097,10 @@ def rebuild_index(
 
     An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
     meanwhile; unless a person asked for this one, ``over_newer``. ``step`` is told how far it is.
+
+    It goes by the stores that it finds, but where the vault goes away on the way it ends: what siftd.db has of a
+    conversation that was erased would be shown. An update that hands on to this has it ask ``still_there`` too, which
+    raises where a store is gone that the index was made from.
     """
     known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     if making is not None:
@@ -1078,7 +1111,7 @@ def rebuild_index(
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
     server = device if device is not None else device_name()
     accounts_as_named = accounts_dir
-    if accounts_dir is not None and not accounts_dir.is_dir():
+    if accounts_dir is not None and not is_there(accounts_dir):
         accounts_dir = None
     stamp = compute_build_stamp(
         pricing_entries=pricing_entries,
@@ -1091,6 +1124,10 @@ def rebuild_index(
     del pricing_entries
 
     def look() -> None:
+        if still_there is not None:
+            still_there()
+        if vault_as_of and vault_dir is not None:
+            (vault_dir / "vault.json").stat()
         if not over_newer:
             leave_a_newer(index_path, stamp)
 
@@ -1142,6 +1179,8 @@ def rebuild_index(
                 inc_state_valid = False
         elif wm_before is not None:
             inc_state_valid = False
+
+        look()  # before a text of it is sent
 
         # Phase 2: finalize relational tables, an account at a time, and drop what only the streaming needed.
         for account in accounts.values():
@@ -1221,7 +1260,7 @@ def rebuild_index(
                     leave_out=leave_out,
                     build_atlas=build_atlas,
                     survey=False,
-                    anew=_overtaken,
+                    anew=overtaken,
                     making=making,
                 )
 
