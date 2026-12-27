@@ -65,7 +65,7 @@ def facts_by(row: Mapping[str, Any] | sqlite3.Row, old: OldPlace, *, device: str
     )
 
 
-def rows_of_facts(conn: sqlite3.Connection, account: str | None) -> list[sqlite3.Row]:
+def rows_of_facts(conn: sqlite3.Connection, account: str | None) -> Iterable[sqlite3.Row]:
     """What the index has of each of ``account``'s conversations that :func:`facts_by` goes by."""
     return conn.execute(
         "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.source_ref, "
@@ -73,7 +73,7 @@ def rows_of_facts(conn: sqlite3.Connection, account: str | None) -> list[sqlite3
         "l.parent_external_id AS sent_by FROM sessions s "
         "LEFT JOIN session_links l ON l.session_id = s.id AND l.kind = 'subagent' WHERE s.owner IS ?",
         (account,),
-    ).fetchall()
+    )
 
 
 def facts_in(rows: Iterable[sqlite3.Row], *, device: str) -> dict[str, Facts]:

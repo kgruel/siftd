@@ -1431,7 +1431,7 @@ def captured_logs(index_path: Path, vault_dir: Path, annotations_dir: Path, devi
     said, received = Said.of(tag_events(None, annotations_dir, (), server=device)), received_logs(vault_dir)
     with ro_connection(index_path) as conn:
         state = _noted(conn)
-        facts = facts_in(rows := rows_of_facts(conn, None), device=device)
+        facts = facts_in(rows := [*rows_of_facts(conn, None)], device=device)
         places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
     titles = {str(row["id"]): str(row["title"]) for row in rows}
