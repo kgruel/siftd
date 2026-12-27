@@ -27,7 +27,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,14 +51,18 @@ from verify.helpers import (
     vault_clock,
 )
 
-from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
-from siftd.capture.exchange import Chosen, Store, pull, push
+from siftd.capture.exchange import Chosen, Store, pull, push, source_of
+from siftd.capture.vault import conversation_named, primary_of
 from siftd.ids import (
+    OLD_KINDS,
     OLD_MORE,
+    OLD_NAMES,
     OLD_ROWS,
     account_folder,
     folder_ref,
+    imported_ref,
     imported_source,
     project_ref,
     repository_ref,
@@ -67,6 +71,7 @@ from siftd.ids import (
     workspace_id,
 )
 from siftd.index import RebuildResult, rebuild_index, resolve_session_id, update_index
+from siftd.index.projects import Placed, Said
 from siftd.index.query import (
     AmbiguousPrefixError,
     UnreadLog,
@@ -86,12 +91,13 @@ from siftd.index.query import (
 )
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.tags import TagFilter
+from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs, pricing_override_file
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.remote import Remote
-from siftd.surface.sync import Astray, choose, push_to
+from siftd.surface.sync import Astray, choose, own_store, push_to
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -2041,25 +2047,38 @@ class Ran:
     branch: str | None
     remote: str | None
     repository: str | None
+    changed: str | None = None  # a file
 
     @property
     def ref(self) -> str:
         return session_ref("claude_code", f"s{self.n}" if self.parent is None else f"s{self.parent}.a{self.n}")
 
+    def lines(self, turns: Iterable[int]) -> Iterator[dict[str, Any]]:
+        line = {"type": "user", "cwd": self.folder, "gitBranch": self.branch, "timestamp": "2026-04-01T10:00:00Z"}
+        who = {"sessionId": f"s{self.n}"}
+        if self.parent is not None:
+            who = {"sessionId": f"s{self.parent}", "agentId": f"a{self.n}"}
+        for t in turns:
+            message = {"role": "user", "content": f"Hold {self.n}"}
+            yield {**line, **who, "uuid": f"u{self.n}-{t}", "message": message}
+            if self.changed is not None:
+                call = {
+                    "type": "tool_use",
+                    "id": f"t{self.n}-{t}",
+                    "name": "Edit",
+                    "input": {"file_path": self.changed},
+                }
+                message = {"id": f"m{self.n}-{t}", "role": "assistant", "model": "claude-opus-5", "content": [call]}
+                yield {**line, **who, "type": "assistant", "uuid": f"a{self.n}-{t}", "message": message}
+
     def capture(
         self, root: Path, vault_dir: Path, device: str, turns: int = 1, first: Sequence[dict[str, Any]] = ()
     ) -> tuple[str, str]:
         """Captured by ``device``, which has its log under ``root``. The log's device and source."""
-        line = {"type": "user", "cwd": self.folder, "gitBranch": self.branch, "timestamp": "2026-04-01T10:00:00Z"}
-        who, name = {"sessionId": f"s{self.n}"}, f"s{self.n}.jsonl"
-        if self.parent is not None:
-            who = {"sessionId": f"s{self.parent}", "agentId": f"a{self.n}"}
-            name = f"s{self.parent}/subagents/agent-a{self.n}.jsonl"
+        name = f"s{self.n}.jsonl" if self.parent is None else f"s{self.parent}/subagents/agent-a{self.n}.jsonl"
         log = root / device / "projects" / "-w" / name
         log.parent.mkdir(parents=True, exist_ok=True)
-        message = {"role": "user", "content": f"Hold {self.n}"}
-        lines = ({**line, **who, "uuid": f"u{self.n}-{t}", "message": message} for t in range(turns))
-        log.write_bytes(_jsonl([*first, *lines]))
+        log.write_bytes(_jsonl([*first, *self.lines(range(turns))]))
         facts = HostFacts(self.remote, repository=self.repository)
         harness = HARNESSES["claude_code"]
         return device, capture_source(Vault(vault_dir, device), harness, log, host_facts=facts, force=True).source
@@ -2154,7 +2173,7 @@ def test_a_server_never_widens_what_it_is_sent(
             where = {"index_path": at.vault.with_name("index.db"), "vault_dir": at.vault}
             where["annotations_dir"] = at.annotations
             update_index(**where, build_atlas=False)
-            logs, conversations = captured_logs(**where, device="laptop")
+            logs, conversations, _ = captured_logs(**where, device="laptop")
             with contextlib.closing(sqlite3.connect(where["index_path"])) as conn:
                 rows = conn.execute(
                     "SELECT canonical_ref, source_device, source_ref, received, prompts, opening FROM sessions "
@@ -2195,6 +2214,7 @@ def test_a_server_never_widens_what_it_is_sent(
             assert hub.held("laptop") == own_word and not any((root / "hub").rglob("received.jsonl"))
 
 
+_CHANGED_ST = st.sampled_from([None, None, "/w/api/x.md", "/w/diary/x.md"])
 #: Conversations of which one is placed by what the log of another says, as often as not.
 _LEANS_ST = st.builds(
     Ran,
@@ -2204,51 +2224,231 @@ _LEANS_ST = st.builds(
     branch=st.sampled_from([None, "main", "main"]),
     remote=st.sampled_from([None, None, "git@host:me/diary.git"]),
     repository=st.sampled_from([None, None, None, "/w/api", "/w/diary"]),
+    changed=_CHANGED_ST,
 ).filter(lambda ran: ran.n != ran.parent)
+
+
+@dataclass(frozen=True)
+class Also:
+    """Something more that says of a conversation where it ran, and ``ran`` is where: its log, as another machine
+    captured it, or as this one did when that went on or was written anew; what a machine imported of its siftd.db; or
+    the siftd.db of this machine, before it is imported."""
+
+    of: int  # which conversation, by its place among them
+    what: str
+    device: str
+    where: str  # which stores have it of another machine
+    ran: Ran
+    turns: int
+    late: bool
+
+    def comes(self, root: Path, here: Path, there: Path, before: Ran) -> None:
+        """Into the vaults ``here`` and ``there``. This machine's own log said ``before`` where it ran."""
+        its = (
+            [here] if self.device == "laptop" else {"here": [here], "both": [here, there], "there": [there]}[self.where]
+        )
+        first = [*before.lines([0])] if self.device == "laptop" and self.turns > 1 else []
+        for vault in its:
+            if self.what == "log":
+                self.ran.capture(root / "logs", vault, self.device, turns=2 if first else self.turns, first=first)
+            elif self.what in OLD_KINDS:
+                rows = _old_rows(root, self.ran, names_only=self.what == OLD_NAMES)
+                Vault(vault, self.device).put(imported_source(self.ran.ref, self.what), rows)
+
+
+def _write_old_database(path: Path, rans: Iterable[Ran]) -> None:
+    """A siftd.db with these conversations, each under its reference. All that ran in a folder have one remote."""
+    at = "2026-04-01T10:00:00Z"
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript(V16_SCHEMA.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h', 'claude_code', 'anthropic')")
+        for ran in rans:
+            ref, folder, said = ran.ref, ran.folder, json.dumps({"text": f"Hold {ran.n}"})
+            for sql, row in (
+                ("INSERT OR IGNORE INTO workspaces VALUES (?, ?, ?, ?)", (folder, folder, ran.remote, at)),
+                (
+                    "INSERT INTO conversations (id, external_id, harness_id, workspace_id, branch, started_at) "
+                    "VALUES (?, ?, 'h', ?, ?, ?)",
+                    (ref, ref.replace("session:claude_code/", "claude_code::"), folder, ran.branch, at),
+                ),
+                (
+                    "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+                    "VALUES (?, 'prompt', ?, ?, ?, 0)",
+                    (ref, ref, f"u{ran.n}-0", at),
+                ),
+                ("INSERT INTO event_content VALUES (?, ?, 0, 'text', ?)", (ref, ref, said)),
+            ):
+                conn.execute(sql, row)
+
+
+def _old_rows(root: Path, ran: Ran, *, names_only: bool) -> bytes:
+    """What `siftd db import` takes of ``ran`` out of a siftd.db."""
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        _write_old_database(Path(tmp, "siftd.db"), [ran])
+        with open_old_database(Path(tmp, "siftd.db")) as old:
+            return old.rows_of([ran.ref], names_only=names_only)
+
+
+def _index_of_a_part(whole: CallContext, folder: Path, part: Collection[int]) -> tuple[set[tuple[str, str]], dict]:
+    """What another machine makes of some of the logs of ``whole`` and all that is said there: these logs, each by its
+    device and its source, and where its index has each conversation, by reference."""
+    shutil.copytree(whole.vault_dir, folder)
+    for noted in folder.glob("devices/*/received.jsonl"):
+        noted.unlink()
+    sources = sorted((at.device, at.source) for at in Reader(folder).sources())
+    logs = [(device, source) for device, source in sources if primary_of(source) == source]
+    has = {at for n, at in enumerate(logs) if n in part}
+    for device, source in {*logs} - has:
+        (folder / "devices" / device / "sources" / f"{disk_name(source)}.jsonl").unlink()
+    index = folder / "index.db"
+    update_index_of(replace(whole, index_path=index, vault_dir=folder, device="work", legacy_db=folder / "none.db"))
+    with contextlib.closing(sqlite3.connect(index)) as conn:
+        found = conn.execute("SELECT canonical_ref, project, project_by, project_at FROM sessions").fetchall()
+    return has, {ref: Placed(*place) for ref, *place in found}
+
+
+_API, _DIARY = "git@host:me/api.git", "git@host:me/diary.git"
+_ALSO_ST = st.builds(
+    Also,
+    of=st.sampled_from([0, 0, 0, 1, 2]),  # so that several are often of one
+    what=st.sampled_from(["log", "log", *OLD_KINDS, "a siftd.db"]),
+    device=st.sampled_from(["laptop", "bench"]),
+    where=st.sampled_from(["here", "both", "there"]),
+    ran=st.builds(
+        Ran,
+        n=st.just(0),
+        folder=st.sampled_from(["/w/api", "/w/api/docs", "/w/loose", "/w/loose", "/w/diary"]),
+        parent=st.none(),
+        branch=st.sampled_from([None, "main"]),
+        remote=st.sampled_from([None, _API, _API, _DIARY]),
+        repository=st.sampled_from([None, None, "/w/api", "/w/diary"]),
+        changed=_CHANGED_ST,
+    ),
+    turns=st.integers(1, 2),
+    late=st.booleans(),
+)
+_ONE_SAYS = AnnotationEvent.placing(session_ref("claude_code", "s0"), "diary", at="2026-04-02T12:00:10Z", by="ada")
+_ALONE = {"first": (0, 0), "also": [], "lost": frozenset(), "imports": False, "pulls": False, "parts": []}
 
 
 @given(
     logs=st.lists(_LEANS_ST, min_size=2, max_size=5, unique_by=lambda ran: ran.n),
     says=_SAYS_ST,
     first=st.tuples(st.integers(0, 5), st.integers(0, 4)),
-    twice=st.just(frozenset()) | st.frozensets(st.integers(0, 4), min_size=1),
-    bench_pushes=st.booleans(),
+    also=st.just([]) | st.lists(_ALSO_ST, min_size=1, max_size=4),
+    lost=st.just(frozenset()) | st.frozensets(st.integers(0, 4), min_size=1, max_size=2),
+    imports=st.booleans(),
+    pulls=st.booleans(),
+    parts=st.lists(st.frozensets(st.integers(0, 11), min_size=2), min_size=2, max_size=2),
 )
 @example(  # That /w/api is a repository, the log of the other one says, and that one is in another project.
+    **_ALONE,
     logs=[_ran(0, branch="main"), replace(_ran(1, branch="main"), folder="/w/api/docs")],
-    says=[AnnotationEvent.placing(session_ref("claude_code", "s0"), "diary", at="2026-04-02T12:00:10Z", by="ada")],
-    first=(0, 0),
-    twice=frozenset(),
-    bench_pushes=False,
+    says=[_ONE_SAYS],
 )
 @example(  # Or where the repository with this address was. What is said of that folder is told, and does not help.
+    **_ALONE,
+    logs=[_ran(0, remote=_DIARY, repository="/w/api"), replace(_ran(1, remote=_DIARY), folder="/w/loose")],
+    says=[_ONE_SAYS, AnnotationEvent.placing(folder_ref("/w/api"), "api", at="2026-04-02T12:00:11Z", by="ada")],
+)
+@example(  # Or what another machine imported of its siftd.db says it, of this very conversation.
+    **_ALONE | {"also": [Also(0, OLD_NAMES, "bench", "here", _ran(0, remote=_API), 1, late=False)]},
+    logs=[replace(_ran(0), folder="/w/loose")],
+    says=[],
+)
+@example(  # What the server has of s0 and s2 from another machine nobody knows here; s1 is where the log of s0 puts it.
+    **_ALONE
+    | {
+        "also": [
+            Also(0, "log", "bench", "there", _ran(0), 2, late=False),
+            Also(2, "log", "bench", "there", replace(_ran(0, branch="main"), folder="/w/loose"), 2, late=False),
+        ]
+    },
     logs=[
-        _ran(0, remote="git@host:me/diary.git", repository="/w/api"),
-        replace(_ran(1, remote="git@host:me/diary.git"), folder="/w/loose"),
+        _ran(0, branch="main"),
+        replace(_ran(1, branch="main"), folder="/w/api/docs"),
+        _ran(2, branch="main"),
     ],
-    says=[
-        AnnotationEvent.placing(session_ref("claude_code", "s0"), "diary", at="2026-04-02T12:00:10Z", by="ada"),
-        AnnotationEvent.placing(folder_ref("/w/api"), "api", at="2026-04-02T12:00:11Z", by="ada"),
+    says=[replace(_ONE_SAYS, project="api")],
+)
+@example(  # A log that goes on, and goes, is no reason to hold back another one that goes by it.
+    **_ALONE | {"also": [Also(0, "log", "laptop", "here", _ran(0, branch="main"), 2, late=True)], "first": (1, 0)},
+    logs=[_ran(0, branch="main"), replace(_ran(1, branch="main"), folder="/w/api/docs")],
+    says=[],
+)
+@example(  # Or it has less than is here of that, so that it goes by the log that comes second here.
+    **_ALONE
+    | {"also": [Also(0, "log", "bench", at, _ran(0), turns, late=False) for at, turns in (("here", 2), ("there", 1))]},
+    logs=[
+        replace(_ran(0, remote=_DIARY), folder="/w/api/docs"),
+        replace(_ran(1, branch="main"), folder="/w/api/docs"),
+        _ran(2, branch="main"),
     ],
-    first=(0, 0),
-    twice=frozenset(),
-    bench_pushes=False,
+    says=[replace(_ONE_SAYS, project="api")],
+)
+@example(  # What a server for some projects gave comes last here, and there only where it says less.
+    **_ALONE
+    | {"also": [Also(n, "log", "bench", "there", _ran(0, branch="main"), 2 - n, late=False) for n in (0, 1)]}
+    | {"pulls": True, "parts": [frozenset(range(4))]},
+    logs=[replace(_ran(n), folder=f"/w/loose/{n}") for n in (0, 1)],
+    says=[],
+)
+@example(  # What this machine imported comes first here, and for others the name of the machine decides.
+    **_ALONE
+    | {
+        "also": [
+            Also(0, OLD_NAMES, "laptop", "here", _ran(0, remote=_API), 1, late=False),
+            Also(0, OLD_NAMES, "bench", "here", _ran(0, remote=_DIARY), 1, late=False),
+            Also(1, OLD_NAMES, "bench", "there", _ran(0, remote=_DIARY), 1, late=False),
+            Also(2, OLD_ROWS, "laptop", "here", _ran(0, remote=_API), 1, late=False),
+            Also(2, OLD_NAMES, "bench", "here", _ran(0, remote=_DIARY), 1, late=False),
+            Also(3, OLD_NAMES, "bench", "here", _ran(0, remote=_API), 1, late=False),
+        ]
+    }
+    | {"lost": frozenset({2}), "pulls": True, "parts": [frozenset(range(12))]},
+    logs=[replace(_ran(n, **{"remote": _DIARY} if n == 3 else {}), folder=f"/w/loose/{n}") for n in range(4)],
+    says=[],
+)
+@example(  # The files that it changed are those of the copy that is there.
+    **_ALONE
+    | {"also": [Also(0, "log", "bench", "here", replace(_ran(0), changed="/w/diary/x.md"), 2, late=False)]}
+    | {"parts": [frozenset({1, 2, 3})]},
+    logs=[
+        replace(_ran(0), folder="/w/loose", changed="/w/api/x.md"),
+        _ran(1, branch="main"),
+        replace(_ran(2, branch="main"), folder="/w/diary"),
+    ],
+    says=[],
 )
 @settings(max_examples=60, deadline=None)
 def test_a_server_has_what_it_is_sent_where_it_is_here(
-    logs: list[Ran], says: list[AnnotationEvent], first: tuple[int, int], twice: frozenset[int], bench_pushes: bool
+    logs: list[Ran],
+    says: list[AnnotationEvent],
+    first: tuple[int, int],
+    also: list[Also],
+    lost: frozenset[int],
+    imports: bool,
+    pulls: bool,
+    parts: list[frozenset[int]],
 ) -> None:
     """By the index of each: the project of all that the server has from this machine, in an account, and what that
-    project is tagged. Some logs and words may come after a first push. Of some conversations the index here goes by a
-    copy of another machine, which may have pushed that too. What a push names is right as well, once somebody says
-    which project it is in here."""
+    project is tagged. Some logs and words may come after a first push. Of a conversation there may be more here than
+    this machine's log, or no such log, and less there: each copy says something else of where it ran. What a push
+    names is right as well, once somebody says which project it is in here. It holds nothing back that would be.
+
+    So it knows of any part of the copies which projects an index of these has the conversations in."""
     with workdir() as root:
-        own = {"vectors_dir": root / "vectors", "legacy_db": root / "none.db", "config_path": root / "config.toml"}
+        own = {"vectors_dir": root / "vectors", "config_path": root / "config.toml", "legacy_db": root / "siftd.db"}
         here = CallContext(root / "index.db", root / "vault", root / "annotations", device="laptop", **own)
         server = {"accounts_dir": root / "accounts", "device": "work", "vectors_dir": root / "work-vectors"}
+        server["legacy_db"] = root / "none.db"
         there = CallContext(root / "work.db", root / "work", root / "work-annotations", **(own | server))
-        work = Store(*account_dirs(root / "accounts", "ada"), "work")
+        work, laptop = Store(*account_dirs(root / "accounts", "ada"), "work"), own_store(here)
         remote = Remote("work", "https://work.example", ("api",), {}, "[auth]")
+        of = [logs[one.of % len(logs)] for one in also]
+        also = [
+            replace(one, ran=replace(one.ran, n=ran.n, parent=ran.parent)) for one, ran in zip(also, of, strict=True)
+        ]
 
         def read(ctx: CallContext) -> dict[str, tuple[str | None, bool]]:
             """Each conversation of an index, by its reference: the project, and whether it has the tag of ``api``."""
@@ -2260,32 +2460,74 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
                 ).fetchall()
             return {ref: (project, bool(flagged)) for ref, project, flagged in rows}
 
+        def other_than_here(device: str) -> dict[str, str]:
+            """What the server has of ``device`` that is not here, or not as it is there: each log's conversation."""
+            ours = laptop.held(device)
+            logs = (log for log, at in work.held(device).items() if "/" in log and ours.get(log) != at)
+            return {at: session_id(conversation_named(at)) for at in map(primary_of, map(source_of, logs))}
+
+        def is_right(ref: str, theirs: dict[str, Any], mine: dict[str, Any]) -> bool:
+            return theirs[ref] == mine[ref] or (theirs[ref][0] is None and mine[ref][0] != "api")
+
+        def if_all_went() -> dict[str, tuple[str | None, bool]]:
+            """What the server would have, had it been sent all that is known to be in its project here."""
+            with tempfile.TemporaryDirectory(dir=root) as tmp:
+                for folder in ("vault", "annotations", "accounts"):
+                    shutil.copytree(root / folder, Path(tmp, folder))
+                logs, conversations, _ = captured_logs(
+                    root / "index.db", root / "vault", root / "annotations", "laptop"
+                )
+                every = choose(logs, conversations, remote.push, device="laptop", server="work").chosen
+                sent_to = Store(*account_dirs(Path(tmp, "accounts"), "ada"), "work")
+                push(Store(Path(tmp, "vault"), Path(tmp, "annotations"), "laptop"), sent_to, every)
+                return read(replace(there, index_path=Path(tmp, "work.db"), accounts_dir=Path(tmp, "accounts")))
+
         def pushed() -> list[Astray]:
-            """What a push names. All else that the server has then, it has as it is here."""
+            """What a push names. All else that the server has then, it has as it is here, unless it goes by what
+            nobody here can know: what a log said before it went on here and did not go any more, or what the siftd.db
+            of another machine says of the folder that this one is in too."""
             mine = read(here)
             choice = push_to(here, remote, work).choice
             assert choice is not None
-            theirs, stray = read(there), {one.id for one in choice.stray}
+            theirs, stray = read(there), {one.id: one for one in choice.stray}
             held_back = {one.id for one in (*choice.would_stray, *choice.guesses)}
+            before, others = other_than_here("laptop"), other_than_here("bench")
+            assert before or others or all(one.is_known for one in (*choice.would_stray, *choice.stray))
+            if choice.would_stray and not (before or others):
+                would, refs = if_all_went(), {session_id(ref): ref for ref in mine}
+                assert not all(is_right(refs[one.id], would, mine) for one in choice.would_stray)
             assert all(flagged == (project == "api") for project, flagged in theirs.values())
-            from_here = {f"session:{at.source}" for at in Reader(work.vault).sources(device="laptop")}
-            for ref, (project, flagged) in ((ref, theirs[ref]) for ref in from_here & theirs.keys()):
-                is_right = (project, flagged) == mine[ref] or (project is None and mine[ref][0] != "api")
-                assert is_right == (session_id(ref) not in stray) or session_id(ref) in held_back
-            assert stray <= {*map(session_id, from_here)}
+            from_here = {conversation_named(at.source): at for at in Reader(work.vault).sources(device="laptop")}
+            for ref in from_here.keys() & theirs.keys() & mine.keys():
+                sid, right = session_id(ref), is_right(ref, theirs, mine)
+                goes_by_more = before or (sid not in others.values() and any(map(imported_ref, others)))
+                assert right or sid in stray.keys() | held_back or goes_by_more
+                assert not right or sid not in stray or before or others
+            assert stray.keys() <= {*map(session_id, from_here)}
             return [*choice.would_stray, *choice.stray]
 
         flag = AnnotationEvent(project_ref("api"), "flag", "present", "2026-04-02T11:00:00Z", "ada")
         append_annotations(here.annotations_dir, "laptop", [flag])
+        if in_old := {one.ran.ref: one.ran for one in also if one.what == "a siftd.db"}:
+            _write_old_database(root / "siftd.db", in_old.values())
         named: list[Astray] = []
-        for some, words in ((logs[: first[0]], says[: first[1]]), (logs[first[0] :], says[first[1] :])):
-            for ran in some:
+        for late, some, words in (
+            (False, logs[: first[0]], says[: first[1]]),
+            (True, logs[first[0] :], says[first[1] :]),
+        ):
+            for ran in (ran for ran in some if ran.n not in lost):
                 ran.capture(root / "logs", here.vault_dir, "laptop")
-                for vault in (here.vault_dir, work.vault)[: 1 + bench_pushes] if ran.n in twice else ():
-                    ran.capture(root / "logs", vault, "bench", turns=2)
+            for one, ran in ((one, ran) for one, ran in zip(also, of, strict=True) if one.late == late):
+                one.comes(root, here.vault_dir, work.vault, ran)
             append_annotations(here.annotations_dir, "laptop", words)
-            named = pushed() if some else named
+            if late and pulls:
+                pull(laptop, work, sent_some="work")
+            if late and imports and in_old:
+                update_index_of(here)
+                import_old_database(here)
+            named = pushed()
         event(f"names {len(named)}")
+        event(f"names one that nobody here can know of: {any(not one.is_known for one in named)}")
         target(float(min(len(named), 3)), label="conversations that a push names")
         refs = {session_id(ran.ref): ran.ref for ran in logs}
         for minute in range(len(logs)):  # What goes then may say something of the folder of another one.
@@ -2297,3 +2539,9 @@ def test_a_server_has_what_it_is_sent_where_it_is_here(
             append_annotations(here.annotations_dir, "laptop", lines)
             named = pushed() if lines else named
         assert all(one.project is None for one in named)
+
+        for number, part in enumerate(parts if here.vault_dir.is_dir() else ()):
+            update_index_of(here)
+            copies = captured_logs(here.index_path, here.vault_dir, here.annotations_dir, "laptop").copies
+            has, places = _index_of_a_part(here, root / f"part-{number}", part)
+            assert copies.places(has, Said.of(read_annotations(here.annotations_dir)), device="work") == places

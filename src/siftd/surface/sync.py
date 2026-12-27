@@ -5,8 +5,8 @@ one is in goes by what people say and by the repository it ran in. Where that is
 back and counted. Its tags have no say in it, and neither has the server.
 
 The server finds out by itself which project a conversation is in, by the same rule. What that goes by may be what the
-log of another one says of a folder, and that one may not go. So what the server would have in another project than it
-is in here is held back too (:class:`Going`).
+log of another one says of a folder, or another copy of this one, and that may not go. So what the server would have in
+another project than it is in here is held back too (:class:`Going`).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import socket
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import cached_property, partial
 
 from faceplate import Remainder
 from rawcask import normalize_device
@@ -32,18 +32,17 @@ from siftd.capture.exchange import (
     pull,
     source_of,
 )
-from siftd.capture.vault import primary_of, received_logs
+from siftd.capture.vault import conversation_named, primary_of, received_logs
 from siftd.config import device_name
 from siftd.ids import session_id
 from siftd.index import require_stores
-from siftd.index.projects import KNOWN, Placed, Said, Touched, place_all
+from siftd.index.projects import KNOWN, Placed, Said
 from siftd.index.query import (
     CapturedLog,
     OwnConversation,
     captured_logs,
     conversations_in,
     damaged_logs,
-    touched_files,
 )
 from siftd.keys import EVERYTHING
 from siftd.surface.erase import ErasedLog, erased_logs
@@ -77,7 +76,8 @@ class Guess:
 
 @dataclass(frozen=True)
 class Astray:
-    """A conversation that is in one project here, and in another by all that a server has."""
+    """A conversation that is in one project here, and in another by all that a server has. Or it may be in another
+    there, and nobody here can know (not ``is_known``), as the server has logs that are not here."""
 
     id: str
     title: str
@@ -85,6 +85,7 @@ class Astray:
     project_by: str | None
     folder: str | None
     there: str | None
+    is_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -219,16 +220,17 @@ class Going:
     names: Collection[str]
     device: str
     server: str
-    files_of: Callable[[Collection[str]], Mapping[str, Touched]]  # by which a project is guessed, where that is left
+    places_by: Callable[..., Mapping[str, Placed]]  # by some of the copies here: Copies.places
 
     def choice(self) -> Choice:
         """What :func:`choose` does, less the conversations that the server would have in another project than they are
         in here; with those, and with the ones that it has so already.
 
         What a person says goes with the conversation. What the log of another one says of its folder may not: that one
-        may be in another project, or its log may never go. So the rule itself is asked, with all that the server will
-        have, and again when that is less for what is held back, until all that goes is right. What the server has
-        already counts, wherever that is by now. Whatever it may say that it has, no more goes than by :func:`choose`.
+        may be in another project, or its log may never go. Nor may what another copy of the conversation says of it,
+        or siftd.db. So the rule itself is asked, with all that the server will have, and again when that is less for
+        what is held back, until all that goes is right. What the server has already counts, wherever that is by now.
+        Whatever it may say that it has, no more goes than by :func:`choose`.
         """
         held_back: dict[str, Astray] = {}
         while True:
@@ -264,27 +266,54 @@ class Going:
     def _astray(self, chosen: Chosen) -> dict[str, Astray]:
         """Of the conversations of which the server has this machine's own log, those that it has in another project
         than they are in here, once it has what is ``chosen``. In none is right for one that is here in a project that
-        the server is not to hear of."""
-        has, said = self.offer.then_there(chosen)
-        there, found = self._places_by(has, Said.of(said)), dict[str, Astray]()
-        own = (log for log in self.logs if self.offer.is_own(log.source) and (self.device, log.source) in has)
+        the server is not to hear of.
+
+        Of a log that is there in another state than here, or only there, nobody knows here what it says. A
+        conversation that another machine sent such a log of may be anywhere there, but where somebody says of itself
+        which project it is in. And what goes has to be right whether such a log says what is here, or the other copies
+        of its conversation count, or none does. What else it may say of a folder that others go by, nobody finds out
+        before a pull."""
+        then = self.offer.then_there(chosen)
+        otherwise = self._refs_of(then.otherwise)
+        elsewhere = self._refs_of(at for at in then.otherwise if not self._is_own(at))
+        said, found = Said.of(then.said), dict[str, Astray]()
+        ask = partial(self.places_by, said=said, device=self.offer.name)
+        there = [ask(then.logs)]
+        if otherwise:
+            there += [ask(then.logs - then.otherwise), ask(then.logs, without=otherwise)]
+        own = (log for log in self.logs if self._is_own(at := (self.device, log.source)) and at in then.logs)
         for ref in (ref for log in own for ref in log.refs):
-            one, project = self.conversations[ref], there[ref].project
-            if project != one.place.project and (project is not None or one.place.project in self.names):
-                here = one.place.project, one.place.by, one.facts.folder
-                found[ref] = Astray(session_id(ref), one.title, *here, project)
+            one, places = self.conversations[ref], [places[ref] for places in there if ref in places]
+            here = one.place.project
+            wrong = [at for at in places if at.project != here and (at.project is not None or here in self.names)]
+            may_be_anywhere = ref in elsewhere and ref not in said.sessions
+            if wrong or may_be_anywhere:
+                is_known = len(wrong) == len(places) and not may_be_anywhere
+                found[ref] = Astray(
+                    id=session_id(ref),
+                    title=one.title,
+                    project=here,
+                    project_by=one.place.by,
+                    folder=one.facts.folder,
+                    there=wrong[0].project if is_known else None,
+                    is_known=is_known,
+                )
         return found
 
-    def _places_by(self, has: Collection[tuple[str, str]], said: Said) -> dict[str, Placed]:
-        """The project of each conversation, by reference, as a siftd finds out by the rule that ``has`` these of the
-        logs that are here, and has heard what is ``said``."""
-        facts = {
-            session_id(ref): replace(one.facts, device=copy[0], elsewhere=False)  # there it is nobody's doubtful word
-            for ref, one in self.conversations.items()
-            if (copy := next((at for at in one.logs if at in has), None)) is not None
-        }
-        places = place_all(facts, said, self.files_of)
-        return {one.ref: places[sid] for sid, one in facts.items()}
+    def _is_own(self, at: tuple[str, str]) -> bool:
+        return at[0] == self.device and self.offer.is_own(at[1])
+
+    def _refs_of(self, logs: Iterable[tuple[str, str]]) -> set[str]:
+        """The conversations that these logs are about, also where they are not here."""
+        return {ref for at in logs for ref in (*self._about.get(at, ()), conversation_named(at[1]))}
+
+    @cached_property
+    def _about(self) -> dict[tuple[str, str], list[str]]:
+        about: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for ref, one in self.conversations.items():
+            for at in one.logs:
+                about[at].append(ref)
+        return about
 
 
 def _not_own(ctx: CallContext, ours: Store) -> dict[str, int]:
@@ -346,9 +375,8 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
     ours = own_store(ctx)
     offer, going, choice = Offer(ours, side), None, None
     if remote.push != EVERYTHING:
-        logs, conversations = captured_logs(ctx.index_path, ctx.vault_dir, ctx.annotations_dir, ours.device)
-        touched = partial(touched_files, ctx.index_path)
-        going = Going(offer, logs, conversations, remote.push, ours.device, remote.name, touched)
+        logs, conversations, copies = captured_logs(ctx.index_path, ctx.vault_dir, ctx.annotations_dir, ours.device)
+        going = Going(offer, logs, conversations, remote.push, ours.device, remote.name, copies.places)
         choice = going.choice()
     chosen, others = choice.chosen if choice else None, _under_other_names(ctx, ours, remote, side, choice)
     if dry_run:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -284,23 +284,38 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
             f"`siftd db push {done.remote} --dry-run` says which"
         )
         said.append(Remainder("not-sent", note, count))
-    if choice and choice.would_stray and isinstance(done, Pushed) and not done.dry_run:
-        count = len(choice.would_stray)
+    astray = _astray(done, choice) if choice and isinstance(done, Pushed) and not done.dry_run else ()
+    for is_there, what, those in astray:
         note = (
-            f"{_conversations(count)} not sent, as {done.remote} would not have {_it(count)} in the project that "
-            f"{'it is' if count == 1 else 'they are'} in here: that is known from conversations that do not go there. "
-            f"`siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` sends {_it(count)}"
+            f"{what}. `siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` "
+            f"{'tells it' if is_there else f'sends {_it(len(those))}'}"
         )
-        said.append(Remainder("not-sent", note, count))
-    if choice and choice.stray and isinstance(done, Pushed) and not done.dry_run:
-        count = len(choice.stray)
-        note = (
-            f"{_conversations(count)} on {done.remote} {'is' if count == 1 else 'are'} not in the project there that "
-            f"{'it is' if count == 1 else 'they are'} in here, as {done.remote} does not get what says so: "
-            f"`siftd db push {done.remote} --dry-run` says which, and `siftd project NAME ID` tells it"
-        )
-        said.append(Remainder("another-project", note, count))
+        said.append(Remainder("another-project" if is_there else "not-sent", note, len(those)))
     return said
+
+
+#: What there is to say of conversations that a server has, or would have, in another project than they are in here: by
+#: whether it has them, and whether that is known here or only may be.
+_ASTRAY = {
+    (False, True): "{not_sent}, as {remote} would not have {it} in the project that {it_is} in here: it does not get "
+    "what says so",
+    (False, False): "{not_sent}, as {remote} may not have {it} in the project that {it_is} in here: it has logs that "
+    "are not here as they are there, and `siftd db pull {remote}` gets those of other machines",
+    (True, True): "on {remote} already and not in the project there that {it_is} in here: it does not get what says so",
+    (True, False): "on {remote} already and maybe not in the project there that {it_is} in here: it has logs that are "
+    "not here as they are there, and `siftd db pull {remote}` gets those of other machines",
+}
+
+
+def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, list[Astray]]]:
+    """Those, by whether the server has them, and with what there is to say of them."""
+    not_sent = "not to be sent" if done.dry_run else "not sent"
+    for (is_there, is_known), what in _ASTRAY.items():
+        those = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
+        if count := len(those):
+            it_is = "it is" if count == 1 else "they are"
+            said = what.format(not_sent=not_sent, remote=done.remote, it=_it(count), it_is=it_is)
+            yield is_there, f"{_conversations(count)} {said}", those
 
 
 def _it(count: int) -> str:
@@ -368,7 +383,7 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         for project in choice.projects:
             lines.append(f"  {project.name}: {project.sessions:,} here")
             lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
-        lines += _said_of_each(choice, done.remote)
+        lines += _said_of_each(done, choice)
         if choice.in_none:
             are = "is" if choice.in_none == 1 else "are"
             lines.append(f"{_conversations(choice.in_none)} here {are} in no project")
@@ -388,21 +403,14 @@ def _said_of_erased(done: Pulled) -> list[str]:
     return lines
 
 
-def _said_of_each(choice: Choice, remote: str) -> list[str]:
+def _said_of_each(done: Pushed, choice: Choice) -> list[str]:
     """Those that a person can say yes to, or which project they are in, each by its title."""
     lines = _listed(
         "Not to be sent, as it is a guess that they are of these projects:",
         [(one.project, KNOWN_BY[one.project_by], one) for one in choice.guesses],
     )
-    lines += _listed(
-        f"Not to be sent, as {remote} would not have them in the project that they are in here: that is known from "
-        "conversations that do not go there:",
-        [_there(one) for one in choice.would_stray],
-    )
-    lines += _listed(
-        f"On {remote} already, and not in the project there that they are in here, as it does not get what says so:",
-        [_there(one) for one in choice.stray],
-    )
+    for _, what, those in _astray(done, choice):
+        lines += _listed(f"{what}:", [_there(one) for one in those])
     if lines:
         lines.append(
             "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
@@ -411,7 +419,8 @@ def _said_of_each(choice: Choice, remote: str) -> list[str]:
 
 
 def _there(one: Astray) -> tuple[str, str, Astray]:
-    return one.project or "in no project here", f"there in {one.there or 'none'}", one
+    there = f"there in {one.there or 'none'}" if one.is_known else "there maybe in another"
+    return one.project or "in no project here", there, one
 
 
 def _listed(what: str, found: list[tuple[str, str, Guess]] | list[tuple[str, str, Astray]]) -> list[str]:

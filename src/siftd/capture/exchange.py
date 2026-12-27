@@ -1479,6 +1479,15 @@ def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
     return Offer(ours, theirs).push(chosen)
 
 
+class Then(NamedTuple):
+    """What the other side has once it was sent something."""
+
+    logs: frozenset[tuple[str, str]]  # each by its device and its source
+    said: list[AnnotationEvent]  # of which project a thing is in
+    #: The logs of sessions of which it has something that is not here, or not all that is, or more.
+    otherwise: frozenset[tuple[str, str]]
+
+
 class Offer:
     """What this machine and the other side have of each other's, and what goes there by that. The other side is asked
     once, however often it is asked here what would go with other sessions ``chosen``.
@@ -1515,6 +1524,11 @@ class Offer:
         _note_refused(self._ours.vault, by := normalize_device(self._theirs.device), moved.refused)
         return replace(moved, left_out=(*moved.left_out, *_left_out(by, moved.refused)))
 
+    @property
+    def name(self) -> str:
+        """What the other side calls itself."""
+        return self._theirs.device
+
     def held(self, device: str) -> dict[str, Held]:
         """What the other side has of ``device``."""
         if device not in self._there:
@@ -1544,6 +1558,19 @@ class Offer:
         """The sessions of which the other side has something else than is here."""
         both = ((log, there) for log, there in self.held(self._me).items() if self._here.get(log, there) != there)
         return {primary_of(source_of(log)) for log, there in both if not self._ours.holds(self._me, log, there)}
+
+    @cached_property
+    def _otherwise(self) -> frozenset[tuple[str, str]]:
+        """The logs of sessions of which the other side does not have what is here, each by its device and source."""
+        logs = [(device, log, at) for device in self._named for log, at in self.held(device).items()]
+        those = (
+            (device, log) for device, log, at in logs if log not in _ABOUT_ALL and self._held_here(device, log) != at
+        )
+        return frozenset((device, primary_of(source_of(log))) for device, log in those)
+
+    def _held_here(self, device: str, log: str) -> Held:
+        its_own = self._here.get(log) if device == self._me else None
+        return its_own or self._ours.held_of(device, log)
 
     def _said_there(self, device: str) -> dict[str, set[bytes]]:
         if device not in self._lines_there:
@@ -1584,12 +1611,12 @@ class Offer:
         logs = ((device, log) for device in self._named for log in self.held(device) if log not in _ABOUT_ALL)
         return frozenset((device, source_of(log)) for device, log in logs)
 
-    def then_there(self, chosen: Chosen) -> tuple[frozenset[tuple[str, str]], list[AnnotationEvent]]:
-        """What the other side has once it has all that is ``chosen``, of what is here: the logs, and what is said of
-        which project a thing is in."""
+    def then_there(self, chosen: Chosen) -> Then:
+        """What the other side has once it has all that is ``chosen``."""
         words = (json.loads(line) for line in self._words_for(chosen))
         said = [AnnotationEvent.from_dict(record) for record in words if _is_of_a_project(record)]
-        return self.there | (self._captured & chosen.logs), said
+        going = self._captured & chosen.logs
+        return Then(self.there | going, said, self._otherwise - {at for at in going if at[1] not in self._apart})
 
     def parcels(
         self, chosen: Chosen | None = None, *, say: Callable[[Iterable[AnnotationEvent]], None] | None = None

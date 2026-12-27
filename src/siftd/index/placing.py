@@ -18,57 +18,73 @@ from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import parse_target, project_ref, repository_address, session_id
+from siftd.index.changes import OldPlace
 from siftd.index.projects import Facts, Placed, Said, Touched, place_all, places_over, where_it_ran
 
 _OLD_KINDS = ("legacy", "imported")
 _Line = tuple[str, str | None, str | None, str, str]  # the target, the tag or the project, when, and by whom
 
 
-def _where(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
-    """What is known of where the conversation of a row ran."""
+def _where(row: Mapping[str, Any] | sqlite3.Row, old: OldPlace) -> dict[str, Any]:
+    """What is known of where a conversation ran: by the copy whose row this is, and by what siftd.db had of it."""
     return where_it_ran(
         row["workspace_path"],
         # Of a row that was imported from siftd.db, what that said last.
-        remote=(row["old_remote"] if row["source_kind"] in _OLD_KINDS else None)
-        or row["git_remote"]
-        or row["old_remote"],
-        branch=row["branch"],
+        remote=(old.remote if row["source_kind"] in _OLD_KINDS else None) or row["git_remote"] or old.remote,
+        branch=row["said_branch"] or old.branch,
         repository=row["repository"],
     )
+
+
+def _old_place(row: Mapping[str, Any] | sqlite3.Row) -> OldPlace:
+    return OldPlace(row["old_remote"], row["old_branch"])
 
 
 def ran_in(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, str | None]:
     """Where the conversation of a row ran, as something can be said of that place: the folder, and the address of its
     repository. It is what this conversation's own log says; another one may have run there in another repository."""
-    where = _where(row)
+    where = _where(row, _old_place(row))
     return {"folder": where["folder"] or where["repository"], "repository": repository_address(where["remote"])}
 
 
-def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> dict[str, Facts]:
-    """Where each of ``account``'s conversations ran, by its id. What is read from ``siftd.db`` itself is of ``device``,
-    this machine, as it is once that is imported."""
-    rows = conn.execute(
-        "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.received, "
-        "s.workspace_path, s.git_remote, s.old_remote, s.repository, s.branch, "
+def facts_by(row: Mapping[str, Any] | sqlite3.Row, old: OldPlace, *, device: str) -> Facts:
+    """The facts of a conversation that an index has, or would have: only here are they made. Each is told by one of
+    two. ``row`` is what one copy says, the one that is read. ``old`` is what siftd.db had of where it ran, by all the
+    sources together that there are of that. So a siftd that has other copies, or fewer such sources, goes by other
+    facts, and :class:`siftd.index.query.Copies` makes those out of the same two."""
+    return Facts(
+        ref=str(row["canonical_ref"]),
+        harness=str(row["harness"]),
+        external_id=str(row["external_id"]),
+        sid=str(row["sid"]),
+        device=str(row["source_device"] or normalize_device(device)),
+        **_where(row, old),
+        old=row["source_kind"] in _OLD_KINDS,
+        elsewhere=row["received"] is not None,
+        sent_by=row["sent_by"],
+    )
+
+
+def rows_of_facts(conn: sqlite3.Connection, account: str | None) -> Iterable[sqlite3.Row]:
+    """What the index has of each of ``account``'s conversations that :func:`facts_by` goes by."""
+    return conn.execute(
+        "SELECT s.id, s.canonical_ref, s.harness, s.external_id, s.sid, s.source_kind, s.source_device, s.source_ref, "
+        "s.received, s.workspace_path, s.git_remote, s.old_remote, s.repository, s.said_branch, s.old_branch, s.title, "
         "l.parent_external_id AS sent_by FROM sessions s "
         "LEFT JOIN session_links l ON l.session_id = s.id AND l.kind = 'subagent' WHERE s.owner IS ?",
         (account,),
     )
-    here = normalize_device(device)
-    return {
-        str(row["id"]): Facts(
-            ref=str(row["canonical_ref"]),
-            harness=str(row["harness"]),
-            external_id=str(row["external_id"]),
-            sid=str(row["sid"]),
-            device=str(row["source_device"] or here),
-            **_where(row),
-            old=row["source_kind"] in _OLD_KINDS,
-            elsewhere=row["received"] is not None,
-            sent_by=row["sent_by"],
-        )
-        for row in rows
-    }
+
+
+def facts_in(rows: Iterable[sqlite3.Row], *, device: str) -> dict[str, Facts]:
+    """Where the conversations of ``rows`` ran, by their ids. What is read from ``siftd.db`` itself is of ``device``,
+    this machine, as it is once that is imported."""
+    return {str(row["id"]): facts_by(row, _old_place(row), device=device) for row in rows}
+
+
+def facts_of(conn: sqlite3.Connection, account: str | None, *, device: str) -> dict[str, Facts]:
+    """Where each of ``account``'s conversations ran, by its id."""
+    return facts_in(rows_of_facts(conn, account), device=device)
 
 
 def touched_by_each(conn: sqlite3.Connection, sids: Collection[str]) -> dict[str, list[tuple[str, bool]]]:

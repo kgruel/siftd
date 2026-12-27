@@ -2098,8 +2098,8 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commands: of a folder in a repository only another conversation says so, and that one does not go; or comes
-    only when the server has the first already; or it cannot be sent, for its text is gone. Each time the push names the
-    one that goes by it, and how to have it right there."""
+    only when the server has the first already; or it cannot be sent, for its text is gone; or another machine sent what
+    it captured of the same one. Each time the push names the one that goes by it, and how to have it right there."""
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
     siftd = functools.partial(_siftd_of, tmp_path, "laptop")
 
@@ -2132,12 +2132,12 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         assert siftd("project", "orange", moved)[0] == 0
         rc, out, err = siftd(*dry_run)
         assert rc == 0 and out.startswith("Nothing to send to hub\n") and "orange" not in out
-        assert "Not to be sent, as hub would not have them in the project that they are in here" in out
+        assert "1 conversation not to be sent, as hub would not have it in the project that it is in here" in out
         assert f"  green: 1 conversation, there in lib\n    /code/green/lib\n      {below}  about below\n" in out
         assert "`siftd project NAME ID` says it" in out
         told = json.loads(siftd(*push, "--json")[1])
         one = {"id": below, "title": "about below", "project": "green", "project_by": "repository"}
-        one |= {"folder": "/code/green/lib", "there": "lib"}
+        one |= {"folder": "/code/green/lib", "there": "lib", "is_known": True}
         assert (told["sessions"], told["held_back"]["in_another_project"], told["in_another_project"]) == (0, [one], [])
         assert "1 conversation not sent, as hub would not have it in the project that it is in here" in siftd(*push)[2]
         assert siftd("project", "green", below)[0] == 0
@@ -2148,10 +2148,8 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         assert siftd(*push)[1].startswith("Pushed 1 conversation to hub") and there()[tool] == "tool"
         capture("late", "/code/mono")
         rc, out, err = siftd(*push)
-        assert (
-            out == "Nothing new for hub\n"
-            and "1 conversation on hub is not in the project there that it is in here" in err
-        )
+        stray = "1 conversation on hub already and not in the project there that it is in here"
+        assert out == "Nothing new for hub\n" and stray in err
         assert (
             f"  mono: 1 conversation, there in tool\n    /code/mono/tool\n      {tool}  about tool\n"
             in siftd(*dry_run)[1]
@@ -2166,8 +2164,21 @@ def test_a_push_names_what_the_server_would_have_in_another_project(
         (vault.root / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst").unlink()
         rc, out, err = siftd(*push)
         assert out.startswith("Pushed 1 conversation to hub") and "left out" in err
-        assert "1 conversation on hub is not in the project there that it is in here" in err
-        assert there()[part] == "part" and kit not in there()
+        assert stray in err and there()[part] == "part" and kit not in there()
+
+        # What another machine sent of a conversation nobody can know here, until that is here too.
+        _capture_one(tmp_path, "both", "/code/tool", "about both", git=True, on="bench")
+        assert _siftd_of(tmp_path, "bench", "ingest", "--skip-capture", "--no-atlas")[0] == 0
+        assert _siftd_of(tmp_path, "bench", *push)[0] == 0
+        both = capture("both", "/code/green")
+        rc, out, err = siftd(*push)
+        assert (
+            out == "Nothing new for hub\n" and "1 conversation not sent, as hub may not have it in the project" in err
+        )
+        assert f"  green: 1 conversation, there maybe in another\n    /code/green\n      {both}" in siftd(*dry_run)[1]
+        assert there()[both] == "tool" and siftd("db", "pull", "hub")[0] == 0
+        rc, out, err = siftd(*push)
+        assert out.startswith("Pushed 1 conversation to hub") and "may not" not in err and there()[both] == "green"
 
 
 def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes(
