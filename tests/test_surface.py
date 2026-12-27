@@ -6070,6 +6070,7 @@ _WRONG_OF_HARNESSES = st.one_of(
 
 @settings(max_examples=30, deadline=None)
 @given(wrong=_WRONG_OF_HARNESSES)
+@example(wrong=("adapters.aider.enabled", float("-inf")))
 def test_what_is_wrong_in_the_config_about_a_harness_is_said_by_its_key(wrong: tuple[str, Any]) -> None:
     """Nobody's logs are taken in, or left out, on a guess: a name that is no harness, and a value of another kind, is
     an error of every command that looks for logs. The others go on, and `siftd config` refuses to write it."""
@@ -6084,7 +6085,7 @@ def test_what_is_wrong_in_the_config_about_a_harness_is_said_by_its_key(wrong: t
         store += ["--index", f"{folder}/index.db", "--legacy-db", f"{folder}/siftd.db", "--device", "laptop", *by]
         config.write_text("")
         assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
-        refused = _siftd("config", "set", key, tomlkit.item(value).as_string(), *by)
+        refused = _siftd("config", "set", *by, "--", key, tomlkit.item(value).as_string())  # `-inf` is no option
         assert refused[0] == 2 and f"{key}: " in refused[2] and config.read_text() == ""
 
         config.write_text(tomlkit.dumps(said))
