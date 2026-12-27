@@ -186,7 +186,8 @@ class Overtaken(Exception):
     it: this one may not take its place."""
 
 
-def _overtaken(**_inputs: Any) -> RebuildResult:
+def overtaken(**_inputs: Any) -> RebuildResult:
+    """For an update that is not to make the whole index where it cannot do its own part in place."""
     raise Overtaken
 
 
@@ -1259,7 +1260,7 @@ def rebuild_index(
                     leave_out=leave_out,
                     build_atlas=build_atlas,
                     survey=False,
-                    anew=_overtaken,
+                    anew=overtaken,
                     making=making,
                 )
 

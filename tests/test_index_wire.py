@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 import harnesslog
@@ -3000,6 +3000,33 @@ def test_a_server_that_makes_vectors_beside_its_updates_pays_for_no_text_twice(
     last = run()
     assert (last.sessions_indexed, last.without_vectors, last.chunks_with_vectors) == (15, 0, 15)
     assert len(_made(server)) == 15 and {*_made(server).values()} == {1}
+
+
+def test_who_makes_what_waits_leaves_a_whole_index_to_others(
+    server: EmbeddingServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So much comes in meanwhile that the index has to be made anew: on a server its update does that, and a second one
+    beside it would take as much of the disk again. This one ends, and says that some wait for the next."""
+    monkeypatch.setattr(Making, "LONG", 0.0)
+    monkeypatch.setattr(Making, "PORTION", 0.0)
+    monkeypatch.setattr("siftd.index.update.MOST_IN_PLACE", 2)
+    run, vault = _conversations(tmp_path, server, count=4), Vault(tmp_path / "vault", "bench")
+    monkeypatch.setattr("siftd.index.rebuild.rebuild_index", whole := Mock(side_effect=rebuild_index))
+    run(embed_new=False)
+
+    def push(nr: int, _asked: dict[str, Any]) -> None:
+        for late in range(3) if nr == 1 else ():
+            log, ts = tmp_path / "logs" / f"late-{late}.jsonl", f"2026-03-0{late + 1}T10:00:00Z"
+            _write_vault_cc_log(log, f"late-{late}", workspace="/work/b", topic=f"late {late}", ts=ts)
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    _fresh(server, push)
+    whole.reset_mock()
+    left = run()
+    assert (left.sessions_indexed, left.without_vectors, left.vectors_stopped, whole.call_count) == (4, 4, None, 0)
+    last = run()
+    assert (last.sessions_indexed, last.without_vectors, last.atlas_status, whole.call_count) == (7, 0, "ready", 1)
+    assert len(_made(server)) == 7 and {*_made(server).values()} == {1}
 
 
 def test_new_text_is_paid_for_and_what_was_said_before_is_not(server: EmbeddingServer, tmp_path: Path) -> None:

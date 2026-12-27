@@ -1230,7 +1230,8 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
 
     An update gives the index each portion, and takes in what is new meanwhile. When this is cut off the next run goes
     on from there; so it does after trouble, which ends this one. An index that is busy just then gets this portion with
-    the one after it.
+    the one after it. Where only a whole index made anew would do, this ends too: the run has had its own by now, so so
+    much came in since that somebody else is at it, or the next run will be. Two at once would take twice the disk.
     """
     inputs.pop("over_newer", None)
     while making is not None and making.why is None and result.without_vectors:
@@ -1241,6 +1242,8 @@ def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> Rebuil
             if making.made == made or making.why is not None:
                 raise
             continue
+        except idx_rebuild.Overtaken:
+            return result
         result = replace(result, logs_read=logs_read + result.logs_read)
         if making.stood == stood:
             break  # the portion before this one got nowhere, and nobody says why
@@ -1255,7 +1258,8 @@ def _with_a_portion(*, making: Making, **inputs: Any) -> RebuildResult:
     vectors say how far they are: the update between two portions is short."""
     making.begin(making.PORTION, in_turn=True)
     gives = _make_what_waits(inputs["index_path"], making, inputs.get("legacy_vectors"))
-    return update_index(**inputs | {"step": nobody}, survey=False, making=making, gives=gives)
+    inputs |= {"step": nobody, "on_whole": None, "anew": idx_rebuild.overtaken}
+    return update_index(**inputs, survey=False, making=making, gives=gives)
 
 
 @idx_rebuild.then_what_takes_long
