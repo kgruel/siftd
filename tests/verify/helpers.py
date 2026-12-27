@@ -353,8 +353,8 @@ def damage_store(vault_dir: Path, annotations: Path, how: str) -> Callable[[], N
         vault.erase(Address(vault.device, source), reason="gone")
         _rewrite(device / "sources" / f"{disk_name(source)}.jsonl", add=f"{SAID}\n".encode())
         return goes
-    if how == "chunks":
-        return _set_aside(vault_dir / "chunks")
+    if how in ("vault", "chunks"):
+        return _set_aside(vault_dir if how == "vault" else vault_dir / "chunks")
     if how == "no folder":
         mend = _set_aside(vault_dir)
         vault_dir.write_text(SAID)

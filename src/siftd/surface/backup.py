@@ -18,7 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,13 +30,18 @@ from siftd.capture.vault import (
     RAN_OUT,
     chunks_read,
     classify_vault_source,
+    conversation_named,
+    has_logs,
     parts_read,
     primary_of,
     received_logs,
     sync_lock,
 )
 from siftd.ids import account_folder
-from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.index import require_stores
+from siftd.index.fingerprints import UnreadableAccount, reading, scan_vault_fingerprints, with_text
+from siftd.index.rebuild import had_logs, kept_out, lost_accounts, meta_by, refs_by_log
+from siftd.legacy.rows import open_old_database
 from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
 from siftd.paths import account_dirs, is_there, list_accounts
 
@@ -79,6 +84,9 @@ class BackupResult:
     #: Folders with nothing in them any more, or that are not there, of which the backup has something: a vault, tags or
     #: the accounts. Their disk may not be mounted, so the backup does not count as whole.
     gone: tuple[Path, ...]
+    #: How many conversations the backup has though something was erased from them, as nothing in it says so: only the
+    #: index of this machine knows. The vault that said so is gone, or some of it.
+    erased: int
     own_left_out: str | None  # one line of why, where this machine's own store was not brought up to date
     accounts: tuple[str, ...]  # whose folders were brought up to date
     accounts_left_out: Mapping[str, str]  # whose were not, each with one line of why
@@ -396,6 +404,33 @@ def _claim(target: Path, sources: list[Path]) -> None:
         raise ValueError(f"{target} holds something other than a siftd backup")
 
 
+def _erased_in(target: Path, index_meta: Mapping[str, str], *, left_out: Container[str]) -> int:
+    """How many conversations the backup in ``target`` has a copy of that something was erased from, where the index
+    knows it and no vault there says so: an index made of the backup elsewhere would show what was erased. Of the stores
+    that are ``left_out`` nothing is said."""
+    known = {whose: refs for whose, refs in kept_out(index_meta).items() if refs and whose not in left_out}
+    if known and not (has_accounts := is_there(target / "accounts")):  # then all of siftd.db is the machine's own
+        known = {_OWN: set[str]().union(*known.values())}
+    if not known:
+        return 0
+    there, noted = {whose: set[str]() for whose in known}, refs_by_log(index_meta)
+    if is_there(old := target / "siftd.db"):
+        with open_old_database(old) as conversations:
+            for one in conversations.conversations():
+                for whose in (one.owners if has_accounts else ()) or (_OWN,):
+                    there.get(whose, set()).add(one.ref)
+    for whose, refs in known.items():
+        says = set[str]()
+        vault = account_dirs(target / "accounts", whose)[0] if whose else target / "vault"
+        with reading(whose, vault):
+            logs = with_text(scan_vault_fingerprints(vault, device=BACKUP_DEVICE).logs)
+        for key, log in logs.items():
+            about = noted.get(whose, {}).get(key) or [conversation_named(log.address.source)]
+            (says if log.cut else there[whose]).update(about)
+        there[whose] &= refs - says
+    return sum(map(len, there.values()))
+
+
 def in_backup(vault_dir: Path) -> bool:
     """Whether a vault is a backup's copy: of a machine's own, or of an account's."""
     folder = vault_dir.resolve().parent
@@ -409,6 +444,7 @@ def back_up(
     annotations_dir: Path,
     legacy_db: Path | None,
     accounts_dir: Path | None,
+    index_path: Path | None = None,
     verify: bool = False,
 ) -> BackupResult:
     """Bring the backup in ``target`` up to date with everything durable, while siftd keeps using it: this machine's
@@ -422,6 +458,11 @@ def back_up(
     the backup keeps what it held of it, and the result says which it is and why. Where the copy of this machine's own
     store is another's, the whole folder is, and it raises ValueError before anything is written there. Nor does a
     chunk that is missing or damaged stop anything: the result names the logs in the backup that are not whole.
+
+    What is gone here a backup tells by the copy it has. Where it has none, as in a new folder, the index at
+    ``index_path`` says so, if that was made from these stores: nothing is written then, and it raises StoresGoneError;
+    an account whose vault alone is gone is left out. For without the vault nothing in the backup says what was erased,
+    and siftd.db has it still. How many conversations are in the backup like that, the result says.
 
     That a copied chunk is still what it was, a backup tells by its size. With ``verify`` it reads every chunk that a
     log in the backup needs, those of people who are gone too, and copies the old database again.
@@ -440,10 +481,27 @@ def back_up(
         )
     given = (legacy_db, accounts_dir, *(folder for dirs in stores.values() for folder in dirs))
     _claim(target, [*(path for path in given if path is not None)])
+    index_meta = meta_by(index_path) if index_path is not None else {}
+    made_from = None
+    with contextlib.suppress(ValueError, AttributeError):  # It is not said.
+        made_from = json.loads(index_meta.get("build_stamp", "{}")).get("vault_key")
+    if made_from != str(vault_dir.resolve()) and has_logs(vault_dir):
+        index_path, index_meta = None, {}  # It is of other stores.
+    if index_path is not None:
+        require_stores(
+            index_path,
+            vault_dir=vault_dir if not has_logs(target / "vault") else None,
+            annotations_dir=annotations_dir if not is_there(target / "annotations") else None,
+            accounts_dir=accounts_dir if not is_there(target / "accounts") else None,
+            legacy_db=legacy_db if not is_there(target / "siftd.db") else None,
+        )
+    left_out = lost_accounts(had_logs(index_meta), accounts_dir)
 
-    run, left_out, kept_accounts = _Run(target), dict[str, str](), target / "accounts"
+    run, kept_accounts = _Run(target), target / "accounts"
     with _alone_in(target) as marker:
         for name, (vault, tags) in stores.items():
+            if name in left_out:
+                continue
             into = target
             if name != _OWN:
                 into = kept_accounts / account_folder(name)
@@ -482,8 +540,13 @@ def back_up(
                 copied = became == "copied"
                 if became == "empty" and kept.exists():
                     run.ahead.append(legacy_db)
+        still_there = 0
+        try:
+            still_there = _erased_in(target, index_meta, left_out=left_out)
+        except UnreadableAccount as exc:  # The copy that is damaged is of an account that is not here any more.
+            left_out[exc.account] = exc.why
         if not (
-            left_out or legacy_left_out or run.not_whole or run.gone
+            left_out or legacy_left_out or still_there or run.not_whole or run.gone
         ):  # the marker says when the backup was last whole
             os.sync()
             _mark(marker, {"v": 1, "at": format_utc_instant()})
@@ -497,6 +560,7 @@ def back_up(
         not_whole=tuple(run.not_whole),
         legacy_copied=copied,
         legacy_left_out=legacy_left_out,
+        erased=still_there,
         ahead=tuple(run.ahead),
         gone=tuple(run.gone),
         own_left_out=left_out.pop(_OWN, None),

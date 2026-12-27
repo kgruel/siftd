@@ -343,6 +343,7 @@ def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes
 @example([b"bb\n", b"dddd\n", b"bb\n", b"a\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
 @example([b"a\n", b"bb\n", b"cc\n", b"a\n", b"\n", b"cc\n"], {1, 3}, 1, "honest", "nothing", "silent", False)
 @example([b"bb\n", b"dddd\n", b"bb\n", b"cccc\n"], {1}, 0, "the next chunk", "nothing", "lying", False)
+@example([b"dddd\n", *[b"a\n"] * 3, b"dddd\n", b"a\n"], {0, 2, 5}, 0, "the next chunk", "nothing", "lying", False)
 @example(  # what stood in for it, and it itself, are both the text of other places
     [b"bb\n", b"a\n", b"bb\n", b"bb\n", b"a\n", b"bb\n", b"a\n", b"a\n", b"cc\n"],
     {0, 3, 6},
@@ -2981,24 +2982,28 @@ def test_names_go_in_again_where_nobody_has_heard_that_they_were_erased(lines: i
         machine.teardown()
 
 
-@pytest.mark.parametrize("who", ["the hub", "a new disk", "somebody else"])
+@pytest.mark.parametrize("who", ["the hub", "a new disk", "a new disk once more", "somebody else"])
 @pytest.mark.parametrize("all_of_it", [False, True])
 def test_what_was_erased_of_a_log_that_a_server_made_up_does_not_keep_the_true_one_out(
     who: str, all_of_it: bool
 ) -> None:
     """Steps that the machine above comes to once in some thousand runs. An erasure names lines, and says how long they
     are; those of the true log by that name are longer. Where all of that log comes in, the record is put right by it;
-    and so it is where another line of the log is erased, and only what is left of it comes."""
-    machine = ExchangeMachine()
+    and so it is where another line of the log is erased, and only what is left of it comes; also where whoever erased
+    the line had erased that one, of the true log, on the disk before."""
+    machine, is_new = ExchangeMachine(), who.startswith("a new disk")
     try:
         machine.begin(lines=3, importing=(), is_honest=False)
-        reader = "laptop" if who == "a new disk" else "bench"
-        machine.work_makes_up_a_log("laptop", _OPEN, None if who == "a new disk" else reader)
-        if who == "a new disk":
+        reader = "laptop" if is_new else "bench"
+        machine.work_makes_up_a_log("laptop", _OPEN, None if is_new else reader)
+        if who == "a new disk once more":
+            machine.erase_line("laptop", 2, shared=True)
+        if is_new:
             machine.lose_a_disk("laptop", work_first=True)
         elif who == "somebody else":
             machine._exchange("laptop", "hub")
-        machine.erase_line("laptop" if who == "the hub" else "hub", 2, shared=True)
+        if who != "a new disk once more":
+            machine.erase_line("laptop" if who == "the hub" else "hub", 2, shared=True)
         machine.a_second_passes()
         if all_of_it:
             machine.erase_the_conversation(reader)

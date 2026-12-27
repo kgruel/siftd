@@ -249,8 +249,8 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> Non
     mut_builder = _load_mutated_copy(
         tmp_path,
         "src/siftd/index/rebuild.py",
-        "is_erased = cref in account.erased_refs or cref in",
-        "is_erased = cref in",
+        "is_erased = cref in account.erased or",
+        "is_erased =",
         "mut_builder_erasure",
     )
     rb_mut = mut_builder.rebuild_index(

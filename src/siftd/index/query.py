@@ -110,7 +110,15 @@ from siftd.index.placing import (
 )
 from siftd.index.projects import Facts, Placed, Said, Touched, place_all, places_over
 from siftd.index.reading import LogReader
-from siftd.index.rebuild import docs_without_vectors, erased_up_to, refused_texts, tag_events
+from siftd.index.rebuild import (
+    docs_without_vectors,
+    erased_up_to,
+    had_logs,
+    kept_out,
+    left_out_in_doubt,
+    refused_texts,
+    tag_events,
+)
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version, run_folder
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
@@ -191,6 +199,9 @@ class IndexState:
     unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
     without_vectors: int = 0  # the conversations that search by meaning does not find, where it is set up
     erased_up_to: dict[str, int] | None = None  # what is gone from its pages too (rebuild.told_to_erase)
+    had_logs: frozenset[str] = frozenset()  # the accounts, also one whose vault is lost since (rebuild.had_logs)
+    #: The logs of conversations that something was erased from by no word of the vault (rebuild.left_out_in_doubt).
+    in_doubt: tuple[tuple[str, str], ...] = ()
 
 
 def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
@@ -287,6 +298,8 @@ def get_index_state(index_path: Path) -> IndexState:
                 if (space := meta.get("vectors_space"))
                 else 0,
                 erased_up_to=erased_up_to(meta),
+                had_logs=frozenset(had_logs(meta)),
+                in_doubt=tuple(left_out_in_doubt(meta)),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
@@ -1539,7 +1552,7 @@ def shares_of_old_database(
         str(over.resolve()) if over is not None else None,
     ]:
         return None
-    shares = {}
+    shares, left_there = {}, kept_out(meta)
     for account, state in states.items():
         vault = vault_dir
         if account is None or over is None:
@@ -1566,7 +1579,7 @@ def shares_of_old_database(
         shares[account] = OldShare(
             only_there=frozenset(there),
             in_vault=frozenset(in_vault - there),
-            erased=frozenset(_with_something_erased(vault, entries)),
+            erased=frozenset(_with_something_erased(vault, entries)) | left_there.get(account or "", set()),
             empty=frozenset(ref for ref, (_why, _old, kept) in state["unsaid"].items() if not kept) - in_vault,
             imported=frozenset(imported.values()),
             unread=frozenset(
