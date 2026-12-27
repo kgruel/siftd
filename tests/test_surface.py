@@ -520,7 +520,6 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
     assert found["kind"] == "store-unreadable" and SAID not in found["note"]
 
 
-@pytest.mark.skipif(not os.geteuid(), reason="nothing is locked for root")
 @pytest.mark.parametrize("what", ["laptop's logs", "tags"])
 def test_a_backup_names_the_store_that_nobody_can_look_into_and_takes_the_others(tmp_path: Path, what: str) -> None:
     """Also in a new folder, where it asks first what of all that the index was made from is gone."""
@@ -532,13 +531,13 @@ def test_a_backup_names_the_store_that_nobody_can_look_into_and_takes_the_others
     append_annotation(ctx.annotations_dir, "hub", **said)
     stores = {name: getattr(ctx, name) for name in ("vault_dir", "annotations_dir", "legacy_db", "accounts_dir")}
     idx_update.update_index(index_path=ctx.index_path, **stores, device="hub", build_atlas=False)
-    locked = ctx.annotations_dir if what == "tags" else ctx.vault_dir / "devices" / "laptop"
-    locked.chmod(0)
-    try:
-        done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
-    finally:
-        locked.chmod(0o755)
-    assert done.own_left_out is not None and str(locked) in done.own_left_out and done.accounts == ("ada",)
+    folder = ctx.annotations_dir if what == "tags" else ctx.vault_dir / "devices" / "laptop"
+    folder.rename(tmp_path / "aside")
+    folder.symlink_to(folder)  # which leads nowhere, also for root
+    done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
+    assert done.own_left_out is not None and str(folder) in done.own_left_out and done.accounts == ("ada",)
+    folder.unlink()
+    (tmp_path / "aside").rename(folder)
     done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
     assert done.own_left_out is None and not done.gone
 
