@@ -560,8 +560,8 @@ def _capture_named(
         hf, asked = _host_facts_so_far(vault, source) if not was_received else (HostFacts(), False)
         if not asked or primary_pass.reason not in ("unchanged", "held"):
             lines = vault.lines(primary_pass.address) if harness.lines else ()
-            hf = git.of_log(harness, path, lines, extracted).and_before(hf)
-        hf = replace(hf, tz=tz or (local_tz() if harness.local_time else None))
+            hf = replace(git.of_log(harness, path, lines, extracted).and_before(hf), tz=None)
+        hf = replace(hf, tz=tz or hf.tz or (local_tz() if harness.local_time else None))
     facts_doc = {
         "v": ENVELOPE_VERSION,
         "harness": harness.name,

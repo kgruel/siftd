@@ -265,13 +265,14 @@ def _has_other_names(plan: _Plan, ref: str, vault: Vault, old: OldDatabase) -> b
     return now != held and not _called(now) <= _called(held)
 
 
-def _called(rows: bytes) -> set[tuple[str, str]]:
-    """What a conversation was called: its ids in ``siftd.db``, the tags that siftd 0.17 gave it by itself, and the git
-    remote of its folder, which is what its project goes by."""
-    names: set[tuple[str, str]] = set()
+def _called(rows: bytes) -> set[tuple[str, ...]]:
+    """What a conversation was called: its ids in ``siftd.db``, the tags that siftd 0.17 gave it by itself, the git
+    remote of its folder, which is what its project goes by, and the branch."""
+    names: set[tuple[str, ...]] = set()
     for said in read_rows(rows):
         names |= {("id", said.legacy_id), *(("tag", tag) for tag in said.derived_tags)}
-        names |= {(said.legacy_id, said.git_remote)} if said.git_remote else set()
+        where = {"remote": said.git_remote, "branch": said.conversation.branch}
+        names |= {(said.legacy_id, what, name) for what, name in where.items() if name}
     return names
 
 

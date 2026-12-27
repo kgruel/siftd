@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Container, Hashable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref, session_with_agents
@@ -77,22 +77,39 @@ class Unsaid:
     kept: bool  # a person's tag was on it, so it is indexed
 
 
+class OldPlace(NamedTuple):
+    """What ``siftd.db`` had for where a conversation ran."""
+
+    remote: str | None = None
+    branch: str | None = None
+
+    def or_else(self, other: OldPlace) -> OldPlace:
+        """This, and of what it does not say what the ``other`` does."""
+        return OldPlace(self.remote or other.remote, self.branch or other.branch)
+
+
 @dataclass(frozen=True, slots=True)
 class OldNames:
     """What ``siftd.db`` knew a conversation by: the ids it had there, the tags that 0.17 put on by itself, and the git
-    remotes of its folder. They stand whichever copy of the conversation is indexed."""
+    remotes of its folder and the branches. They stand whichever copy of the conversation is indexed."""
 
     ref: str
     ids: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     #: Each with what says it: the kind of source, by how much its word is worth, and the device that imported it.
     remotes: tuple[tuple[int, str, str], ...] = ()
+    branches: tuple[tuple[int, str, str], ...] = ()
     received: bool = False  # from a server that is sent some projects only
 
-    def remote(self, device: str) -> str | None:
-        """The one that ``siftd.db`` said last, as far as was imported: names are kept up where a conversation's rows go
-        in once. Of those that several machines imported, what ``device``, this one, did comes first."""
-        return min(((kind, by != device, by, said) for kind, by, said in self.remotes), default=(None,))[-1]
+    def place(self, device: str) -> OldPlace:
+        """The remote and the branch that ``siftd.db`` said last, as far as was imported: names are kept up where a
+        conversation's rows go in once. Of those that several machines imported, what ``device``, this one, did comes
+        first."""
+
+        def last(what: tuple[tuple[int, str, str], ...]) -> str | None:
+            return min(((kind, by != device, by, said) for kind, by, said in what), default=(None,))[-1]
+
+        return OldPlace(last(self.remotes), last(self.branches))
 
 
 def join_old_names(names: Iterable[OldNames], received: Container[str] = ()) -> dict[str, OldNames]:
@@ -103,8 +120,13 @@ def join_old_names(names: Iterable[OldNames], received: Container[str] = ()) -> 
         if said.received and said.ref not in received:
             continue
         had = joined.get(said.ref, OldNames(said.ref))
-        ids, tags, remotes = {*had.ids, *said.ids}, {*had.tags, *said.tags}, {*had.remotes, *said.remotes}
-        joined[said.ref] = OldNames(said.ref, tuple(sorted(ids)), tuple(sorted(tags)), tuple(sorted(remotes)))
+        joined[said.ref] = OldNames(
+            said.ref,
+            tuple(sorted({*had.ids, *said.ids})),
+            tuple(sorted({*had.tags, *said.tags})),
+            tuple(sorted({*had.remotes, *said.remotes})),
+            tuple(sorted({*had.branches, *said.branches})),
+        )
     return joined
 
 

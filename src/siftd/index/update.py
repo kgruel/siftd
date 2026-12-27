@@ -49,6 +49,7 @@ from siftd.index._query_stats import unread_logs
 from siftd.index.changes import (
     ErasureExpansion,
     OldNames,
+    OldPlace,
     SessionRank,
     SourceEntry,
     Unsaid,
@@ -578,9 +579,10 @@ def _plan_incremental_vault(
         }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
-        noted = (prev_info[key].fingerprint for key in modified if logs[key].received is not None)
-        if any(before and not was_received(before) for before in noted):  # one that could not be read has no "before"
-            return None  # A copy in siftd.db goes before it now.
+        left = {ref for ref, (rank, _) in winners.items() if rank.received}
+        gone = (prev_info[key] for key in (*modified, *removed) if prev_info[key].fingerprint)
+        if any(not was_received(was.fingerprint) and not left.isdisjoint(was.refs) for was in gone):
+            return None  # Of what only such a server vouches for now, a copy in siftd.db goes before it.
         spoke = [(was, split_source_key(key)[1]) for key, was in prev_info.items() if not received.isdisjoint(was.refs)]
         for ref in (ref for ref in received & winners.keys() if not winners[ref][0].received):
             before = [was_received(was.fingerprint) for was, src in spoke if ref in was.refs and not beside_a_log(src)]
@@ -715,26 +717,26 @@ def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPla
     return tuple(sorted(said))
 
 
-def _old_remotes(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan) -> dict[str, str | None] | None:
-    """The git remote that each conversation of the plan had in ``siftd.db``, or None when only a full rebuild can say.
-    The index has it, but does not say whether it is from ``siftd.db`` itself, which has the first word, or from what
-    was imported."""
-    remotes: dict[str, str | None] = {}
+def _old_places(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan) -> dict[str, OldPlace] | None:
+    """The git remote and the branch that each conversation of the plan had in ``siftd.db``, or None when only a full
+    rebuild can say. The index has them, but does not say whether they are from ``siftd.db`` itself, which has the
+    first word, or from what was imported."""
+    places: dict[str, OldPlace] = {}
     here = normalize_device(account.server)
     for ref in (*(folded.canonical_ref for _, folded in plan.to_upsert), *plan.to_name):
         at = (session_id(ref, account=account.name),)
-        row = conn.execute("SELECT old_remote FROM sessions WHERE id = ?", at).fetchone()
-        had = row[0] if row is not None else None
-        now = plan.old_names[ref].remote(here) if ref in plan.old_names else None
+        row = conn.execute("SELECT old_remote, old_branch FROM sessions WHERE id = ?", at).fetchone()
+        had = OldPlace(*row) if row is not None else OldPlace()
+        now = plan.old_names[ref].place(here) if ref in plan.old_names else OldPlace()
         if row is None or not account.has_legacy:
-            remotes[ref] = now
+            places[ref] = now
         elif ref not in plan.renamed:
-            remotes[ref] = had
-        elif ref in plan.named_before and had is not None and had != now:
+            places[ref] = had
+        elif ref in plan.named_before and had.or_else(now) != now:
             return None
         else:
-            remotes[ref] = had or now
-    return remotes
+            places[ref] = had.or_else(now)
+    return places
 
 
 def _collect_phase2_ops(
@@ -942,10 +944,10 @@ def _apply_account(
     conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate, step: Step
 ) -> bool | None:
     """Carry out an account's plan, all but its projects and tags; whether a session changed. None when only a full
-    rebuild can say what git remote ``siftd.db`` had for one."""
+    rebuild can say what git remote or branch ``siftd.db`` had for one."""
     plan = account.plan
     assert plan is not None
-    if (old_remotes := _old_remotes(conn, account, plan)) is None:
+    if (old_places := _old_places(conn, account, plan)) is None:
         return None
     deletes, upserts, touched_ws = _collect_phase2_ops(conn, account, plan)
 
@@ -960,8 +962,8 @@ def _apply_account(
 
     def call(ref: str, sid: str, *, ids: Iterable[str], own_tags: Iterable[str]) -> None:
         """Have a conversation go by what ``siftd.db`` knew it by."""
-        if (remote := old_remotes[ref]) is not None:
-            conn.execute("UPDATE sessions SET old_remote = ? WHERE id = ?", (remote, sid))
+        if any(old_places[ref]):
+            conn.execute("UPDATE sessions SET old_remote = ?, old_branch = ? WHERE id = ?", (*old_places[ref], sid))
         if alias_rows := filter_aliases(((alias, sid) for alias in ids), {sid}):
             conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
         old = plan.old_names.get(ref)

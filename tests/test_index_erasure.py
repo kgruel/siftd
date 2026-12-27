@@ -505,7 +505,12 @@ def _old_rows(sid: str, old_id: str, remote: str | None, *, says: bool) -> bytes
     tables = {
         "harnesses": {"id": "h", "name": "claude_code", "source": None, "log_format": None, "display_name": None},
         "workspaces": {"id": "w", "path": "/work/x", "git_remote": remote},
-        "conversations": {**ran, "ended_at": None, "workspace_id": "w", "branch": None},
+        "conversations": {
+            **ran,
+            "ended_at": None,
+            "workspace_id": "w",
+            "branch": {"b": "fix", "c": "main"}.get(old_id),
+        },
         "events": none | said,
         "event_content": {"id": "c", "event_id": "e", "block_index": 0, "block_type": "text", "content": text},
     }
@@ -539,6 +544,13 @@ _OF_OLD_ST = st.tuples(
 @example([[_of_old("put", "new", "bench", OLD_NAMES)], [_of_old("log", "new", "hub")]], True)
 @example([[_of_old("log", "new", "hub")], [_of_old(what, "bob-shared", "hub") for what in ("put", _GAVE)]], True)
 @example([[_of_old(what, "new", "hub") for what in ("put", _GAVE)], [_of_old("put", "new", "bench", old_id="b")]], True)
+@example(  # the copy of such a server alone is left, and siftd.db's goes before that
+    [
+        [*(_of_old(what, "bob-shared", "hub") for what in ("log", _GAVE)), _of_old("log", "bob-shared", "bench")],
+        [_of_old("goes", "bob-shared", "bench")],
+    ],
+    True,
+)
 @settings(max_examples=25, deadline=None)
 def test_what_an_old_database_called_conversations_is_the_same_after_an_update_as_after_a_rebuild(
     turns: list[list[_OfOld]], beside: bool

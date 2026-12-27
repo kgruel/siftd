@@ -2,6 +2,9 @@
 the folder it ran in, and the zone that a log's local times are in.
 
 Later nobody can tell: folders go, worktrees first of all, and another machine that has the log has no such folder.
+Nor can what is so today stand for what was so when a log was written that is old by then. Git knows since when a branch
+is checked out, so of that it is asked for then. The address of the repository, and where it is, are of today: that a
+folder has been the checkout of another one meanwhile, nobody notes.
 """
 
 from __future__ import annotations
@@ -9,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 import time
 from collections.abc import Iterable, Iterator
@@ -24,8 +28,11 @@ from siftd.ids import clean_remote
 
 # As much of a log is read to find where it ran as any of them needs to say so.
 _HEAD_LINES, _HEAD_BYTES = 256, 1 << 20
-# These logs name no branch. What is checked out when one is captured stands in for that.
+# These logs name no branch. The one that was checked out when they were last written to stands in for that.
 _ASK_BRANCH = frozenset({"aider", "antigravity_cli", "vscode"})
+# What git notes of its HEAD, each with when; and how it says that it left a branch, or a commit that was on none.
+_NOTED = re.compile(r"HEAD@\{(\d+)\}\t(.*)")
+_LEFT = re.compile(r"checkout: moving from (?:[0-9a-f]{40}|[0-9a-f]{64}|(\S+)) to \S+")
 # Pi Roam's tools may run on another machine, whose folders are not here. It calls its own by this name at first.
 _THIS_MACHINE = "This device"
 # So long git may take for a folder, and so long no folder is asked about that is where one gave no answer.
@@ -97,19 +104,32 @@ def _repository_of(folder: Path) -> str | None:
     return str(at.parent if at.name.startswith(".") else at)  # A bare one is a folder itself.
 
 
-def _asked(folder: Path, *, tz: tzinfo | None, branch: bool) -> HostFacts:
+def _asked(folder: Path, *, tz: tzinfo | None) -> HostFacts:
     if not (at := _repository_of(folder)):
         return HostFacts(tz=tz, repository=at)
     remote, _ = _git(folder, "remote", "get-url", "origin")
-    checked_out = _git(folder, "symbolic-ref", "--short", "HEAD")[0] if branch else None
-    return HostFacts(clean_remote(remote) if remote else None, checked_out or None, tz, at)
+    return HostFacts(clean_remote(remote) if remote else None, None, tz, at)
 
 
-def collect_host_facts(folder: Path | None = None, *, tz: tzinfo | None = None, branch: bool = True) -> HostFacts:
+def _checked_out(folder: Path) -> list[tuple[float, str | None]]:
+    """The branches that were checked out in ``folder``, each with since when, the last one first; None for a commit
+    that is on none. It goes back as far as git's own notes do, which is some months."""
+    branch = _git(folder, "symbolic-ref", "--short", "HEAD")[0] or None
+    how = ("--no-show-signature", "--date=unix", "--format=%gd%x09%gs")
+    noted = _NOTED.findall(_git(folder, "reflog", "show", *how, "HEAD", "--")[0] or "")
+    branches: list[tuple[float, str | None]] = []
+    for when, what in noted:
+        if left := _LEFT.fullmatch(what):
+            branches.append((float(when), branch))
+            branch = left[1]
+    return [*branches, (float(noted[-1][0]), branch)] if noted else []
+
+
+def collect_host_facts(folder: Path | None = None, *, tz: tzinfo | None = None) -> HostFacts:
     """What git says of ``folder`` now, which is nothing of one that gives no answer. An address loses its credentials,
     and one that may still have some is not kept."""
     try:
-        return HostFacts(tz=tz) if folder is None else _asked(folder, tz=tz, branch=branch)
+        return HostFacts(tz=tz) if folder is None else _asked(folder, tz=tz)
     except NoAnswer:
         return HostFacts(tz=tz)
 
@@ -132,27 +152,27 @@ class Git:
     """
 
     def __init__(self, keep_s: float = math.inf) -> None:
-        self._said: dict[tuple[Path, bool], tuple[float, HostFacts]] = {}
+        self._said: dict[Path, tuple[float, HostFacts]] = {}
+        self._branches: dict[Path, list[tuple[float, str | None]]] = {}
         self._silent: dict[Path, tuple[float, subprocess.Popen[str]]] = {}
         self._keep_s = keep_s
 
-    def of(self, folder: Path | None, *, branch: bool = False) -> HostFacts:
+    def of(self, folder: Path | None) -> HostFacts:
         if folder is None:
             return HostFacts()
-        now, key = time.monotonic(), (folder, branch)
-        said = self._said.get(key)
+        now, said = time.monotonic(), self._said.get(folder)
         if said is not None and now - said[0] < self._keep_s:
             return said[1]
         known = said[1] if said is not None else HostFacts()
         if any(folder.is_relative_to(top) and self._hangs(top, now) for top in tuple(self._silent)):
             return known
         try:
-            facts = _asked(folder, tz=None, branch=branch)
+            facts = _asked(folder, tz=None)
         except NoAnswer as hangs:
             top, asked = _silent_from(folder, hangs.asked)
             self._silent[top] = (time.monotonic(), asked)
             return known
-        self._said[key] = (now, facts)
+        self._said[folder] = (now, facts)
         return facts
 
     def _hangs(self, top: Path, now: float) -> bool:
@@ -163,8 +183,22 @@ class Git:
         self, harness: Harness, path: Path, lines: Iterable[VaultLine], extracted: dict[str, object]
     ) -> HostFacts:
         """What git says of the folder that a log at ``path`` ran in, by its first ``lines`` and by what harnesslog
-        ``extracted`` beside it."""
-        return self.of(_folder_of(harness, path, lines, extracted), branch=harness.name in _ASK_BRANCH)
+        ``extracted`` beside it; and which branch was checked out there when the file was last written to, if the log
+        names none."""
+        folder = _folder_of(harness, path, lines, extracted)
+        facts = self.of(folder)
+        if folder is None or not facts.repository or harness.name not in _ASK_BRANCH:
+            return facts
+        return replace(facts, branch=self._branch_at(folder, path))
+
+    def _branch_at(self, folder: Path, log: Path) -> str | None:
+        try:
+            if folder not in self._branches:
+                self._branches[folder] = _checked_out(folder)
+            written = log.stat().st_mtime
+        except (NoAnswer, OSError):
+            return None
+        return next((branch for since, branch in self._branches[folder] if since <= written), None)
 
 
 def _folder_of(harness: Harness, path: Path, lines: Iterable[VaultLine], extracted: dict[str, object]) -> Path | None:

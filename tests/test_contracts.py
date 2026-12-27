@@ -545,7 +545,7 @@ _RENAMED_ST = st.builds(
     target=_SESSION_ST | _PROJECT_ST.map(project_ref),
     **_SAID_ST,
 )
-_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST | _RENAMED_ST
+_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST | _RENAMED_ST | _PLACING_ST.map(AnnotationEvent.without_the_name)
 _NON_STR_ST = st.none() | st.integers() | st.booleans() | st.lists(st.integers(), min_size=1)
 
 
@@ -555,8 +555,8 @@ def test_annotation_event_round_trips_through_its_canonical_json_line(ev: Annota
     record = ev.to_dict()
     if ev.tag is not None:
         what = {"edge": annotation_edge_ref(ev.target, ev.tag), "tag": ev.tag}
-    else:  # What takes a project back names none.
-        what = {"edge": placement_edge_ref(ev.target), "project": None if ev.state == "absent" else ev.project}
+    else:
+        what = {"edge": placement_edge_ref(ev.target), "project": ev.project}
     assert record == {
         **what,
         **({"was": ev.was} if ev.was is not None else {}),
@@ -592,7 +592,9 @@ def test_annotation_record_rejects_each_malformed_field(ev: AnnotationEvent, fie
     record: dict[str, object] = dict(ev.to_dict())
     field = {"tag": "project", "project": "tag"}.get(field, field) if field not in record else field
     missing = {k: v for k, v in record.items() if k != field}
-    no_text = data.draw(_NON_STR_ST.filter(lambda value: value is not record[field]))
+    no_text = data.draw(
+        _NON_STR_ST.filter(lambda value: value is not record[field] and (value, field) != (None, "project"))
+    )
     for bad in (missing, {**record, field: data.draw(_BAD_FIELD_ST[field])}, {**record, field: no_text}):
         with pytest.raises(ValueError):
             AnnotationEvent.from_dict(bad)
@@ -600,12 +602,12 @@ def test_annotation_record_rejects_each_malformed_field(ev: AnnotationEvent, fie
     with pytest.raises(ValueError):
         AnnotationEvent.from_dict({**record, "edge": wrong_edge})
     assert AnnotationEvent.from_dict({k: v for k, v in record.items() if k != "edge"}) == ev
-    # A line says one thing: of a tag or of a project, and it names a project unless it takes one back.
+    # A line says one thing: of a tag or of a project, and one that takes a project back names none.
     other = {"project": "api"} if ev.tag is not None else {"tag": "pin"}
     with pytest.raises(ValueError):
         AnnotationEvent.from_dict({k: v for k, v in {**record, **other}.items() if k != "edge"})
     if ev.tag is None or ev.was is not None:
-        turned = {**record, "state": "absent" if ev.state == "present" else "present"}
+        turned = {**record, **({"project": "api"} if ev.tag is None else {}), "state": "absent"}
         with pytest.raises(ValueError):
             AnnotationEvent.from_dict(turned)
     # Only a tag that is on now had another name before, which is a tag too.

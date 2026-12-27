@@ -2049,7 +2049,8 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
     )
     for name in ("source_kind", "source_device", "source_ref", "cache_key", "erased_lines"):
         assert cat[name] == _opt(kw, name)
-    assert cat["branch"] == ((conv.branch or _opt(kw, "fallback_branch") or "").strip() or None)
+    said_branch = (conv.branch or _opt(kw, "fallback_branch") or "").strip() or None
+    assert (cat["said_branch"], cat["old_branch"]) == (said_branch, None)
 
     raw_ws = (conv.workspace_path or "").strip()
     ws = normalize_workspace_path(raw_ws) if raw_ws else None
@@ -3005,7 +3006,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 14
+    assert FOLD_VERSION == 15
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3285,6 +3286,9 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
     assert all((a, sid) in aliases for a, sid in alias_pairs if sid in valid_ids)
 
 
+_OLD_NAMES = ("ids", "tags", "remotes", "branches")
+
+
 @given(
     names=st.lists(
         st.builds(
@@ -3293,6 +3297,7 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
             st.lists(st.sampled_from(["01A", "01B", "01C"]), max_size=2).map(tuple),
             st.lists(st.sampled_from(["siftd:derivative", "x"]), max_size=2).map(tuple),
             st.lists(st.sampled_from([(0, "hub", "git@host:a"), (1, "bench", "git@host:b")]), max_size=2).map(tuple),
+            st.lists(st.sampled_from([(0, "hub", "main"), (1, "bench", "fix")]), max_size=2).map(tuple),
             st.booleans(),
         ),
         max_size=5,
@@ -3311,7 +3316,7 @@ def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(
         of_it = [said for said in heard if said.ref == ref]
         assert all_of_it == OldNames(
             ref,
-            *(tuple(sorted({one for s in of_it for one in getattr(s, what)})) for what in ("ids", "tags", "remotes")),
+            *(tuple(sorted({one for s in of_it for one in getattr(s, what)})) for what in _OLD_NAMES),
         )
     assert join_old_names([*data.draw(st.permutations(names)), *joined.values()], received) == joined
 
@@ -3864,13 +3869,17 @@ _FOLDERS = (
     ("/home/ada/code/.worktrees/siftd/ui-flow", None, True, "siftd"),
     ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, True, "siftd"),
     ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, True, "siftd"),
-    # A folder in a repository is the repository; one with a remote of another name keeps its own.
+    # A folder in a repository is the repository; one with a remote of another name keeps its own, if git found it.
     ("/home/ada/code/loops/meta/notes", "git@host:org/loops.git", None, "loops"),
     ("/home/ada/code/loops/apps", None, None, "loops"),
     ("/home/ada/code/pile", "host/org/bpile", None, "pile"),
     ("/home/ada/code/pile/src/lib", None, None, "pile"),
     ("/home/ada/code/pile/.claude/worktrees/x", "host/org/bpile", None, "pile"),
     ("/home/ada/.subtask/workspaces/-home-ada-code-pile--2/src", "host/org/bpile", None, "pile"),
+    # What was gone when git was asked goes with the repository at that address, and else by the address.
+    ("/home/ada/code/pile-fix", "https://host/org/bpile.git", True, "pile"),
+    ("/home/ada/code/pile-fix/src", None, None, "pile"),
+    ("/home/ada/code/tools-old", "host/org/tools", True, "tools"),
     # Worktrees a repository keeps in itself, and the same place beside projects.
     ("/home/ada/code/lab", "host/org/lab", None, "lab"),
     ("/home/ada/code/lab/.worktrees/spike", None, None, "lab"),
@@ -3914,6 +3923,10 @@ _FOLDERS_BY_NAME = (
 )
 
 
+#: Where git said that a repository is.
+_FOUND = ("/home/ada/code/pile", "/home/ada")
+
+
 def _ran(folder: str | None, remote: str | None = None, branch: bool | None = None, **more: Any) -> Facts:
     name = more.pop("name", folder)
     ref = session_ref("claude_code", str(name).replace("/", "."))
@@ -3937,7 +3950,8 @@ def test_a_project_is_called_by_its_own_name(
 ) -> None:
     """Whatever order the logs come in and whatever else the archive holds; and the name can be searched for: it is
     in the path, or in the remote."""
-    ran = [_ran(folder, remote, branch) for folder, remote, branch, _ in order]
+    found = {folder: folder for folder in _FOUND}
+    ran = [_ran(folder, remote, branch, repository=found.get(folder)) for folder, remote, branch, _ in order]
     placed = _placed([*ran, *map(_ran, others), _ran("/home/ada/letters", branch=False, name="none-there")])
     assert {one.folder: placed[one.ref].project for one in ran} == {folder: name for folder, _, _, name in order}
     known = {placed[_ran(folder).ref].by for folder, _, _, _ in _FOLDERS}
@@ -4023,6 +4037,44 @@ def test_a_folder_goes_by_what_siftd_db_says_of_it_as_a_guess() -> None:
     assert _placed([there, here], [rule])[here.ref] == Placed("work", "folder", folder_ref("/mnt/api"))
     other = _ran("/v/api", branch=True, device="bench")  # Of two projects it cannot be said which.
     assert _placed([there, other, here], [rule])[here.ref] == Placed("api", "folder", folder_ref("/mnt/api"))
+
+
+@given(
+    homes=st.sets(st.sampled_from(["/c/fork", "/d/fork", "/c/tool", "/tmp/copy"])),
+    ruled=st.sampled_from([None, "/c", "/c/gone"]),
+    order=st.randoms(use_true_random=False),
+)
+def test_what_ran_in_a_folder_that_is_gone_goes_with_the_repository_at_its_address(
+    homes: set[str], ruled: str | None, order: Any
+) -> None:
+    """As that is called where git found it, if that is one name, and not where things do not stay; else as the address
+    is. That is so of a worktree, of what ran nobody knows where, and of what is in siftd.db alone."""
+    address, stay = "host/org/tool", homes - {"/tmp/copy"}
+    names = {at.rpartition("/")[2] for at in stay}
+    called, at = names.pop() if len(names) == 1 else "tool", stay.pop() if len(stay) == 1 else None
+    gone = [_ran("/c/gone", address, name="gone"), _ran(None, address, name="nowhere")]
+    gone.append(_ran("/c/gone", address, old=True, name="old"))
+    lines = [AnnotationEvent.placing(folder_ref(ruled), "work", at="2026-12-09T12:00:00Z", by="ada")] if ruled else []
+    ran = [*gone, *(_ran(home, f"git@{address.replace('/', ':', 1)}.git", repository=home) for home in homes)]
+    order.shuffle(ran)
+    placed = _placed(ran, lines)
+    for one in gone:
+        rule = _covering(one.folder, [ruled]) or _covering(at, [ruled]) if ruled else None
+        there = folder_ref(at or "/c/gone") if at or one is gone[0] else repository_ref(address)
+        expected = Placed("work", "place", folder_ref(rule)) if rule else Placed(called, "repository", there)
+        assert placed[one.ref] == expected
+
+
+def test_of_a_folder_that_was_the_checkout_of_two_it_is_a_guess_which() -> None:
+    """Where a log does not say, and the two are in two projects; they may be one that has moved to another address."""
+    ran = [_ran("/w/api", f"host/{who}/api", name=who) for who in ("ada", "eve")]
+    silent, eves = _ran("/w/api", name="silent"), {"at": "2026-12-09T12:00:00Z", "by": "ada"}
+    rule = AnnotationEvent.placing(repository_ref("host/eve"), "eve's", **eves)
+    folder = AnnotationEvent.placing(folder_ref("/w"), "work", **eves)
+    for order in (ran, ran[::-1]):
+        assert _placed([*order, silent])[silent.ref] == Placed("api", "repository", folder_ref("/w/api"))
+        assert _placed([*order, silent], [rule])[silent.ref].by == "folder"
+        assert _placed([*order, silent], [rule, folder])[silent.ref] == Placed("work", "place", folder.target)
 
 
 def test_what_git_says_of_a_folder_holds_for_whatever_ran_there() -> None:
@@ -4111,7 +4163,8 @@ _WAYS = (
     ("/srv/tool.git", {"repository": "/srv/tool.git"}, "tool", "/srv/tool.git", None),
     ("/c/own/src", {"repository": "/c/own"}, "own", "/c/own", None),
     ("/c/lib/src", {"remote": "https://host/org/lib/"}, "lib", "/c/lib", None),
-    ("/c/fork", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
+    ("/c/fork", {"remote": "host/org/upstream", "repository": "/c/fork"}, "fork", "/c/fork", None),
+    ("/c/gone", {"remote": "host/org/upstream"}, "upstream", "/c/gone", None),
     ("/c/fork/.claude/worktrees/w", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
     ("/c/lone/.claude/worktrees/w", _BRANCH, "lone", "/c/lone", None),
     ("/c/fork/.worktrees/w", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
@@ -4155,7 +4208,8 @@ def _goes_by_the_nearest_rule(
     at = at or folder
     address = address or (said["remote"].removeprefix("https://").rstrip("/") if "remote" in said else None)
     ran = {"asked": _ran(folder, name="asked", **said), "silent": _ran(folder, name="silent")}
-    ran |= {path: _ran(path, branch=True) for path in ("/c/fork", "/c/x-y/z", "/c/x/y/z")}
+    ran |= {path: _ran(path, branch=True) for path in ("/c/x-y/z", "/c/x/y/z")}
+    ran["/c/fork"] = _ran("/c/fork", repository="/c/fork")
     ran["/c/plain"] = _ran("/c/plain")
     if "repository" in said:
         ran |= {"root": _ran(at, name="root"), "bare": _ran(folder, name="bare", repository=at)}

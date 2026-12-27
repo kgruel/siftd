@@ -2716,10 +2716,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if ids or places:
             told = say_project(**who, project=project, conversations=ids, places=places)
             assert {one["id"] for one in told["conversations"]} == set(ids) and told["indexed"]
-            # Each takes back what was said before, in a line of its own: who is not told the project hears that.
-            lines = read_device_log(self.here.ann_dir / f"{SERVER}.jsonl")[-told["changed"] * (1 + bool(project)) :]
-            taken_back = {(line.target, line.at) for line in lines if line.project is None}
-            assert not told["changed"] or {(line.target, line.at) for line in lines} == taken_back
+            if told["changed"]:
+                lines = read_device_log(self.here.ann_dir / f"{SERVER}.jsonl")[-told["changed"] :]
+                assert {(line.project, line.state) for line in lines} == {(project, "present" if project else "absent")}
             if project is not None:
                 assert {(one["project"], one["project_by"]) for one in told["conversations"]} <= {(project, "said")}
             if ahead is not None:
