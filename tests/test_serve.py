@@ -2583,7 +2583,7 @@ def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
 
     def refresher(update: str = "", **how: Any) -> Refresher:
         commands = [[sys.executable, "-c", code] for code in (update, survey)]
-        return Refresher(commands[0], survey=commands[1], quiet=0.01, **how)
+        return Refresher(commands[0], rest=commands[1], quiet=0.01, **how)
 
     async def until(what: str) -> None:
         with anyio.fail_after(20):

@@ -6,9 +6,9 @@ taken by the next. An update that fails, because the index is busy say, is tried
 one busy for long (:mod:`siftd.index.reading`); one that does not end for whatever other reason is ended, and what it
 has embedded by then the next one need not.
 
-A new survey of the atlas takes longer than all the rest and changes nothing that is found or shown of a conversation.
-So it is no part of an update, but a second process (:func:`siftd.index.update.make_due_survey`), beside whatever
-update comes next.
+The vectors of a whole archive take hours, and a new survey of the atlas longer than the rest of an update. Meanwhile
+what came in is listed and found by words. So neither is part of an update, but of a second process, an ingest that
+does what an update left (:func:`siftd.index.update.go_on`), beside whatever update comes next.
 
 This machine's logs are taken in by a clock: a third process captures them, and then an update is asked for, as for a
 push. So no push waits for the logs, and an erasure for none but those of its conversation. The clock starts anew when
@@ -38,7 +38,7 @@ _log = logging.getLogger("siftd.serve")
 # The three things it runs: its name, what the log says of it when it fails, and when it goes well after that.
 _CAPTURE = "capture", "this machine's logs were not taken in", "this machine's logs are taken in again"
 _UPDATE = "ingest", "the index was not updated", "the index is updated again"
-_SURVEY = "survey", "the atlas was not surveyed", "the atlas is surveyed again"
+_REST = "ingest", "the vectors were not all made, or the atlas not drawn", "vectors and atlas are made again"
 # The same trouble has another path at each try, where it is met by a file made for the time being.
 _PATH = re.compile(r"\S*/\S*")
 
@@ -52,9 +52,9 @@ class Refresher:
     ``capture`` is run first of all, and again ``every`` so many seconds after the update that follows it; never, with
     0. With it there is no other update ``at_start``: a first index would be made twice.
 
-    ``survey`` is run after each update that went well, one at a time, with as many seconds of its own. Neither an
-    update nor whoever waits for one waits for it. It has nothing to do unless an update found a survey due; one that
-    fails is made after the next update.
+    ``rest`` is run after each update that went well, one at a time, with as many seconds of its own, and does what
+    takes long. Neither an update nor whoever waits for one waits for it. What it does not get done, as when nobody
+    answers who makes the vectors, the one after the next update does.
 
     What fails is said once in the log and not at each try, and so is that it goes well again."""
 
@@ -62,7 +62,7 @@ class Refresher:
         self,
         command: Sequence[str],
         *,
-        survey: Sequence[str] = (),
+        rest: Sequence[str] = (),
         capture: Sequence[str] = (),
         every: float = 0.0,
         at_start: bool = False,
@@ -72,7 +72,7 @@ class Refresher:
         limit: float = 12 * 3600.0,
         to_stop: float = 10.0,
     ) -> None:
-        self._command, self._survey, self._quiet, self._patience = tuple(command), tuple(survey), quiet, patience
+        self._command, self._rest, self._quiet, self._patience = tuple(command), tuple(rest), quiet, patience
         self._capture, self._every = tuple(capture), every
         self._again, self._limit, self._to_stop = again, limit, to_stop
         self._pushed, self._hurry, self._went_well = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -109,8 +109,8 @@ class Refresher:
     @contextlib.asynccontextmanager
     async def running(self, _app: Any) -> AsyncIterator[None]:
         """While the server runs, so does this. An update that is under way when the server stops is stopped too, and
-        leaves the index as it was; so does a survey."""
-        tasks = [asyncio.create_task(run) for run in (self._run(), self._run_surveys(), self._run_clock())]
+        leaves the index as it was. What takes long is stopped too, and keeps what it has got done."""
+        tasks = [asyncio.create_task(run) for run in (self._run(), self._run_rest(), self._run_clock())]
         try:
             yield
         finally:
@@ -142,11 +142,11 @@ class Refresher:
                 self._went_well.set()
             wait = None if went_well else min(2 * wait if wait else soonest, latest)
 
-    async def _run_surveys(self) -> None:
-        while self._survey:
+    async def _run_rest(self) -> None:
+        while self._rest:
             await self._went_well.wait()
-            self._went_well.clear()  # an update that goes well from now on may find one due that this one leaves out
-            await self._does(self._survey, _SURVEY)
+            self._went_well.clear()  # an update that goes well from now on may leave something to the next one
+            await self._does(self._rest, _REST)
 
     async def _run_clock(self) -> None:
         while self._every:

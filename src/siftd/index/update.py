@@ -34,7 +34,7 @@ from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
-from siftd.index._atlas import ATLAS_PROJECTS, load_prior_atlas, make_due_survey, projects_digest
+from siftd.index._atlas import ATLAS_PROJECTS, drawn_of_all, load_prior_atlas, make_due_survey, projects_digest
 from siftd.index._db import (
     IndexBusyError,
     IndexUnavailableError,
@@ -104,13 +104,13 @@ from siftd.index.reading import LogReader
 from siftd.index.rebuild import (
     RebuildResult,
     StoreDirs,
-    and_before,
     count_not_recognized,
     desired_tags,
     docs_without_vectors,
     finalize_meta_and_vectors,
     meta_of,
     refused_texts,
+    some_wait,
     store_dirs,
     tag_events,
     take_over_vectors,
@@ -418,8 +418,8 @@ def _fast_noop_result(
                     if meta.get(ATLAS_PROJECTS) != projects_digest(ro):
                         return None
                     row = ro.execute("SELECT status FROM atlas_cache WHERE key = 'default'").fetchone()
-                    if row is None:
-                        return None  # an index without its atlas lacks that
+                    if row is None or not (some_wait(ro, making) or drawn_of_all(ro, store.space)):
+                        return None  # an index without its atlas lacks that, or without some that have vectors now
                     atlas_status = str(row[0])
             of_vectors = told_of_vectors(making, ro)
         finally:
@@ -674,17 +674,18 @@ def _make_for_plan(index_path: Path, making: Making, plan: _IncPlan) -> None:
         finally:
             ro.close()
     texts = [ch.text for folded in winning_folded for ch in folded.search_chunks]
-    making.expect(texts)
+    making.expect([texts])
     making.make(texts)
 
 
 def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None) -> bool:
-    """Have vectors made for what the index has none of, before the lock is taken; those that ``old_vectors``, the
+    """Have vectors made for what the index has none of, until ``making`` is over; those that ``old_vectors``, the
     ``embeddings.db`` of siftd 0.17, holds are taken from there. Whether there is something now for the index to take
     in: also what an earlier run had made, before it was cut off."""
-    gained = False
+    gained, refused = False, making.newly_refused
     with contextlib.closing(idx_schema.open_index_ro(index_path)) as ro:
         docs = docs_without_vectors(ro, making.store.space, making.refused)
+        making.stood = making.made, docs
         if docs and old_vectors is not None and old_vectors.is_file():
             take_over_vectors(ro, making, old_vectors)
 
@@ -694,14 +695,15 @@ def _make_what_waits(index_path: Path, making: Making, old_vectors: Path | None)
             rows = "SELECT doc, text FROM searchidx_chunks WHERE doc IN (SELECT value FROM json_each(?))"
             return [(doc, text) for doc, text in ro.execute(rows, ids).fetchall()]
 
-        for some in itertools.batched(docs, 64):
-            making.expect(text for _, text in texts_of(some))
+        making.expect((text for _, text in texts_of(some)) for some in itertools.batched(docs, 64))
         for some in itertools.batched(docs, 64):
             said = texts_of(some)
             making.make(text for _, text in said)
             lacks = set(making.store.missing(text for _, text in said))
             gained |= not {doc for doc, _ in said} <= {doc for doc, text in said if text in lacks}
-    return gained or making.newly_refused > 0  # which the index notes
+            if making.over:
+                break
+    return gained or making.newly_refused > refused  # which the index notes
 
 
 def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, ref: str) -> tuple[str, ...]:
@@ -1018,14 +1020,6 @@ def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -
     return bool(sids)
 
 
-def _give_vectors(conn: sqlite3.Connection, search_idx: SearchIndex, store: VectorStore | None) -> bool:
-    """Give the conversations the vectors that ``store`` has of them; whether one got some that had none."""
-    if store is None or not (waiting := len(docs_without_vectors(conn, store.space))):
-        return False
-    search_idx.embed_missing(store, max_texts=0)
-    return len(docs_without_vectors(conn, store.space)) < waiting
-
-
 def _apply_phase2_incremental(
     conn: sqlite3.Connection,
     *,
@@ -1057,10 +1051,13 @@ def _apply_phase2_incremental(
     records = {inc_state_key(account.name): account.record for account in accounts}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
     store = VectorStore(vectors_dir, embedder) if vectors_dir is not None and embedder is not None else None
-    redraw = _give_vectors(conn, search_idx, store) or sessions_changed
+    if store is not None:  # which gives each text the vector it has for it, and has none made: that was done before
+        search_idx.embed_missing(store, max_texts=0)
+    redraw = sessions_changed
     if build_atlas and store is not None and not redraw:
         drawn_by = conn.execute("SELECT value FROM index_meta WHERE key = ?", (ATLAS_PROJECTS,)).fetchone()
         redraw = drawn_by is None or drawn_by[0] != projects_digest(conn)
+        redraw |= not (some_wait(conn, making) or drawn_of_all(conn, store.space))
     prior_atlas = load_prior_atlas(conn) if build_atlas and redraw and store is not None else None
     sessions_indexed, from_vault, from_legacy, chunks_with_vectors, atlas_status = finalize_meta_and_vectors(
         conn,
@@ -1221,6 +1218,42 @@ def _open_accounts(
     return accounts
 
 
+def go_on(result: RebuildResult, making: Making | None, **inputs: Any) -> RebuildResult:
+    """Do what a run, whose ``result`` and ``inputs`` these are, has left for when its index stands: have the vectors
+    made that it lacks, a portion at a time, and then a new survey of the atlas where one is due.
+
+    An update gives the index each portion, and takes in what is new meanwhile. When this is cut off the next run goes
+    on from there; so it does after trouble, which ends this one. An index that is busy just then gets this portion with
+    the one after it.
+    """
+    inputs.pop("over_newer", None)
+    while making is not None and making.why is None and result.without_vectors:
+        made, stood, logs_read = making.made, making.stood, result.logs_read
+        try:
+            result = _with_a_portion(making=making, **inputs)
+        except IndexBusyError:
+            if making.made == made or making.why is not None:
+                raise
+            continue
+        result = replace(result, logs_read=logs_read + result.logs_read)
+        if making.stood == stood:
+            break  # the portion before this one got nowhere, and nobody says why
+    if inputs.get("vectors_dir") is None or inputs.get("embedder") is None or not inputs.get("build_atlas", True):
+        return result
+    inputs.get("step", nobody)("drawing the atlas", 0, 0)
+    return replace(result, atlas_status=make_due_survey(inputs["index_path"]) or result.atlas_status)
+
+
+@idx_rebuild.forgets_what_was_erased
+def _with_a_portion(*, making: Making, **inputs: Any) -> RebuildResult:
+    """Have a portion of the vectors made that the index lacks, and the index brought up to date with that. Only the
+    vectors say how far they are: the update between two portions is short."""
+    making.begin(making.PORTION)
+    gives = _make_what_waits(inputs["index_path"], making, inputs.get("legacy_vectors"))
+    return update_index(**inputs | {"step": nobody}, survey=False, making=making, gives=gives)
+
+
+@idx_rebuild.then_what_takes_long
 @idx_rebuild.forgets_what_was_erased
 @without_unreadable_accounts
 @_begun_anew_where_it_moved_on
@@ -1242,6 +1275,8 @@ def update_index(
     on_whole: Callable[[WholeReason], None] | None = None,
     stands_at: Path | None = None,
     anew: Callable[..., RebuildResult] | None = None,
+    making: Making | None = None,
+    gives: bool = False,
     may_begin_anew: bool = False,
     step: Step = nobody,
 ) -> RebuildResult:
@@ -1251,12 +1286,15 @@ def update_index(
     Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`. Nor does it
     where a newer siftd made the index in its own form: :class:`NewerIndexError`.
 
-    Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
-    is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
-    update that makes it.
+    What is new is there to list and to search by words when others can read the index again, and by meaning, unless it
+    is so much that its vectors take long. ``survey``: go on after that with what takes long (:func:`go_on`): these
+    vectors, hours for a whole archive, and a new survey of the atlas where one is due, over a minute at 20,000
+    conversations; or leave them to the next update that does, and the survey also to :func:`make_due_survey`.
 
     Without ``embed_new`` no text is embedded: what is new is found by its words alone, until a run embeds what waits.
     So it is where vectors cannot be had, and ``vectors_stopped`` says why. The index is nobody's while they are made.
+    ``making`` makes them and counts them, for all that belongs to one run; with ``gives`` the store has some now that
+    the index lacks. Neither is the caller's to say.
 
     ``on_whole``: told, before a rebuild begins, why there is one where only this can say (:data:`WholeReason`).
 
@@ -1284,14 +1322,10 @@ def update_index(
             device=device,
             leave_out=left_out,
             build_atlas=build_atlas,
+            survey=False,
+            making=making,
             step=step,
         )
-
-    def _with_due_survey(result: RebuildResult) -> RebuildResult:
-        if not (survey and build_atlas) or vectors_dir is None or embedder is None:
-            return result
-        step("drawing the atlas", 0, 0)
-        return replace(result, atlas_status=make_due_survey(index_path) or result.atlas_status)
 
     left_out = dict(leave_out or {})
     accounts_as_named = accounts_dir
@@ -1348,7 +1382,7 @@ def update_index(
         state["sources"] = with_retries_due(state["sources"], today)
 
     # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
-    # sources, pre-embed.
+    # sources, embed what they say where that is soon done.
     vault_as_of = last_kept(vault_dir)
     try:
         accounts = _open_accounts(
@@ -1363,15 +1397,14 @@ def update_index(
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
     db_id = hashlib.sha256(str((stands_at or index_path).resolve()).encode("utf-8")).hexdigest()
     leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
-    making: Making | None = None
-    if embed_new and vectors_dir is not None and embedder is not None:
-        making = Making(VectorStore(vectors_dir, embedder), refused=refused_texts(meta0), step=step)
+    if making is not None:
+        making.refused |= refused_texts(meta0)
     stands = (
         meta0.get("db_id") == db_id
         and not leaving
         and all(account.stands() and not account.new for account in accounts)
     )
-    if stands and not (making is not None and _make_what_waits(index_path, making, legacy_vectors)):
+    if stands and not gives:
         noop = _fast_noop_result(
             index_path,
             accounts,
@@ -1382,7 +1415,7 @@ def update_index(
             build_atlas=build_atlas,
         )
         if noop is not None:
-            return _with_due_survey(noop)
+            return noop
 
     to_read = [key for account in accounts for key in account.to_read()]
     pricing = PricingTable(pricing_entries)
@@ -1400,8 +1433,7 @@ def update_index(
             account.plan = None  # A rebuild is not to hold what was read as well.
         return _fallback()
     if making is not None:
-        if not stands:
-            _make_what_waits(index_path, making, legacy_vectors)
+        making.begin(making.LONG)
         for account in accounts:
             assert account.plan is not None
             _make_for_plan(index_path, making, account.plan)
@@ -1428,5 +1460,5 @@ def update_index(
             raise
         result = None
     if result is None:
-        return and_before(_fallback(), making)
-    return _with_due_survey(replace(result, logs_read=len(to_read)))
+        return _fallback()
+    return replace(result, logs_read=len(to_read))

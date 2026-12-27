@@ -20,7 +20,8 @@ import sys
 import tempfile
 import textwrap
 import threading
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, tzinfo
@@ -31,6 +32,7 @@ from unittest.mock import patch
 import platmap
 import pytest
 from faceplate import Unavailable
+from ftsvec import EmbedderUnavailable, VectorStore
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from hypothesis import example, given, settings
@@ -44,6 +46,7 @@ from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import FOLD_VERSION, NewerIndexError, reading
 from siftd.index import schema as idx_schema
+from siftd.index.embedder import Making
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
@@ -70,6 +73,7 @@ from siftd.index.schema import (
     refuse_early,
 )
 from siftd.index.tagmut import apply_tag_mutation, say_project
+from siftd.index.tags import TagFilter
 from siftd.index.update import make_due_survey, require_stores, update_index
 from siftd.legacy.reader import (
     LegacySession,
@@ -1975,6 +1979,232 @@ def test_an_atlas_that_cannot_be_read_is_being_drawn_until_it_is(tmp_path: Path)
     assert (shown["points"]["ids"], shown["unplaced"]) == ([], {"count": 0, "ids": []})
     rebuild_index(index_path=oracle, **where)
     assert_indexes_equal(idx, oracle)
+
+
+class _WhileMade(DeterministicHashEmbedder):
+    """Makes vectors for a ``batch`` of texts at a time, once ``meanwhile`` has seen what the world is like. When it is
+    ``down``, it fails."""
+
+    batch = 1
+
+    def __init__(self, meanwhile: Callable[[], None]) -> None:
+        self.meanwhile, self.down, self.failed, self.made = meanwhile, False, 0, Counter[str]()
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> Any:
+        self.meanwhile()
+        if self.down:
+            self.failed += 1
+            raise EmbedderUnavailable("nobody answers")
+        self.made.update(texts)
+        return super().embed(texts, role)
+
+
+_MEANWHILE = (
+    *("nothing", "said", "erased", "erased at once", "tagged", "another run", "a server's update"),
+    *("a rebuild", "down", "cut"),
+)
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    first=st.lists(st.integers(1, 3), min_size=1, max_size=4),
+    make=st.sampled_from(["rebuild", "update", "update of an index without"]),
+    happens=st.lists(st.sampled_from(_MEANWHILE), max_size=9),
+    batch=st.sampled_from([1, 2]),  # a conversation has two texts for each exchange
+)
+@example(first=[1, 1, 1, 1], make="rebuild", happens=[], batch=2)
+@example(first=[1, 1, 1, 1], make="rebuild", happens=["nothing", "nothing", "down"], batch=1)
+@example(first=[1, 3, 2, 1], make="rebuild", happens=["nothing", "erased at once", "erased", "said"], batch=1)
+@example(
+    first=[1, 1, 2, 1],
+    make="update",
+    happens=["erased at once", "another run", *4 * ["nothing"], "said", "cut"],
+    batch=1,
+)
+@example(first=[1, 1], make="update", happens=["another run"] * 4, batch=1)
+@example(
+    first=[2],
+    make="update of an index without",
+    happens=["another run", "said", *3 * ["a server's update"], "said"],
+    batch=1,
+)
+@example(
+    first=[3, 3],
+    make="update of an index without",
+    happens=["nothing", "another run", *2 * ["tagged", "nothing"], "said", "nothing", "a server's update"],
+    batch=1,
+)
+def test_what_was_read_is_there_before_its_vectors_and_the_end_is_the_same(
+    first: list[int], make: str, happens: list[str], batch: int
+) -> None:
+    """Where one request is long already: at the second, the index lists all that there was and finds it by its words,
+    and what comes in meanwhile two later, once it has got a vector itself. In the end each text has its vector, which
+    was asked for once, but what was erased has none. What is cut off, or fails, the next run finishes, and nobody asks
+    again before that. The atlas is surveyed once, of all of them."""
+    with tempfile.TemporaryDirectory(prefix="siftd_while_") as tmp, patch.multiple(Making, LONG=0.0, PORTION=0.0):
+        root = Path(tmp)
+        idx, rebuilt, vault = root / "index.db", root / "rebuilt.db", Vault(root / "vault", "laptop")
+        there, gone, tagged, before = dict[str, str](), dict[str, str](), set[str](), list[set[str]]()
+        named, todo, texts, at_once = itertools.count(), iter(()), dict[str, set[str]](), set[str]()
+
+        def say(exchanges: int) -> None:
+            sid = f"c{next(named)}"
+            said = f"{sid}zero {'and more ' * 100}"
+            log = _write_cc_session(root / f"{sid}.jsonl", sid, said, "2026-04-02T10:00:00Z")
+            lines = log.read_text()
+            for nr in range(1, exchanges):
+                lines += log.read_text().replace(f"{sid}zero", f"{sid}nr{nr}").replace("-u0", f"-u{nr}").replace(
+                    "-a0", f"-a{nr}").replace("-m0", f"-m{nr}")  # fmt: skip
+            log.write_text(lines)
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+            there[sid] = session_id(session_ref("claude_code", sid))
+
+        def shown() -> set[str]:
+            with contextlib.closing(open_index_ro(idx)) as conn:
+                for doc, text in conn.execute(
+                    "SELECT d.doc, c.text FROM searchidx_docs d JOIN searchidx_chunks c ON c.doc = d.ord"
+                ):
+                    texts.setdefault(doc, set()).add(text)
+            listed = {row["id"] for row in list_conversations(idx, n=0)["conversations"]}
+            for sid, cid in there.items():
+                found = {hit["conversation_id"] for hit in search_index(idx, f"{sid}zero", mode="fts")["results"]}
+                assert found == ({cid} if cid in listed else set())
+            return listed
+
+        def look() -> None:
+            before.append({*there.values()})
+            if len(before) > 2:  # with what there was at first
+                assert before[max(0, len(before) - 4)] - {*gone.values()} <= shown()
+
+        def go_on(what: str, _done: int, _of: int) -> None:
+            if what != "making vectors":
+                return
+            happened = "nothing" if embedder.down else next(todo, "nothing")
+            sid = next(iter(there), None)
+            if happened == "said":
+                say(2)
+            elif happened.startswith("erased") and sid:
+                assert not idx.exists() or shown()  # and so it notes what the texts are
+                erase_source(vault, Address("laptop", f"claude_code/{sid}"))
+                gone[sid] = there.pop(sid)
+                if happened == "erased at once":  # as a server does it, and says so to whoever erased it
+                    update_index(index_path=idx, **where, survey=False)
+                    assert gone[sid] not in shown()
+                    at_once.add(gone[sid])
+            elif happened == "tagged" and sid and idx.exists() and there[sid] in shown():
+                apply_tag_mutation(
+                    index_path=idx, annotations_dir=where["annotations_dir"], device="laptop", actor="ada",
+                    action="apply", tags=["seen"], entity_id=there[sid],
+                )  # fmt: skip
+                tagged.add(there[sid])
+            elif happened in ("another run", "a rebuild"):
+                run = update_index if happened == "another run" else rebuild_index
+                assert not run(index_path=idx, **where).without_vectors
+                assert {*there.values()} == shown()
+            elif happened == "a server's update":
+                update_index(index_path=idx, **where, survey=False)
+                assert {*there.values()} == shown()
+            elif happened == "down":
+                embedder.down = True
+            elif happened == "cut":
+                raise KeyboardInterrupt
+
+        embedder = _WhileMade(look)
+        embedder.batch = batch
+        where = {
+            "vault_dir": vault.root,
+            "annotations_dir": root / "annotations",
+            "vectors_dir": root / "vectors",
+            "embedder": embedder,
+        }
+        for exchanges in first:
+            say(exchanges)
+        if make == "update of an index without":
+            rebuild_index(index_path=idx, **where, embed_new=False)
+        before.append({*there.values()})
+        todo = iter(happens)
+        try:
+            with patch("platmap.surveys", side_effect=platmap.surveys) as surveys:
+                done = (rebuild_index if make == "rebuild" else update_index)(index_path=idx, **where, step=go_on)
+        except KeyboardInterrupt:
+            pass
+        else:
+            assert (done.without_vectors > 0) <= (done.vectors_stopped is not None) == embedder.failed
+            assert done.atlas_status == ("empty" if not done.chunks_with_vectors else "ready")
+            assert happens or [len(asked.args[0].ids) for asked in surveys.call_args_list] == [len(first)]
+        assert embedder.failed <= embedder.down  # once, and only the first time that it was asked
+        store = VectorStore(where["vectors_dir"], embedder)
+        for text in set[str]().union(*(texts.get(cid, set()) for cid in at_once)):
+            assert store.missing([text]), "somebody was told that this is gone"
+        embedder.down, before[:] = False, []
+        done = update_index(index_path=idx, **where)
+        assert (done.vectors_stopped, done.without_vectors) == (None, 0)
+        assert shown() == {*there.values()}
+        kept = set[str]().union(*(texts[cid] for cid in there.values()))
+        erased = set[str]().union(*(texts.get(cid, set()) for cid in gone.values())) - kept
+        assert {embedder.made[text] for text in kept} <= {1}
+        assert (store.missing(kept), {*store.missing(erased)}) == ([], erased)
+        assert {row["id"] for row in list_conversations(idx, n=0, tags=TagFilter(("seen",)))["conversations"]} == {
+            cid for cid in tagged if cid in there.values()
+        }
+        shutil.copyfile(idx, rebuilt)
+        rebuild_index(index_path=rebuilt, **where)
+        assert_indexes_equal(idx, rebuilt)
+        assert {*get_atlas(idx)["points"]["ids"]} == {*there.values()}
+
+
+def test_a_few_new_texts_have_their_vectors_before_anybody_sees_them(tmp_path: Path) -> None:
+    """What takes less than a minute goes into the index as one, as nearly every ingest does."""
+    idx, seen = tmp_path / "index.db", list[int]()
+    say, where = _atlas_corpus(tmp_path)
+    listed = lambda: get_stats(idx)["counts"]["conversations"] if idx.exists() else 0  # noqa: E731
+    where["embedder"] = _WhileMade(lambda: seen.append(listed()))
+    for first, more in ((0, 3), (3, 2)):
+        for i in range(more):
+            say(f"at-{first}-{i}")
+        done = update_index(index_path=idx, **where)
+        assert (done.sessions_indexed, done.without_vectors, seen) == (first + more, 0, [first] * more)
+        seen.clear()
+
+
+def test_somebody_who_reads_for_long_does_not_end_the_making_of_vectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index gets a portion that it was too busy for with the next one; only after the last does the run fail."""
+    monkeypatch.setattr(Making, "PORTION", 0.0)
+    real_open_rw = open_index_rw
+
+    def impatient(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connection:
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        conn.execute("PRAGMA busy_timeout = 20")
+        return conn
+
+    monkeypatch.setattr("siftd.index.schema.open_index_rw", impatient)
+    idx = tmp_path / "index.db"
+    say, where = _atlas_corpus(tmp_path)
+    where["embedder"] = embedder = _WhileMade(lambda: None)
+    for i in range(5):
+        say(f"first-{i}")
+    rebuild_index(index_path=idx, **where, embed_new=False)
+    with contextlib.closing(open_index_ro(idx)) as reader:
+        without = []
+
+        def step(what: str, done: int, _of: int) -> None:
+            if what == "making vectors":
+                if reader.in_transaction:
+                    reader.rollback()
+                without.append(get_index_state(idx).without_vectors)
+                if done in (1, 2, 4):
+                    reader.execute("BEGIN")
+                    reader.execute("SELECT 1 FROM sessions").fetchall()
+
+        with pytest.raises(IndexBusyError):
+            update_index(index_path=idx, **where, step=step)
+        assert without == [5, 4, 4, 4, 1]
+        reader.rollback()
+    done = update_index(index_path=idx, **where)
+    assert (done.without_vectors, done.vectors_embedded, done.atlas_status) == (0, 0, "ready")
+    assert {*embedder.made.values()} == {1}
 
 
 def test_kept_vectors_belong_to_the_conversations_that_have_them_now(tmp_path: Path) -> None:
