@@ -28,7 +28,18 @@ from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse
 from siftd.index.changes import split_source_key
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
-from siftd.index.rebuild import StoreDirs, look_over, lost_accounts, may_be_left, store_dirs, told_to_erase
+from siftd.index.rebuild import (
+    StoreDirs,
+    had_logs,
+    in_doubt,
+    kept_out,
+    look_over,
+    lost_accounts,
+    may_be_left,
+    noted_logs,
+    store_dirs,
+    told_to_erase,
+)
 from siftd.index.stamp import WholeReason
 from siftd.keys import misread
 from siftd.paths import account_dirs, config_file, is_there, list_accounts, pricing_override_file
@@ -119,7 +130,7 @@ def unsure_copies(account: str | None, unsure: Iterable[Address], vault_dir: Pat
         yield Remainder(kind="erasure-unsure", note=f"{note}: `{command}` erases all of this one too")
 
 
-def _erase_command(at: Address, vault_dir: Path | None) -> str:
+def _erase_command(at: Address | str, vault_dir: Path | None) -> str:
     """What does away with a log, in ``vault_dir`` if that is not this machine's own."""
     return shlex.join(["siftd", "erase", str(at), *(["--vault", str(vault_dir)] if vault_dir is not None else [])])
 
@@ -135,9 +146,9 @@ def not_recognized(records: int) -> Remainder:
     return Remainder(kind="not-recognized", note=note, count=records)
 
 
-def _named(what: Sequence[str]) -> str:
-    more = f" and {len(what) - _EXAMPLES:,} more" if len(what) > _EXAMPLES else ""
-    return ", ".join(what[:_EXAMPLES]) + more
+def _named(what: Sequence[str], at_most: int = _EXAMPLES) -> str:
+    more = f" and {len(what) - at_most:,} more" if len(what) > at_most else ""
+    return ", ".join(what[:at_most]) + more
 
 
 def unread(logs: Sequence[UnreadLog]) -> Remainder:
@@ -252,15 +263,13 @@ def examine(
     else:
         if index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
-    findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
+    findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, index_path, server=device)
     if (waiting := index.without_vectors) and _makes_vectors(config_path):
         note = f"{counted(waiting, 'conversation')} cannot be found by meaning yet, only by words"
         note += ": `siftd ingest --embed` has the vectors made, or says what is in the way"
         findings.append(Remainder(kind="no-vectors", note=note))
     if (may_hold := _erased_in_index(index, vault_dir, accounts_dir)) is not None:
         findings.append(Remainder(kind="erased-in-index", note=may_hold))
-    if index.in_doubt:
-        findings.append(_in_doubt(index.in_doubt, index_path, accounts_dir))
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said
@@ -328,22 +337,28 @@ def _unread_log(log: UnreadLog, vault_dir: Path, accounts_dir: Path | None) -> d
     return entry if why != entry["why"] else {**entry, "erase": _erase_command(log.at, of_account)}
 
 
-def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, server: str) -> Iterator[Remainder]:
+def _stores(
+    index: IndexState, own: StoreDirs, accounts_dir: Path | None, index_path: Path, *, server: str
+) -> Iterator[Remainder]:
     """What is to be said of this machine's own store, of each account's by itself, and of folders that are none's."""
     accounts, unknown = list_accounts(accounts_dir) if accounts_dir is not None else ([], [])
-    lost = lost_accounts(index.had_logs, accounts_dir)
+    lost, kept = lost_accounts(had_logs(index.meta), accounts_dir), kept_out(index.meta)
     for account, why in lost.items():
         yield _unreadable(account, why, still_there=account in (index.accounts or ()))
     for account in (None, *(account for account in accounts if account not in lost)):
         dirs = store_dirs(account, own=own, accounts_dir=accounts_dir)
         try:
-            look_over(account or _OWN, dirs, server=server)
+            logs = look_over(account or _OWN, dirs, server=server).logs
             found = [*_missing_parts(account, dirs.vault, index), *_erased_copies(account, dirs.vault)]
             newer = lines_of_other_kinds(dirs.annotations) if dirs.annotations is not None else {}
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
             continue
         yield from found
+        if (known := kept.get(account or "")) and (
+            again := in_doubt(known, noted_logs(index.meta, account or ""), logs).logs
+        ):
+            yield _left_out_again(account, [str(Address(*split_source_key(key))) for key in again], dirs, index_path)
         if newer:
             yield _of_a_newer_siftd(account, newer)
         if account is not None and index.accounts is not None and account not in index.accounts:
@@ -352,16 +367,24 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
     yield from map(no_account, unknown)
 
 
-def _in_doubt(logs: Sequence[tuple[str, str]], index_path: Path, accounts_dir: Path | None) -> Remainder:
-    what = "1 log has a conversation that is" if len(logs) == 1 else f"{len(logs):,} logs have conversations that are"
-    vaults = {whose: account_dirs(accounts_dir, whose)[0] for whose, _ in logs if whose and accounts_dir is not None}
-    again = [f"`{_erase_command(Address(*split_source_key(key)), vaults.get(whose))}`" for whose, key in logs]
+def _left_out_again(account: str | None, logs: Sequence[str], dirs: StoreDirs, index_path: Path) -> Remainder:
     note = (
-        f"{what} left out of the index: something of it was erased, and the vault does not say so any more, as after "
-        f"it was put back from an older backup. To erase such a log again: {_named(again)}. To have what they say in "
-        f"the index all the same, delete {index_path} and run `siftd rebuild`"
+        f"{f'{account}: ' if account else ''}left out of the index: {counted(len(logs), 'log')}, "
+        f"{erased_before(logs, dirs.vault if account else None)}. To have in the index what they say all the same, "
+        f"delete {index_path} and run `siftd rebuild`"
     )
-    return Remainder(kind="erased-before", note=note, count=len(logs), ids=tuple(again))
+    return Remainder(kind="erased-before", note=note, count=len(logs), ids=tuple(logs))
+
+
+def erased_before(logs: Sequence[str], vault_dir: Path | None = None, *, at_most: int = _EXAMPLES) -> str:
+    """Why ``logs``, by their addresses, are kept back, which a vault has again since something was erased from them,
+    and what a person can do, with ``at_most`` so many commands. ``vault_dir`` is that of an account."""
+    it = "it" if len(logs) == 1 else "them"
+    return (
+        f"as something was erased from {it} and the vault does not say so: some of the vault was lost, or an older "
+        f"backup of it was put back. Put back the one that says so, or erase {it} again: "
+        f"{_named([f'`{_erase_command(log, vault_dir)}`' for log in logs], at_most)}"
+    )
 
 
 def _erased_in_index(index: IndexState, vault_dir: Path, accounts_dir: Path | None) -> str | None:

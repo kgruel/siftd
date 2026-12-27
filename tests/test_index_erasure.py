@@ -26,24 +26,38 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
 from ftsvec import VectorStore
+from harnesslog import Harness
 from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from rawcask import Address, Span, Vault, VaultError
+from rawcask import Address, Reader, Span, Vault, VaultError
 from rawcask.address import disk_name
+from test_capture_vault import log_of_each_harness
 from test_index_oracle import OPENS, assert_indexes_equal
 from test_legacy import write_old_vectors
 from verify.helpers import ConceptStubEmbedder, EmbeddingServer, RoamSession, build_rich_v16_db
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
-from siftd.capture.vault import note_received
-from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, canonical_sid, imported_source, session_id, session_ref
+from siftd.capture.exchange import Diverged, Store
+from siftd.capture.vault import conversation_named, note_received, primary_of
+from siftd.ids import (
+    OLD_KINDS,
+    OLD_MORE,
+    OLD_NAMES,
+    OLD_ROWS,
+    canonical_sid,
+    imported_source,
+    parse_session_ref,
+    session_id,
+    session_ref,
+)
 from siftd.index import StoresGoneError, require_stores
 from siftd.index.embedder import EmbedderSettings, Making, RemoteEmbedder
 from siftd.index.query import (
@@ -57,12 +71,16 @@ from siftd.index.rebuild import KEPT_OUT, RebuildResult, rebuild_index, told_to_
 from siftd.index.schema import index_write_lock, open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
+from siftd.keys import EVERYTHING
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs, index_lock_path
 from siftd.surface.backup import MARKER, back_up
+from siftd.surface.erase import erase_conversation
 from siftd.surface.importing import import_old_database
 from siftd.surface.ops import CallContext
+from siftd.surface.remote import Remote
+from siftd.surface.sync import push_to
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1107,6 +1125,7 @@ def test_a_rebuild_without_the_vault_learns_from_any_index_what_was_erased(tmp_p
         assert len(refs) > 1 and session_ref("claude_code", "bob-shared") not in refs
 
 
+_AT = "2026-04-02T10:00:00Z"
 #: A store that may not be there for a while, or a part of one.
 _PLACES = [
     *("accounts", "accounts/ada", "siftd.db"),
@@ -1122,17 +1141,21 @@ _PLACES = [
 _STEPS = [
     *("erase", "erase", "erase", "erase a line", "import", "all is back", "all is back"),
     *("update", "update", "update", "rebuild", "rebuild", "rebuild", "back up", "back up anew"),
+    *("push all", "push all anew", "push all anew", "push some", "push some anew"),
+    *("an older vault", "an older accounts/ada/vault"),
 ]
 
 
-def _old_database_of(path: Path, said: Mapping[str, Sequence[str]], owners: Mapping[str, str]) -> None:
-    """A siftd.db with these conversations of Claude Code, a question and an answer in turn."""
-    at = "2026-04-02T10:00:00Z"
+def _old_database_of(
+    path: Path, said: Mapping[str, Sequence[str]], owners: Mapping[str, str], harness: str = "claude_code"
+) -> None:
+    """A siftd.db with these conversations, a question and an answer in turn."""
+    at = _AT
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         conn.executescript(f"PRAGMA synchronous = OFF; {(FIXTURES / 'schemas' / 'v16.sql').read_text()}")
-        conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h', 'claude_code', 'anthropic')")
+        conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h', ?, 'x')", (harness,))
         for sid, texts in said.items():
-            conv = (f"old-{sid}", f"claude_code::{sid}", "h", at)
+            conv = (f"old-{sid}", f"{harness}::{sid}", "h", at)
             conn.execute(
                 "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, ?, ?)", conv
             )
@@ -1162,11 +1185,14 @@ def _old_database_of(path: Path, said: Mapping[str, Sequence[str]], owners: Mapp
 @example(["erase", "erase", "accounts/ada/vault", "update", "back up anew", "rebuild", "all is back"])
 @example(["back up", "erase", "erase", "erase a line", "accounts", "rebuild", "back up", "back up anew"])
 @example(["back up", "erase a line", "vault/devices/laptop", "back up", "update", "rebuild", "back up"])
+@example(["erase", "erase a line", "vault/devices/laptop", "update", "push all anew", "push some anew", "all is back"])
+@example(["push all", "erase", "import", "an older vault", "push all", "push all anew", "rebuild", "push some anew"])
 def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: list[str]) -> None:
     """siftd.db has all that the logs say, and more. A store, or a part of one, goes at any time and is back at another,
-    as a disk that is not mounted. What was erased is not shown meanwhile, nor sent, nor in the store of vectors; nor
-    is it in what an index shows that is made on another machine of a backup that calls itself whole. Once all is back,
-    so is everything else."""
+    as a disk that is not mounted; or it is put back as it was at first. What was erased is not shown meanwhile, nor in
+    the store of vectors, nor sent to whoever makes these; nor is it in what an index shows that is made elsewhere of a
+    backup that calls itself whole, or of what a server is sent, whichever it is to get. A push names what it holds back
+    for that, and holds back nothing else. Once all is back, so is everything else."""
     with tempfile.TemporaryDirectory(prefix="siftd_gone_") as tmp:
         root, away, erased, sent = Path(tmp), list[tuple[Path, Path]](), set[str](), set[str]()
         accounts, index, old, tags = root / "accounts", root / "index.db", root / "siftd.db", root / "tags"
@@ -1189,6 +1215,9 @@ def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: li
         stores: dict[str, Any] = {"vault_dir": root / "vault", "accounts_dir": accounts, "annotations_dir": tags}
         stores |= {"legacy_db": old}
         where = {**stores, "index_path": index, "vectors_dir": root / "vectors", "device": "laptop"}
+        ctx, on_servers = CallContext(**where, config_path=root / "none.toml"), dict[Path, set[str]]()
+        in_p = (AnnotationEvent.placing(session_ref("claude_code", sid), "p", at=_AT, by="ada") for sid in said)
+        append_annotations(tags, "laptop", in_p)
 
         class Listens(ConceptStubEmbedder):
             def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
@@ -1203,9 +1232,33 @@ def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: li
             with contextlib.closing(open_index_ro(index)) as conn:
                 return {text for (text,) in conn.execute("SELECT text FROM searchidx_chunks")}
 
+        def push(what: str) -> None:
+            server = root / f"server {len(on_servers) if what.endswith('anew') else ''}"
+            work, had = Store(server / "vault", server / "tags", "work"), on_servers.get(server, set())
+            to_get = EVERYTHING if what.startswith("push all") else ("p",)
+            done = push_to(ctx, Remote("work", "https://work.example", to_get, {}, "[auth]"), work)
+            rebuild_index(index_path=(cold := root / "cold.db"), vault_dir=work.vault, build_atlas=False)
+            on_servers[server] = has = says(texts_in(cold))
+            cold.unlink()
+            assert not (has - had) & erased
+            here, held_back = Reader(root / "vault"), {one.log for one in done.erased_before}
+            for at in (at for at in here.sources(device="laptop") if at.source == primary_of(at.source)):
+                (sid,) = (sid for sid in said if conversation_named(at.source) == session_ref("claude_code", sid))
+                is_said = not erased.isdisjoint(said[sid]) and bool(here.generation(at).erased)
+                if at.source.startswith(OLD_NAMES):
+                    assert str(at) not in held_back
+                elif not erased.isdisjoint(said[sid]) and not is_said:
+                    assert str(at) in held_back
+                else:
+                    not_read = done.left_out or (done.choice is not None and done.choice.unread)
+                    assert str(at) not in held_back and (not_read or has >= {*said[sid]} - erased)
+
         def run(what: str) -> None:
-            if what == "import":
-                import_old_database(CallContext(**where, config_path=root / "none.toml"))
+            if what.startswith("push"):
+                push(what)
+            elif what == "import":
+                if accounts.is_dir():  # or it would take in what is ada's as this machine's own
+                    import_old_database(ctx)
             elif what.startswith("back up"):
                 target = root / f"backup {len(list(root.glob('backup *'))) if what.endswith('anew') else ''}"
                 was = _whole_at(target)
@@ -1232,18 +1285,25 @@ def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: li
 
         run("update")
         every = texts_in(index)
+        for vault in ("vault", "accounts/ada/vault"):
+            shutil.copytree(root / vault, root / "older" / vault)
         for step in steps:
             if step in _PLACES:
                 if (root / step).exists():
                     away.append((root / step, root / f"away {len(away)}"))
                     os.rename(*away[-1])
+            elif step.startswith("an older"):
+                if (vault := root / step.removeprefix("an older ")).exists():
+                    away.append((vault, root / f"away {len(away)}"))
+                    os.rename(*away[-1])
+                    shutil.copytree(root / "older" / vault.relative_to(root), vault)
             elif step == "all is back":
                 come_back()
             elif not step.startswith("erase"):
                 try:
                     run(step)
-                except (StoresGoneError, ValueError, VaultError, OSError):
-                    assert away or step == "import"
+                except (StoresGoneError, ValueError, VaultError, OSError) as exc:  # a server may have more by now
+                    assert away or step == "import" or (step.startswith("push") and isinstance(exc, Diverged))
             elif logs and not away:
                 vault, source, sid = logs.pop(0)
                 at = Address(vault.device, source, *((1, 2) if step == "erase a line" else ()))
@@ -1257,6 +1317,73 @@ def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: li
         come_back()
         run("update")
         assert says(texts_in(index)) == says(every) - erased
+
+
+@pytest.mark.parametrize(
+    ("harness", "what"),
+    [pytest.param(harness, "all", id=harness.name) for harness in HARNESSES]
+    + [pytest.param(pi_roam.HARNESS, "an agent's", id="an agent of pi_roam")],
+)
+def test_a_log_that_was_erased_and_is_taken_in_anew_goes_nowhere(tmp_path: Path, harness: Harness, what: str) -> None:
+    """Whichever harness wrote it, also one that keeps several conversations in a file, of which the vault does not say
+    which they were; and also before the index has read it. What siftd.db has of them stays out as well."""
+    log, inputs = log_of_each_harness(tmp_path / "logs")[harness.name]
+    vault, old = Vault(tmp_path / "vault", "laptop"), tmp_path / "siftd.db"
+    ctx = CallContext(tmp_path / "index.db", vault.root, tmp_path / "tags", tmp_path / "vectors", old, device="laptop")
+    capture_source(vault, CLAUDE, _log_of(tmp_path, "another"), force=True)
+
+    def take_in(name: str | None = None) -> str:
+        facts = HostFacts(None, None, inputs.get("tz", ZoneInfo("UTC")))
+        return capture_source(vault, harness, log, source_id=name, host_facts=facts, force=True).source
+
+    def listed(make: Callable[..., RebuildResult] = update_index) -> set[str]:
+        make(index_path=ctx.index_path, vault_dir=vault.root, legacy_db=old, device="laptop", build_atlas=False)
+        with contextlib.closing(open_index_ro(ctx.index_path)) as conn:
+            return {ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions")}
+
+    def pushes_all_but(*held_back: str) -> bool:
+        """To a new server, whether that is to get everything or by name the project that all is in."""
+        for n, to_get in enumerate((EVERYTHING, ("p",))):
+            work = Store(tmp_path / f"{len(list(tmp_path.iterdir()))}-{n}", tmp_path / f"tags-{n}", "work")
+            done = push_to(ctx, Remote("work", "https://work.example", to_get, {}, "[auth]"), work)
+            here, there = (
+                {at.source for at in Reader(root).sources() if at.source == primary_of(at.source)}
+                if (root / "vault.json").exists()
+                else set[str]()
+                for root in (vault.root, work.vault)
+            )
+            assert there.isdisjoint(held_back)
+            if done.choice is None:
+                assert there == here - {*held_back}
+            else:
+                assert "claude_code/another" in there or done.choice.unread
+            assert [one.log for one in done.erased_before] == [str(Address("laptop", source)) for source in held_back]
+        return True
+
+    source, others = take_in(), {session_ref("claude_code", "another")}
+    refs = listed() - others
+    in_p = [AnnotationEvent.placing(ref, "p", at=_AT, by="ada") for ref in sorted(refs | others)]
+    append_annotations(ctx.annotations_dir, "laptop", in_p)
+    _old_database_of(old, {parse_session_ref(ref)[1]: ["said before"] for ref in refs}, {}, harness.name)
+    assert listed() == refs | others and pushes_all_but()
+    gone = refs if what == "all" else {max(refs, key=len)}
+    if what == "all":
+        erase_source(vault, Address("laptop", source), reason="for good")
+    else:
+        erase_conversation(
+            session_id(*gone), index_path=ctx.index_path, vault_dir=vault.root, accounts_dir=None, device="laptop"
+        )
+    assert listed() == (refs | others) - gone and pushes_all_but()
+
+    (device := vault.root / "devices" / "laptop").rename(tmp_path / "away")
+    assert not listed(rebuild_index)
+    take_in(), capture_source(vault, CLAUDE, tmp_path / "another.jsonl", force=True)
+    assert pushes_all_but(source) and listed().isdisjoint(gone) and pushes_all_but(source)
+    moved = take_in("moved")  # which nobody can tell by its name
+    assert listed().isdisjoint(gone) and pushes_all_but(*sorted((source, moved)))
+    shutil.rmtree(device)
+    (tmp_path / "away").rename(device)
+    assert listed() == (refs | others) - gone and pushes_all_but()
 
 
 def _whole_at(backup: Path) -> str | None:

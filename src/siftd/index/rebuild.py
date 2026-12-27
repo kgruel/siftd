@@ -37,7 +37,7 @@ from ftsvec.keys import chunk_key
 from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
-from siftd.capture.vault import erasures_told, has_logs, last_kept
+from siftd.capture.vault import conversation_named, erasures_told, has_logs, last_kept
 from siftd.config import device_name
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref, tag_from_old
 from siftd.index import schema as idx_schema
@@ -58,8 +58,10 @@ from siftd.index.changes import (
     OldNames,
     OldPlace,
     SessionRank,
+    SourceEntry,
     Unsaid,
     count_unsaid,
+    decode_source_entry,
     encode_inc_state,
     expand_erasures,
     filter_aliases,
@@ -74,6 +76,7 @@ from siftd.index.changes import (
 )
 from siftd.index.embedder import EmbedderConfigError, ErasedMeanwhile, Making
 from siftd.index.fingerprints import (
+    Log,
     UnreadableAccount,
     VaultScan,
     compute_build_stamp,
@@ -82,6 +85,7 @@ from siftd.index.fingerprints import (
     scan_account,
     scan_vault_fingerprints,
     something_erased,
+    went_with,
     with_text,
 )
 from siftd.index.folds import FoldedSession
@@ -261,14 +265,16 @@ def may_be_left(noted: Mapping[str, int], told: Mapping[str, int]) -> bool:
 KEPT_OUT, HAD_LOGS = "kept_out", "had_logs"
 
 
-def kept_out(meta: Mapping[str, str]) -> dict[str, set[str]]:
+def kept_out(meta: Mapping[str, str], *, over_accounts: bool = True) -> dict[str, set[str]]:
     """The conversations that something was erased from, by all that the index with this ``index_meta`` and those before
-    it knew, by whose they are (as in :func:`told_to_erase`). Where a vault does not say so any more, as one that is not
-    there, no copy of such a one is taken in: not siftd.db's, nor what the vault has of it, for that may be captured
-    anew."""
+    it knew, by whose they are (as in :func:`told_to_erase`); not ``over_accounts``, all are the machine's own, as what
+    siftd.db has is then. Where a vault does not say so any more, as one that is not there, no copy of such a one is
+    taken in: not siftd.db's, nor what the vault has of it, for that may be captured anew."""
     if (noted := meta.get(KEPT_OUT)) is not None:
-        return {whose: {*refs} for whose, refs in json.loads(noted).items()}
-    return {whose: something_erased(expand_erasures(sources)) for whose, sources in _logs_of(meta).items()}
+        known = {whose: {*refs} for whose, refs in json.loads(noted).items()}
+    else:
+        known = {whose: something_erased(expand_erasures(sources)) for whose, sources in _logs_of(meta).items()}
+    return known if over_accounts else {"": set[str]().union(*known.values())}
 
 
 def had_logs(meta: Mapping[str, str]) -> set[str]:
@@ -291,21 +297,38 @@ def to_remember(
     ]
 
 
-def left_out_in_doubt(meta: Mapping[str, str]) -> list[tuple[str, str]]:
-    """The logs, by whose they are and the key of their source, of conversations that are :func:`kept_out` though the
-    vault has the log and does not say that anything of them was erased."""
-    known, logs = kept_out(meta), list[tuple[str, str]]()
-    for whose, sources in _logs_of(meta).items() if known else ():
-        entries = expand_erasures(sources)
-        doubted = known.get(whose, set()) - something_erased(entries)
-        logs += [(whose, key) for key, entry in with_text(entries.decoded).items() if doubted.intersection(entry.refs)]
-    return logs
+def is_left_out(ref: str, source: str, *, known: Container[str], erased: Container[str]) -> bool:
+    """Whether a copy of a conversation in a vault is none to show, as that is ``known`` to be :func:`kept_out`, and the
+    vault says that something was erased neither of it nor of a log that is called what this ``source`` is."""
+    return ref in known and ref not in erased and conversation_named(source) not in erased
 
 
-def refs_by_log(meta: Mapping[str, str]) -> dict[str, dict[str, tuple[str, ...]]]:
-    """The conversations that each log is about, by whose it is and the key of its source."""
-    logs = {whose: expand_erasures(sources).decoded for whose, sources in _logs_of(meta).items()}
-    return {whose: {key: entry.refs for key, entry in entries.items()} for whose, entries in logs.items()}
+class InDoubt(NamedTuple):
+    """What an index keeps out though the vault does not say that something of it was erased."""
+
+    refs: set[str]  # the conversations, also those that the vault has nothing of
+    logs: dict[str, set[str]]  # the logs that it has of any of them, by the key of their source, each with these
+
+
+def in_doubt(known: AbstractSet[str], noted: Mapping[str, SourceEntry], logs: Mapping[str, Log]) -> InDoubt:
+    """Of the conversations ``known`` to be :func:`kept_out`, those that a vault says no such thing of, by all its
+    ``logs`` as they are now. An index has ``noted`` what is in most of these; one that it has not read is about the
+    conversation that it is named after. Whoever sends, copies or shows what the vault has asks here."""
+    source = {key: split_source_key(key)[1] for key in with_text(logs)}
+    about = {key: {conversation_named(at), *(noted[key].refs if key in noted else ())} for key, at in source.items()}
+    said = set[str]().union(*(refs for key, refs in about.items() if logs[key].cut))
+    doubted = {
+        key: {ref for ref in refs if is_left_out(ref, source[key], known=known, erased=said)}
+        for key, refs in about.items()
+    }
+    return InDoubt({*known} - said, {key: refs for key, refs in doubted.items() if refs})
+
+
+def noted_logs(meta: Mapping[str, str], whose: str) -> dict[str, SourceEntry]:
+    """What the index with this ``index_meta`` has of each log of ``whose``, by the key of its source."""
+    state = parse_inc_state(meta.get(inc_state_key(whose or None)))
+    entries = state["sources"].items() if state is not None else ()
+    return {key: decode_source_entry(split_source_key(key)[1], entry) for key, entry in entries}
 
 
 def _logs_of(meta: Mapping[str, str]) -> dict[str, Mapping[str, Any]]:
@@ -314,22 +337,27 @@ def _logs_of(meta: Mapping[str, str]) -> dict[str, Mapping[str, Any]]:
     return {whose: state["sources"] for whose, state in states.items() if state is not None and state["sources"]}
 
 
+def with_sense(meta: dict[str, str]) -> dict[str, str]:
+    """``meta``, an ``index_meta``. It raises where what that says of logs, and of what was erased, has none."""
+    kept_out(meta), had_logs(meta)
+    for whose in _logs_of(meta):
+        noted_logs(meta, whose)
+    return meta
+
+
 def meta_by(index_path: Path) -> dict[str, str]:
     """What the index that stands says of itself, also one of another version, or one that somebody was killed over who
-    wrote to it; nothing where there is none, or it cannot be read."""
-    if not index_path.is_file():
-        return {}
-    try:
-        if Path(f"{index_path}-journal").exists():
-            with idx_schema.index_write_lock(index_path):
-                idx_schema.recover_hot_journal(index_path)
-        with ro_connection(index_path, any_version=True) as conn:
-            meta = read_index_meta(conn)
-        for says in (kept_out, had_logs):
-            says(meta)  # which raises where that is nonsense
-        return meta
-    except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError, TypeError, AttributeError):
-        return {}
+    wrote to it; nothing where there is none, or it cannot be read. Who writes to it now is not waited for."""
+    for was_killed in (False, True):
+        with contextlib.suppress(
+            IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError, TypeError, AttributeError
+        ):
+            if was_killed and Path(f"{index_path}-journal").exists():
+                with idx_schema.index_write_lock(index_path):
+                    idx_schema.recover_hot_journal(index_path)
+            with ro_connection(index_path, any_version=True) as conn:
+                return with_sense(read_index_meta(conn))
+    return {}
 
 
 def lost_accounts(had_logs: AbstractSet[str], accounts_dir: Path | None) -> dict[str, str]:
@@ -532,8 +560,10 @@ class AccountBuild:
     name: str | None
     dirs: StoreDirs
     sources: dict[str, Any] = field(default_factory=dict)  # each vault source, as inc_state keeps it
-    kept_out: AbstractSet[str] = frozenset()  # what something was erased from, by the index before (:func:`kept_out`)
+    noted: Mapping[str, SourceEntry] = field(default_factory=dict)  # what the index before has of them
+    kept_out: AbstractSet[str] = frozenset()  # what something was erased from, by that index (:func:`kept_out`)
     erased: AbstractSet[str] = frozenset()  # and by its vault
+    went: AbstractSet[str] = frozenset()  # and what went with it from a log that keeps several, by both
     ranks: dict[str, SessionRank] = field(default_factory=dict)  # of the copy indexed, by canonical ref
     nothing_in: dict[str, str] = field(default_factory=dict)  # why nothing is in one, by canonical ref
     unsaid: dict[str, Unsaid] = field(default_factory=dict)
@@ -560,6 +590,7 @@ class AccountBuild:
         for held in (self.ranks, self.nothing_in, self.legacy_aliases, self.old_names):
             held.clear()
         self.old_places.clear()
+        self.noted = {}
 
 
 class _StagingIndex:
@@ -678,9 +709,11 @@ def _read_vault(
         ]
         for cref in doomed:
             stage.drop(account, cref)
-    account.erased = something_erased(expansion)
-    for cref in account.kept_out & account.ranks.keys() - account.erased:
-        stage.drop(account, cref)
+    account.erased, account.went = something_erased(expansion), went_with(account.noted, expansion.decoded)
+    account.kept_out |= account.went
+    for cref in account.kept_out & account.ranks.keys():
+        if is_left_out(cref, account.ranks[cref].source_ref, known=account.kept_out, erased=account.erased):
+            stage.drop(account, cref)
     stage.commit()
     device = normalize_device(server)
     account.old_names_erased = old_names_erased(expansion.decoded, device=device, untold=untold, went_on=went_on)
@@ -1199,7 +1232,6 @@ def rebuild_index(
     (:func:`kept_out`).
     """
     knew = meta_by(index_path)
-    before = kept_out(knew)
     known, vault_as_of = _what_it_knows(index_path), last_kept(vault_dir)  # before anything is read
     if making is not None:
         making.read_anew()
@@ -1236,6 +1268,7 @@ def rebuild_index(
         index_path, build_atlas=build_atlas, vectors_dir=vectors_dir, embedder=embedder
     )
 
+    before = kept_out(knew, over_accounts=accounts_dir is not None)
     left_out = lost_accounts(had_logs(knew), accounts_dir) | dict(leave_out or {})
     own = StoreDirs(vault_dir, annotations_dir)
     accounts: dict[str | None, AccountBuild] = {}
@@ -1243,9 +1276,12 @@ def rebuild_index(
 
     def account_of(name: str | None) -> AccountBuild:
         if name not in accounts:
-            # Without accounts, what siftd.db has of any is the machine's own.
-            refs = before.get(name or "", set()) if accounts_dir is not None else set[str]().union(*before.values())
-            accounts[name] = AccountBuild(name, store_dirs(name, own=own, accounts_dir=accounts_dir), kept_out=refs)
+            accounts[name] = AccountBuild(
+                name,
+                store_dirs(name, own=own, accounts_dir=accounts_dir),
+                noted=noted_logs(knew, name or ""),
+                kept_out=before.get(name or "", set()),
+            )
         return accounts[name]
 
     with (
@@ -1325,7 +1361,9 @@ def rebuild_index(
             vault_as_of=vault_as_of,
             extra_meta=[
                 *meta_of(making),
-                *to_remember(knew, {name or "": a.erased for name, a in accounts.items() if a.sources}, left_out),
+                *to_remember(
+                    knew, {name or "": a.erased | a.went for name, a in accounts.items() if a.sources}, left_out
+                ),
             ],
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)

@@ -82,7 +82,7 @@ from siftd.index.query import (
     logs_not_in,
     search_index,
 )
-from siftd.index.rebuild import ERASED_UP_TO, HAD_LOGS, KEPT_OUT, meta_by, rebuild_index, told_to_erase
+from siftd.index.rebuild import ERASED_UP_TO, HAD_LOGS, KEPT_OUT, kept_out, meta_by, rebuild_index, told_to_erase
 from siftd.index.schema import open_index_ro, open_index_rw
 from siftd.index.tagmut import apply_tag_mutation, if_said_of, say_project, tag_project
 from siftd.index.update import update_index
@@ -1792,7 +1792,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
             meanwhile = said_of_everything(self.index_path)
             done = self._import()
             assert_still_says(self.index_path, meanwhile)
-            if at.device == SERVER and imported_ref(at.source) in self._in_the_old_database(self.here.name):
+            ref, left_out = imported_ref(at.source), kept_out(meta_by(self.index_path)).get(self.here.name or "", ())
+            if at.device == SERVER and ref in self._in_the_old_database(self.here.name) and ref not in left_out:
                 assert done.left
             as_made_anew()
         for path, whole in zip(texts, aside, strict=True):
@@ -2818,10 +2819,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
         ignore_inc = self._inc_state_dropped
         before_tables = dump_normalized_index(self.index_path, ignore_inc_state=ignore_inc) if was_synced else None
         before_api = _snapshot_read_api(self.index_path) if was_synced else None
+        knew = kept_out(meta_by(self.index_path))
         if self.index_path.exists():
             self.index_path.unlink()
         self._rebuild_into(self.index_path)
-        if was_synced:
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            listed = {(whose or "", ref) for whose, ref in conn.execute("SELECT owner, canonical_ref FROM sessions")}
+        knows = kept_out(meta_by(self.index_path))
+        gone = {(whose, ref) for whose, refs in knew.items() for ref in refs - knows.get(whose, set())}
+        if was_synced and listed.isdisjoint(gone):  # That something was erased the index alone may have known.
             assert dump_normalized_index(self.index_path, ignore_inc_state=ignore_inc) == before_tables
             assert _snapshot_read_api(self.index_path) == before_api
         self.synced = True

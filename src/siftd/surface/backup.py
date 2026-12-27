@@ -30,7 +30,6 @@ from siftd.capture.vault import (
     RAN_OUT,
     chunks_read,
     classify_vault_source,
-    conversation_named,
     has_logs,
     parts_read,
     primary_of,
@@ -39,8 +38,8 @@ from siftd.capture.vault import (
 )
 from siftd.ids import account_folder
 from siftd.index import require_stores
-from siftd.index.fingerprints import UnreadableAccount, reading, scan_vault_fingerprints, with_text
-from siftd.index.rebuild import had_logs, kept_out, lost_accounts, meta_by, refs_by_log
+from siftd.index.fingerprints import UnreadableAccount, reading, scan_vault_fingerprints
+from siftd.index.rebuild import had_logs, in_doubt, kept_out, lost_accounts, meta_by, noted_logs
 from siftd.legacy.rows import open_old_database
 from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
 from siftd.paths import account_dirs, has_anything, is_there, list_accounts
@@ -408,26 +407,19 @@ def _erased_in(target: Path, index_meta: Mapping[str, str], *, left_out: Contain
     """How many conversations the backup in ``target`` has a copy of that something was erased from, where the index
     knows it and no vault there says so: an index made of the backup elsewhere would show what was erased. Of the stores
     that are ``left_out`` nothing is said."""
-    known = {whose: refs for whose, refs in kept_out(index_meta).items() if refs and whose not in left_out}
-    if known and not (has_accounts := is_there(target / "accounts")):  # then all of siftd.db is the machine's own
-        known = {_OWN: set[str]().union(*known.values())}
-    if not known:
-        return 0
-    there, noted = {whose: set[str]() for whose in known}, refs_by_log(index_meta)
-    if is_there(old := target / "siftd.db"):
+    kept = kept_out(index_meta, over_accounts=(has_accounts := is_there(target / "accounts")))
+    there = {whose: set[str]() for whose, refs in kept.items() if refs and whose not in left_out}
+    if there and is_there(old := target / "siftd.db"):
         with open_old_database(old) as conversations:
             for one in conversations.conversations():
                 for whose in (one.owners if has_accounts else ()) or (_OWN,):
                     there.get(whose, set()).add(one.ref)
-    for whose, refs in known.items():
-        says = set[str]()
+    for whose, in_old in there.items():
         vault = account_dirs(target / "accounts", whose)[0] if whose else target / "vault"
         with reading(whose, vault):
-            logs = with_text(scan_vault_fingerprints(vault, device=BACKUP_DEVICE).logs)
-        for key, log in logs.items():
-            about = noted.get(whose, {}).get(key) or [conversation_named(log.address.source)]
-            (says if log.cut else there[whose]).update(about)
-        there[whose] &= refs - says
+            logs = scan_vault_fingerprints(vault, device=BACKUP_DEVICE).logs
+        doubt = in_doubt(kept[whose], noted_logs(index_meta, whose), logs)
+        there[whose] = (in_old & doubt.refs).union(*doubt.logs.values())
     return sum(map(len, there.values()))
 
 
