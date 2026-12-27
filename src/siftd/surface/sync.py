@@ -271,12 +271,14 @@ class Going:
         Of a log that is there in another state than here, or only there, nobody knows here what it says. A
         conversation that another machine sent such a log of may be anywhere there, but where somebody says of itself
         which project it is in. And what goes has to be right whether such a log says what is here, or the other copies
-        of its conversation count, or none does. What else it may say of a folder that others go by stays unknown."""
+        of its conversation count, or none does. What else it may say of a folder that others go by, nobody finds out
+        before a pull."""
         then = self.offer.then_there(chosen)
         otherwise = self._refs_of(then.otherwise)
         elsewhere = self._refs_of(at for at in then.otherwise if not self._is_own(at))
-        ask = partial(self.places_by, said=Said.of(then.said), device=self.offer.name)
-        there, found = [ask(then.logs)], dict[str, Astray]()
+        said, found = Said.of(then.said), dict[str, Astray]()
+        ask = partial(self.places_by, said=said, device=self.offer.name)
+        there = [ask(then.logs)]
         if otherwise:
             there += [ask(then.logs - then.otherwise), ask(then.logs, without=otherwise)]
         own = (log for log in self.logs if self._is_own(at := (self.device, log.source)) and at in then.logs)
@@ -284,7 +286,7 @@ class Going:
             one, places = self.conversations[ref], [places[ref] for places in there if ref in places]
             here = one.place.project
             wrong = [at for at in places if at.project != here and (at.project is not None or here in self.names)]
-            may_be_anywhere = ref in elsewhere and any((at.by, at.at) != ("said", ref) for at in places)
+            may_be_anywhere = ref in elsewhere and ref not in said.sessions
             if wrong or may_be_anywhere:
                 is_known = len(wrong) == len(places) and not may_be_anywhere
                 found[ref] = Astray(
