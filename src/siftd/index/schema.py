@@ -465,6 +465,9 @@ def open_index_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connecti
     raises :class:`sqlite3.OperationalError` instead of creating a 0-byte file
     and an existing schema version is never overwritten.
 
+    What a transaction changes stays in memory until it commits, however much that is. By itself SQLite writes to the
+    file as soon as its cache is full, 2 MB, and no reader gets in from then on until the commit.
+
     A file that is not an index is refused (:func:`require_an_index`).
     """
     require_an_index(path)
@@ -483,6 +486,7 @@ def open_index_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connecti
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("PRAGMA cache_spill = OFF")
         conn.execute("PRAGMA secure_delete = ON")  # or an erased text would stay in the file for others to read
         conn.execute("PRAGMA foreign_keys = ON")
         if ensure_schema:

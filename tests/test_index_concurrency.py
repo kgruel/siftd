@@ -1046,6 +1046,7 @@ _CHILD_INPLACE_KILL = textwrap.dedent(
     def wrapped_open_rw(path, *, ensure_schema=True):
         conn = real_open_rw(path, ensure_schema=ensure_schema)
         if Path(path) == idx:
+            conn.execute("PRAGMA cache_spill = ON")
             conn.execute("PRAGMA cache_size = 2")
             writes = 0
 
@@ -1204,6 +1205,20 @@ def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: s
         assert_indexes_equal(idx, oracle, check_read_api=False)
 
 
+def test_whoever_reads_is_not_shut_out_while_much_is_written(tmp_path: Path) -> None:
+    """Only for the commit, however much more it is than SQLite's cache holds."""
+    _vault_dir, _ann_dir, _logs_dir, idx, _sources = _seed_kill_corpus(tmp_path, count=3)
+    much = [(f"key-{n}", "x" * 100_000) for n in range(100)]
+    with contextlib.closing(open_index_rw(idx, ensure_schema=False)) as writer:
+        writer.executemany("INSERT INTO index_meta (key, value) VALUES (?, ?)", much)
+        with contextlib.closing(open_index_ro(idx)) as reader:
+            reader.execute("PRAGMA busy_timeout = 0")
+            assert reader.execute("SELECT COUNT(*) FROM index_meta WHERE key LIKE 'key-%'").fetchone()[0] == 0
+        writer.commit()
+    with contextlib.closing(open_index_ro(idx)) as reader:
+        assert reader.execute("SELECT COUNT(*) FROM index_meta WHERE key LIKE 'key-%'").fetchone()[0] == len(much)
+
+
 def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path: Path) -> None:
     """Hot-journal recovery uses ``ensure_schema=False`` so stale ``schema_version`` still triggers full rebuild."""
     vault_dir, ann_dir, _logs_dir, idx, _sources = _seed_kill_corpus(tmp_path, count=12)
@@ -1226,6 +1241,7 @@ def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path
         sid = sys.argv[2]
         journal = Path(f"{idx}-journal")
         conn = open_index_rw(idx, ensure_schema=False)
+        conn.execute("PRAGMA cache_spill = ON")
         conn.execute("PRAGMA cache_size = 2")
 
         def trace(sql):
@@ -1581,6 +1597,7 @@ def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
         conn: sqlite3.Connection | None = None
         try:
             conn = real_open_rw(idx, ensure_schema=False)
+            conn.execute("PRAGMA cache_spill = ON")
             conn.execute("PRAGMA cache_size = 2")
             rows = [
                 (target_sid, f"spill-tag-{i:03d}-" + ("z" * 160), "user", "2026-06-01T00:00:00Z", "alice")
