@@ -1475,6 +1475,28 @@ def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_la
             assert most < 40 * PARCEL_LOG_BYTES or path.startswith("sync/chunks")
 
 
+def test_two_machines_of_one_person_that_push_at_once_are_each_noted_with_their_own_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chunks of one have come and its log has not, when the other begins and is done."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    laptop = _machine(tmp_path / "laptop", "laptop", os.urandom(29_000).hex())
+    desktop = _machine(tmp_path / "desktop", "desktop", os.urandom(6_000).hex())
+    pushed: dict[str, Moved] = {}
+    with journal.kept(), TestClient(app=app) as client:
+        side, stage = _as(client, "ada"), HttpSide.stage
+
+        def then_the_other(chunks: Iterable[tuple[str, bytes]]) -> None:
+            stage(side, chunks)
+            pushed["desktop"] = push(desktop, _as(client, "ada"))
+
+        monkeypatch.setattr(side, "stage", then_the_other)
+        pushed["laptop"] = push(laptop, side)
+    runs = {run.what: run.said for run in map(journal.Ran.read, log_file().read_text().splitlines()) if run}
+    assert runs == {f"receive from {name} of ada": f"1 conversation, {sized(it.size)}" for name, it in pushed.items()}
+
+
 def test_a_push_and_a_pull_say_how_much_has_gone_over(tmp_path: Path) -> None:
     """While it does, for whoever looks on. The logs beside the chunks are too small to count."""
     app, _pushes = _sync_server(tmp_path / "hub")
