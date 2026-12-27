@@ -19,6 +19,7 @@ import itertools
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ from ftsvec import Index as SearchIndex
 from rawcask import VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent
-from siftd.capture.vault import last_kept
+from siftd.capture.vault import has_logs, last_kept
 from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
@@ -85,8 +86,10 @@ from siftd.index.fingerprints import (
     UnreadableAccount,
     VaultScan,
     compute_build_stamp,
+    cut_in,
     scan_account,
     scan_vault_fingerprints,
+    something_erased,
     was_received,
 )
 from siftd.index.folds import FoldedSession
@@ -109,12 +112,16 @@ from siftd.index.rebuild import (
     docs_without_vectors,
     erased_up_to,
     finalize_meta_and_vectors,
+    had_logs,
+    kept_out,
+    lost_accounts,
     meta_of,
     refused_texts,
     some_wait,
     store_dirs,
     tag_events,
     take_over_vectors,
+    to_remember,
     told_of_vectors,
     without_unreadable_accounts,
 )
@@ -128,7 +135,7 @@ from siftd.index.tags import (
     person_tagged,
 )
 from siftd.legacy import reader as legacy_reader
-from siftd.paths import is_there, list_accounts
+from siftd.paths import has_anything, is_there, list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
 from siftd.progress import Step, each, nobody
 
@@ -158,6 +165,7 @@ class _IncPlan:
     own_old_names: Mapping[str, OldNames]  # the same without what a server gave that is sent some projects
     renamed: frozenset[str]  # those for which that may have changed
     named_before: frozenset[str]  # and those of which the vault had something of siftd.db's before
+    erased: set[str]  # those that something was erased from, by all there is now
 
 
 @dataclass
@@ -173,6 +181,7 @@ class _AccountUpdate:
     server: str
     logs: dict[str, Log] = field(default_factory=dict)
     fps: dict[str, str] = field(default_factory=dict)
+    kept_out: AbstractSet[str] = frozenset()  # what something was erased from, by the index
     plan: _IncPlan | None = None
     record: str = ""  # its inc_state once the plan is carried out
 
@@ -326,33 +335,20 @@ def require_stores(
     gone = [
         f"{count:,} {what}{'' if count == 1 else 's'} from {was or place}, and there is nothing at {place}"
         for count, what, was, place, is_there in (
-            (own, "log", made_from.get("vault_key"), vault_dir, _has_logs),
-            (tags, "tag", None, annotations_dir, _has_anything),
-            (of_projects, "project line", None, annotations_dir, _has_anything),
-            (accounts, "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
+            (own, "log", made_from.get("vault_key"), vault_dir, has_logs),
+            (tags, "tag", None, annotations_dir, has_anything),
+            (of_projects, "project line", None, annotations_dir, has_anything),
+            (accounts, "account", made_from.get("accounts_key"), accounts_dir, has_anything),
             (old, "conversation", None, legacy_db, is_there),
         )
         if count and place is not None and not is_there(place)
         if not (same_place and was and was != str(place.resolve()))
     ]
     if gone:
-        shown = ", and siftd.db may show there what was erased" if legacy_db is not None and is_there(legacy_db) else ""
         raise StoresGoneError(
             f"the index has {'; '.join(gone)}. Is a disk not mounted, or a path wrong? The index was left as it is. If "
-            f"that is gone for good, `siftd rebuild` makes the index of what is left{shown}"
+            "that is gone for good, `siftd rebuild` makes the index of what is left"
         )
-
-
-def _has_logs(vault_dir: Path) -> bool:
-    devices = vault_dir / "devices"
-    if not (is_there(vault_dir / "vault.json") and is_there(devices)):
-        return False
-    return any(_has_anything(device / "sources") for device in devices.iterdir())
-
-
-def _has_anything(folder: Path) -> bool:
-    """Raises ``OSError`` where nobody can look."""
-    return is_there(folder) and any(folder.iterdir())
 
 
 def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
@@ -564,6 +560,9 @@ def _plan_incremental_vault(
         live_affected_refs=live_affected,
     )
 
+    erased = something_erased(expansion)
+    winners = {ref: won for ref, won in winners.items() if ref in erased or ref not in account.kept_out}
+
     to_delete: list[str] = []
     to_leave_out = [(ref, unsaid[ref].why) for ref in untagged]
     to_upsert: list[tuple[SessionRank, FoldedSession]] = []
@@ -617,6 +616,7 @@ def _plan_incremental_vault(
         join_old_names(old_names),
         frozenset(renamed),
         frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
+        erased,
     )
 
 
@@ -624,7 +624,8 @@ def _staying_there(account: _AccountUpdate, entries: Mapping[str, SourceEntry]) 
     """The conversations whose names, and those whose texts, stay in ``siftd.db`` by what ``entries`` say is erased."""
     found, device = VaultScan(account.logs, account.fps), normalize_device(account.server)
     names = old_names_erased(entries, device=device, untold=found.untold(), went_on=found.went_on())
-    return names, old_texts_erased(entries)
+    received = {key: entry for key, entry in entries.items() if was_received(entry.fingerprint)}
+    return names, old_texts_erased(entries) | cut_in(received)
 
 
 def _says_nothing_still(key: str, before: Mapping[str, SourceEntry], now: ErasureExpansion) -> bool:
@@ -1069,6 +1070,7 @@ def _apply_phase2_incremental(
     annotations_applied = _reconcile_projects_and_tags(conn, accounts)
 
     records = {inc_state_key(account.name): account.record for account in accounts}
+    erased = {a.name or "": a.plan.erased for a in accounts if a.plan is not None and a.plan.new_sources}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
     store = VectorStore(vectors_dir, embedder) if vectors_dir is not None and embedder is not None else None
     if store is not None:  # which gives each text the vector it has for it, and has none made: that was done before
@@ -1092,6 +1094,7 @@ def _apply_phase2_incremental(
         vault_as_of=vault_as_of,
         update_atlas=redraw,
         extra_meta=[
+            *to_remember(read_index_meta(conn), erased, left_out),
             *((key, record) for key, record in records.items() if raw_states.get(key) != record),
             *meta_of(making),
         ],
@@ -1208,6 +1211,7 @@ def _open_accounts(
     accounts_dir: Path | None,
     legacy_db: Path | None,
     server: str,
+    before: Mapping[str, AbstractSet[str]],
 ) -> list[_AccountUpdate]:
     """This machine's own store, the accounts with a folder, and those only ``siftd.db`` names, each looked over. One
     that cannot be read is put with those ``left_out``."""
@@ -1229,6 +1233,7 @@ def _open_accounts(
                 new=name not in states,
                 has_legacy=name in in_legacy,
                 server=server,
+                kept_out=before.get(name or "", frozenset()),
             )
             account.scan()
         except UnreadableAccount as exc:
@@ -1405,6 +1410,7 @@ def update_index(
                 if why := made_otherwise(meta0.get("build_stamp", ""), expected_stamp):
                     on_whole(why)
         return _fallback()
+    left_out = lost_accounts(had_logs(meta0), accounts_dir) | left_out
     for state in states.values():
         state["sources"] = with_retries_due(state["sources"], today)
 
@@ -1421,6 +1427,7 @@ def update_index(
             accounts_dir=accounts_dir,
             legacy_db=legacy_db,
             server=device if device is not None else device_name(),
+            before=kept_out(meta0),
         )
     except VaultError:
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it

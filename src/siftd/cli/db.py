@@ -46,7 +46,8 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "everything else is copied. Either way the command names what is not whole, and fails. What was copied "
             "before is held against the vault by its size, and what was cut short is copied again; --verify reads all "
             "of it. If the vault, the tags or the accounts are gone altogether, as when a disk is not mounted, the "
-            "backup keeps them and the command fails. The search index and the vectors for search by meaning are not "
+            "backup keeps them and the command fails; into a new folder nothing is copied then. "
+            "The search index and the vectors for search by meaning are not "
             "copied: `siftd rebuild` makes them again, also from the backup as it lies there (--vault FOLDER/vault, "
             "and so on). To make all vectors again can take an hour or more on this machine, or costs what a provider "
             "asks for: to spare that, copy vectors/ from siftd's data folder too, while no siftd runs. Not copied "
@@ -452,6 +453,7 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext) -> _Done:
         annotations_dir=ctx.annotations_dir,
         legacy_db=ctx.legacy_db,
         accounts_dir=ctx.accounts_dir,
+        index_path=ctx.index_path,
         verify=ns.verify,
     )
     kept = "has lost records that the backup still holds: the backup kept them"
@@ -479,6 +481,16 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     if done.legacy_left_out:
         note = f"{done.legacy_left_out}. The backup keeps the copy it had, if it had one"
         errors.append(Remainder("not-backed-up", note, ids=(str(ctx.legacy_db),)))  # `why` may quote sqlite
+    if done.erased:
+        still = "still has" if done.erased == 1 else "still have"
+        note = (
+            f"{_conversations(done.erased)} in the backup {still} what was erased, as the vault does not say any more "
+            "that it was. Only the index here knows: one made of the backup on another machine shows it. Is a disk not "
+            "mounted? If what the vault said is gone for good, `siftd doctor` names the logs to erase again, and "
+            "`siftd db import` takes in the rest of siftd.db: delete that file then, and begin a new backup in another "
+            "folder"
+        )
+        errors.append(Remainder("erased-in-backup", note, done.erased))
     if done.not_whole:
         logs = "1 log is" if len(done.not_whole) == 1 else f"{len(done.not_whole):,} logs are"
         which = tuple(f"{log.address}{f' of {log.account}' if log.account else ''}" for log in done.not_whole)

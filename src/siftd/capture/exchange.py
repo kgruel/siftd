@@ -1054,7 +1054,7 @@ class Store:
     def _hold_stand_ins(
         self,
         stands_in: dict[Address, list[tuple[Chunk, str]]],
-        erasures: list[bytes],
+        erasures: list[tuple[str, bytes]],
         sent: dict[Address, str],
         trial: Vault,
         staged: Collection[str],
@@ -1085,29 +1085,46 @@ class Store:
                     return at
             return None
 
-        if (at := lacking(erasures)) is None:
+        if (at := lacking(lines := [line for _, line in erasures])) is None:
             return b""
         # The sender has not heard of an erasure of a line that is still in what it sent, or took none that is misplaced
         news = self._naming_lines_with_text(erasures, stands_in, trial)
-        if news and lacking(line for line in erasures if line not in news) is None:
+        if news and lacking(line for line in lines if line not in news) is None:
             said_again = self._put_right(news, trial, sent)
-            if lacking([*erasures, said_again]) is None:
+            if lacking([*lines, said_again]) is None:
                 return said_again
         raise Unexplained(_GONE.format(device=at.device, log=log_of(at.source)))
 
     @staticmethod
     def _naming_lines_with_text(
-        erasures: Iterable[bytes], stands_in: dict[Address, list[tuple[Chunk, str]]], trial: Vault
+        erasures: Iterable[tuple[str, bytes]], stands_in: dict[Address, list[tuple[Chunk, str]]], trial: Vault
     ) -> dict[bytes, list[Span]]:
         """Those of ``erasures`` that name a line which has text in what stands in for its chunk, with all that each
-        names of such chunks."""
-        records = [(line, record, _erased(record)) for line in erasures if "erase" in (record := json.loads(line))]
+        names of such chunks.
+
+        Not where the device that erased the line had this very chunk: then its record has the bytes of the line, and
+        whoever sends others is not believed. It noted then what stands in for the chunk since, or nothing new where the
+        line was blank. A note from before that alone may be of a disk that it lost, and the line of another text."""
+        records = [(by, line, record := json.loads(line), _erased(record)) for by, line in erasures]
+        noted: dict[tuple[str, Address, str], str] = {}
+        for by, _, record, of in records:
+            if "replace" in record:
+                key = by, of, str(record.get("original"))
+                noted[key] = max(noted.get(key, ""), str(record.get("when", "")))
+
+        def had(by: str, record: dict, at: Address, chunk: Chunk) -> bool:
+            last = noted.get((by, replace(at, line=chunk.first_line), chunk.sha256))
+            is_blank = record["bytes"] == record["lines"]
+            return last is not None and (is_blank or last >= str(record.get("when", "")))
+
         found: dict[bytes, list[Span]] = {}
         for at, chunk, sha in ((at, *place) for at, places in stands_in.items() for place in places):
             path = trial.root / "chunks" / sha[:2] / f"{sha}.zst"
             left = _lines(zstd.decompress(path.read_bytes())) if path.is_file() else []
-            for line, record, of in records:
-                if of.line is not None and replace(of, line=None) == at:
+            for by, line, record, of in records:
+                if "erase" not in record or of.line is None or replace(of, line=None) != at:
+                    continue
+                if not had(by, record, at, chunk):
                     first = max(of.line, chunk.first_line)
                     end = min(of.line + record["lines"], chunk.first_line + chunk.lines)
                     if any(
@@ -1136,11 +1153,11 @@ class Store:
 
     def _erased_of(self, device: str, parcel: Parcel, sources: set[str]) -> dict[str, _Erased]:
         """What is erased of ``sources``, here already or by what ``parcel`` says."""
-        said = {source: [line for _, line in self._erasures().of.get((device, source), ())] for source in sources}
+        said = {source: [*self._erasures().of.get((device, source), ())] for source in sources}
         for tail in (tail for tail in parcel.tails if tail.log == ERASURES):
             for line in _lines(tail.data):
                 if (at := _erased(json.loads(line))).device == device and at.source in sources:
-                    said[at.source].append(line)
+                    said[at.source].append((device, line))
         return {source: _Erased.of(lines) for source, lines in said.items()}
 
 
@@ -1203,15 +1220,15 @@ def _generations(log: str, records: Iterable[dict], known: int) -> Iterator[_Tol
 @dataclass(frozen=True)
 class _Erased:
     """What is erased of one source: runs of lines by generation, each from its first to the one after its last; and
-    the ``lines`` that say so."""
+    the ``lines`` that say so, each with the device in whose log it is."""
 
     runs: dict[int, list[tuple[int, float]]]
-    lines: list[bytes]
+    lines: list[tuple[str, bytes]]
 
     @classmethod
-    def of(cls, lines: list[bytes]) -> _Erased:
+    def of(cls, lines: list[tuple[str, bytes]]) -> _Erased:
         found: dict[int, list[tuple[int, float]]] = {}
-        for record in (record for record in map(json.loads, lines) if "erase" in record):
+        for record in (record for _, line in lines if "erase" in (record := json.loads(line))):
             at = _erased(record)
             line = at.line or 0
             end = line + record["lines"] if at.line is not None else math.inf

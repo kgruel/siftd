@@ -139,6 +139,11 @@ def is_there(path: Path) -> bool:
     return True
 
 
+def has_anything(folder: Path) -> bool:
+    """Whether anything is in ``folder``. Raises ``OSError`` where nobody can look."""
+    return is_there(folder) and any(folder.iterdir())
+
+
 def list_accounts(accounts: Path) -> tuple[list[str], list[Path]]:
     """The accounts that have a folder under ``accounts``, and the folders there that are no account's. Raises
     ``OSError`` where they cannot be listed."""

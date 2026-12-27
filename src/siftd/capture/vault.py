@@ -61,7 +61,7 @@ from siftd.ids import (
     parse_session_ref,
     session_ref,
 )
-from siftd.paths import local_tz
+from siftd.paths import has_anything, is_there, local_tz
 from siftd.progress import Step, each, nobody
 
 IDLE_AFTER = 900.0  # seconds without a word before the end of a log is captured too
@@ -770,6 +770,14 @@ def last_kept(vault_dir: Path | None) -> int:
     It goes by when each file there got its place, which is after it was written where it was moved or copied in."""
     noted = (vault_dir / "devices").glob("**/*.jsonl") if vault_dir is not None else ()
     return max((path.stat().st_ctime_ns for path in noted), default=0)
+
+
+def has_logs(vault_dir: Path) -> bool:
+    """Whether a vault is there with a log in it, also of an erased one. Raises ``OSError`` where nobody can look."""
+    devices = vault_dir / "devices"
+    if not (is_there(vault_dir / "vault.json") and is_there(devices)):
+        return False
+    return any(has_anything(device / "sources") for device in devices.iterdir())
 
 
 def erasure_logs(vault_dir: Path) -> dict[Path, os.stat_result]:
