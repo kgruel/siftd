@@ -11,12 +11,12 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from ftsvec import Embedder, EmbedderUnavailable, Hit, Role, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
-from rawcask import Reader
+from rawcask import Reader, normalize_device
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
@@ -69,17 +69,25 @@ from siftd.index._rules import (
     said_only_in,
 )
 from siftd.index.changes import (
+    OldNames,
+    OldPlace,
+    SessionRank,
     SourceEntry,
+    beside_a_log,
     decode_source_entry,
     inc_state_key,
+    join_old_names,
     parse_inc_state,
     parse_inc_states,
+    rank_for_folded,
+    should_replace_existing,
     source_fingerprints_from_state,
     source_key,
     split_source_key,
 )
 from siftd.index.embedder import HOW_TO_SET_UP, EmbedderConfigError
 from siftd.index.fingerprints import (
+    Log,
     UnreadableAccount,
     compute_build_stamp,
     fold_old_conversation,
@@ -91,10 +99,19 @@ from siftd.index.fingerprints import (
 from siftd.index.folds import FoldedSession, said_in
 from siftd.index.ledger import UNREAD
 from siftd.index.lineage import candidate_parent_refs
-from siftd.index.placing import came_from, facts_of, project_fields, touched_by_each
-from siftd.index.projects import Facts, Placed, Said, place_all, places_over
+from siftd.index.placing import (
+    came_from,
+    facts_by,
+    facts_in,
+    facts_of,
+    project_fields,
+    rows_of_facts,
+    touched_by_each,
+)
+from siftd.index.projects import Facts, Placed, Said, Touched, place_all, places_over
+from siftd.index.reading import LogReader
 from siftd.index.rebuild import ERASED_UP_TO, docs_without_vectors, refused_texts, tag_events
-from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
+from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version, run_folder
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import NO_TAGS_ASKED, TagFilter, legacy_tags_to_events
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
@@ -1293,15 +1310,114 @@ def conversations_in(index_path: Path, logs: Collection[tuple[str, str]]) -> fro
     return frozenset(found)
 
 
-def touched_files(index_path: Path, sids: Collection[str]) -> dict[str, list[tuple[str, bool]]]:
-    """The files that each of these conversations read or changed, and which: what a guess at its project goes by."""
-    with ro_connection(index_path) as conn:
-        return touched_by_each(conn, sids)
+type _At = tuple[str, str]  # a log, by its device and its source
 
 
-def captured_logs(
-    index_path: Path, vault_dir: Path, annotations_dir: Path, device: str
-) -> tuple[list[CapturedLog], dict[str, OwnConversation]]:
+class _Copy(NamedTuple):
+    """What one log says of a conversation that is in it."""
+
+    rank: SessionRank
+    row: Mapping[str, Any]  # that the index would have, if it went by this one
+    touched: Touched
+
+    @classmethod
+    def of(cls, folded: FoldedSession) -> _Copy:
+        sent_by = next((link["parent_external_id"] for link in folded.links if link["kind"] == "subagent"), None)
+        touched = tuple((str(at["path"]), at["edits"] + at["writes"] > 0) for at in folded.files)
+        rank = replace(rank_for_folded(folded), received=False)  # whoever gave it here, there it is a log like any
+        return cls(rank, {**folded.catalog, "sent_by": sent_by}, touched)
+
+
+class Copies:
+    """The copies that are here of each conversation, for whoever asks what a siftd makes of it that gets only some.
+
+    The index has what the best copy says, and with it what siftd.db had of where the conversation ran, by whichever
+    sources say that. It does not keep which one does, nor what the other copies say: few ever ask. So these are read
+    for it, each once, and only where what the index has may not be what the other one finds."""
+
+    def __init__(
+        self,
+        index_path: Path,
+        rows: Iterable[sqlite3.Row],
+        sources: Mapping[str, Sequence[_At]],
+        logs: Mapping[_At, Log],
+    ) -> None:
+        self._index_path, self._sources, self._logs = index_path, sources, logs
+        self._rows = {str(row["canonical_ref"]): row for row in rows}
+        self._read: dict[_At, tuple[tuple[_Copy, ...], tuple[OldNames, ...]]] = {}
+
+    def places(
+        self, has: Collection[_At], said: Said, *, device: str, without: Collection[str] = ()
+    ) -> dict[str, Placed]:
+        """The project of each conversation, by reference, as ``device`` finds out by the rule when it ``has`` these of
+        the copies that are here, and has heard what is ``said``: of those that one of these is a copy of, but for the
+        ones to do ``without``."""
+        there, asked = dict[str, list[_At]](), dict[str, list[_At]]()
+        for ref in self._rows.keys() - without:
+            ats = [at for at in self._sources.get(ref, ()) if at in has and at in self._logs]
+            if not all(beside_a_log(source) for _, source in ats):
+                there[ref], asked[ref] = ats, self._not_in_the_index(ref, ats)
+        self._read_all({at for ats in asked.values() for at in ats} - self._read.keys())
+        facts, touched = dict[str, Facts](), dict[str, Touched]()
+        for ref, ats in asked.items():
+            best: _Copy | None = None
+            if (read := self._read_from(ref)) in ats or read not in there[ref]:
+                for copy in (copy for at in ats for copy in self._read[at][0] if copy.row["canonical_ref"] == ref):
+                    best = copy if should_replace_existing(copy.rank, best.rank if best else None) else best
+                if best is None:
+                    continue  # What is there of it cannot be read, or not any more.
+            names = join_old_names((said for at in ats for said in self._read[at][1] if said.ref == ref), {ref})
+            old = names[ref].place(normalize_device(device)) if names else OldPlace()
+            one = facts_by(best.row if best else self._rows[ref], old, device=device)
+            facts[sid := session_id(ref)] = replace(one, elsewhere=False)  # there it is nobody's doubtful word
+            if best is not None:
+                touched[sid] = best.touched
+
+        def files_of(sids: Collection[str]) -> dict[str, Touched]:
+            with ro_connection(self._index_path) as conn:
+                return {**touched_by_each(conn, set(sids) - touched.keys()), **touched}
+
+        places = place_all(facts, said, files_of)
+        return {one.ref: places[sid] for sid, one in facts.items()}
+
+    def _not_in_the_index(self, ref: str, ats: list[_At]) -> list[_At]:
+        """Which of these copies of a conversation have to be read to say what somebody who has no others goes by. All
+        of them, where the best one there may be another than here. And else those with what siftd.db had of it, if that
+        is asked for: where the log itself says nothing."""
+        row, others = self._rows[ref], [at for at in ats if at != self._read_from(ref)]
+        received = [at for at in others if self._logs[at].received is not None]  # which come last here, and not there
+        if len(others) == len(ats) or not all(beside_a_log(source) for _, source in received):
+            return ats
+        own, old = OldPlace(row["git_remote"], row["said_branch"]), OldPlace(row["old_remote"], row["old_branch"])
+        if row["source_kind"] == "imported":
+            return ats if others or old != own else []
+        if not any(said is None and (was is not None or received) for said, was in zip(own, old, strict=True)):
+            return []
+        return [at for at in others if imported_ref(at[1]) is not None]
+
+    def _read_from(self, ref: str) -> tuple[str | None, str | None]:
+        """The copy that the index goes by."""
+        return self._rows[ref]["source_device"], self._rows[ref]["source_ref"]
+
+    def _read_all(self, wanted: Collection[_At]) -> None:
+        if not wanted:
+            return
+        ats = sorted(wanted)
+        with run_folder(self._index_path) as folder, LogReader(folder) as reader:
+            reads = reader.read((self._logs[at] for at in ats), _NO_PRICES, account=None, of=len(ats))
+            for at, read in zip(ats, reads, strict=True):
+                self._read[at] = tuple(map(_Copy.of, read.sessions)), read.old_names
+
+
+class Captured(NamedTuple):
+    """What of all that is here may go to a server that is sent some projects only."""
+
+    logs: list[CapturedLog]
+    conversations: dict[str, OwnConversation]
+    copies: Copies
+
+
+def captured_logs(index_path: Path, vault_dir: Path, annotations_dir: Path, device: str) -> Captured:
     """The logs that ``device``, this machine, holds in its vault, and each conversation of the index by the reference
     that tags name it by. A log that is erased altogether is left out. Where they are goes by what people have said by
     now, which the index may not have yet.
@@ -1311,12 +1427,11 @@ def captured_logs(
     said, received = Said.of(tag_events(None, annotations_dir, (), server=device)), received_logs(vault_dir)
     with ro_connection(index_path) as conn:
         state = _noted(conn)
-        facts = facts_of(conn, None, device=device)
+        facts = facts_in(rows := rows_of_facts(conn, None), device=device)
         places = place_all(facts, said, lambda sids: touched_by_each(conn, sids))
-        rows = conn.execute("SELECT id, source_device, source_ref, title FROM sessions WHERE owner IS NULL").fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
-    titles = {str(row[0]): str(row[3]) for row in rows}
-    read_from = {facts[str(row[0])].ref: (row[1], row[2]) for row in rows}
+    titles = {str(row["id"]): str(row["title"]) for row in rows}
+    read_from = {str(row["canonical_ref"]): (row["source_device"], row["source_ref"]) for row in rows}
     copies = _copies(state["sources"])
     placed = {
         one.ref: OwnConversation(
@@ -1336,8 +1451,8 @@ def captured_logs(
         by_this = place.by == "said" or read_from.get(ref) == (device, source) or imported_ref(source) is not None
         return place if by_this or place.by is None else replace(place, by="elsewhere")
 
-    logs = []
-    for key, now in scan_vault_fingerprints(vault_dir, device=device).fingerprints.items():
+    logs, scan = [], scan_vault_fingerprints(vault_dir, device=device)
+    for key, now in scan.fingerprints.items():
         at, source = split_source_key(key)
         if at != device:
             continue
@@ -1347,7 +1462,8 @@ def captured_logs(
             refs = tuple(ref for ref in named if ref not in state["unsaid"])
             current = entry is not None and entry.fingerprint == now and (at, source) not in unread
             logs.append(CapturedLog(source, tuple(place_in(source, ref) for ref in refs), refs, current))
-    return logs, placed
+    at_hand = {split_source_key(key): log for key, log in scan.logs.items()}
+    return Captured(logs, placed, Copies(index_path, rows, copies, at_hand))
 
 
 @dataclass(frozen=True)

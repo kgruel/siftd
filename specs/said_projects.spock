@@ -13,8 +13,9 @@
 // Before it sends anything to `work`, a machine says itself what the last word is on what `work` knows of, whoever's
 // that is: at the same time, and where that names `secret`, that it is in another project.
 //
-// That the conversation ran in the folder its own log may not say, but only that of another conversation, which `work`
-// never gets. Then nothing that is said of the folder tells `work` anything of the conversation.
+// That the conversation ran in the folder its own log may not say, but only that of another conversation, or another
+// copy of this one, which `work` never gets. Then nothing that is said of the folder tells `work` anything of the
+// conversation.
 //
 // Models:
 //   - safe:                        nothing `work` says of projects is taken in -> SAFE
@@ -28,8 +29,8 @@
 //   - bug_said_as_of_now:          what a machine says for `work` is as new as if the person had said it then
 //                                  -> FAILS the_last_word_stands
 //   - bug_taken_at_its_word:       what `work` says of projects is taken in -> FAILS no_server_widens_what_it_gets
-//   - placed_by_another:           another conversation says that it ran in the folder: its text goes to `work` only
-//                                  where that would have it in `open` by what it hears -> SAFE
+//   - placed_by_another:           another log than its own says that it ran in the folder: its text goes to `work`
+//                                  only where that would have it in `open` by what it hears -> SAFE
 //   - bug_sent_as_it_is_here:      it goes where it is in `open` here -> FAILS what_goes_is_where_it_is_here
 //
 // Which logs go where, and what happens to tags and erasures: specs/chosen_push.spock.
@@ -51,7 +52,7 @@ const SAYS_ANOTHER: Bool;     // true: that it is in another project is more tha
 const GOES_AFTER: Bool;       // true: lines go also when the conversation is not in the server's project any more
 const AT_ITS_TIME: Bool;      // true: what a machine says for a server is as old as the word it goes by
 const SERVER_HAS_NO_SAY: Bool; // true: what a server for some projects says of them is not taken in
-const ITS_OWN_FOLDER: Bool;   // true: its own log says that it ran in the folder; false: that of another one does
+const ITS_OWN_FOLDER: Bool;   // true: its own log says that it ran in the folder; false: only another log does
 const ASKS_WHERE_THERE: Bool; // true: the text goes to such a server only where that would have it in its project too
 
 // 0 = what was said holds no more, 1 = in one that is not named here, 2 = open, 3 = secret

@@ -2851,8 +2851,16 @@ def test_a_server_for_one_project_has_each_conversation_where_it_is_and_hears_no
                 for at in sorted(at for at in here if at[0] == name)
                 for held in (tuple(one.ref for one in ran[at]) if logs[at].read else (),)
             ]
+
+            def places_by(
+                has: Collection[tuple[str, str]], said: Said, *, device: str, without: Collection[str] = ()
+            ) -> dict[str, Placed]:
+                ones = (one for ref, one in conversations.items() if one.logs[0] in has and ref not in without)
+                facts = {session_id(one.facts.ref): replace(one.facts, elsewhere=False) for one in ones}
+                return {facts[sid].ref: place for sid, place in place_all(facts, said, lambda _ids: {}).items()}
+
             offer = Offer(store, work)
-            choice = Going(offer, captured, conversations, ["open"], name, "work", lambda _ids: {}).choice()
+            choice = Going(offer, captured, conversations, ["open"], name, "work", places_by).choice()
             of_id = {session_id(ref): ref for ref in conversations}
             guessed, held_back, stray = (
                 {of_id[one.id] for one in some} for some in (choice.guesses, choice.would_stray, choice.stray)
