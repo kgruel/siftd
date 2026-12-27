@@ -605,13 +605,14 @@ def index_alone(root: Path, pool: Pool, name: str | None) -> Path:
 
 
 def back_up_pool(root: Path) -> BackupResult:
-    """Back up what every store under ``root`` keeps."""
+    """Back up what every store under ``root`` keeps, where :func:`index_pool` made the index."""
     return back_up(
         root / "backup",
         vault_dir=root / "vault",
         annotations_dir=root / "annotations",
         legacy_db=root / "siftd.db",
         accounts_dir=root / "accounts",
+        index_path=root / "whole.db",
     )
 
 

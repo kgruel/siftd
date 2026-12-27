@@ -520,6 +520,29 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
     assert found["kind"] == "store-unreadable" and SAID not in found["note"]
 
 
+@pytest.mark.skipif(not os.geteuid(), reason="nothing is locked for root")
+@pytest.mark.parametrize("what", ["laptop's logs", "tags"])
+def test_a_backup_names_the_store_that_nobody_can_look_into_and_takes_the_others(tmp_path: Path, what: str) -> None:
+    """Also in a new folder, where it asks first what of all that the index was made from is gone."""
+    ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
+    assert ctx.accounts_dir is not None
+    for vault in (ctx.vault_dir, account_dirs(ctx.accounts_dir, "ada")[0]):
+        seed_topic_vault(vault, tmp_path / "logs", device="laptop")
+    said = {"target": session_ref("claude_code", "cc-db"), "tag": "mine", "state": "present", "by": "cli"}
+    append_annotation(ctx.annotations_dir, "hub", **said)
+    stores = {name: getattr(ctx, name) for name in ("vault_dir", "annotations_dir", "legacy_db", "accounts_dir")}
+    idx_update.update_index(index_path=ctx.index_path, **stores, device="hub", build_atlas=False)
+    locked = ctx.annotations_dir if what == "tags" else ctx.vault_dir / "devices" / "laptop"
+    locked.chmod(0)
+    try:
+        done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
+    finally:
+        locked.chmod(0o755)
+    assert done.own_left_out is not None and str(locked) in done.own_left_out and done.accounts == ("ada",)
+    done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
+    assert done.own_left_out is None and not done.gone
+
+
 @pytest.mark.parametrize("what", ["all", "a line"])
 def test_what_is_in_the_vault_again_since_it_was_erased_is_left_out_and_said(tmp_path: Path, what: str) -> None:
     """What this machine keeps there is gone, with the word of what was erased, and the next ingest takes the harness's

@@ -18,7 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Collection, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,7 +43,7 @@ from siftd.index.fingerprints import UnreadableAccount, reading, scan_vault_fing
 from siftd.index.rebuild import had_logs, kept_out, lost_accounts, meta_by, refs_by_log
 from siftd.legacy.rows import open_old_database
 from siftd.legacy.snapshot import LegacyCopyError, copy_legacy
-from siftd.paths import account_dirs, is_there, list_accounts
+from siftd.paths import account_dirs, has_anything, is_there, list_accounts
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -431,6 +431,14 @@ def _erased_in(target: Path, index_meta: Mapping[str, str], *, left_out: Contain
     return sum(map(len, there.values()))
 
 
+def _is_empty(has: Callable[[Path], bool], at: Path) -> bool:
+    """Whether a store ``has`` nothing. One that nobody can look into may have something: whoever reads it says so."""
+    try:
+        return not has(at)
+    except OSError:
+        return False
+
+
 def in_backup(vault_dir: Path) -> bool:
     """Whether a vault is a backup's copy: of a machine's own, or of an account's."""
     folder = vault_dir.resolve().parent
@@ -485,13 +493,15 @@ def back_up(
     made_from = None
     with contextlib.suppress(ValueError, AttributeError):  # It is not said.
         made_from = json.loads(index_meta.get("build_stamp", "{}")).get("vault_key")
-    if made_from != str(vault_dir.resolve()) and has_logs(vault_dir):
+    has_no_logs = _is_empty(has_logs, vault_dir)
+    if made_from != str(vault_dir.resolve()) and not has_no_logs:
         index_path, index_meta = None, {}  # It is of other stores.
     if index_path is not None:
+        has_no_tags = _is_empty(has_anything, annotations_dir)
         require_stores(
             index_path,
-            vault_dir=vault_dir if not has_logs(target / "vault") else None,
-            annotations_dir=annotations_dir if not is_there(target / "annotations") else None,
+            vault_dir=vault_dir if has_no_logs and _is_empty(has_logs, target / "vault") else None,
+            annotations_dir=annotations_dir if has_no_tags and not is_there(target / "annotations") else None,
             accounts_dir=accounts_dir if not is_there(target / "accounts") else None,
             legacy_db=legacy_db if not is_there(target / "siftd.db") else None,
         )
