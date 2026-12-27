@@ -1670,7 +1670,7 @@ def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(ste
             if what == "tidy":
                 hub.tidy()
             elif what in ("send", "write") and which not in live:
-                text = hashlib.shake_256(b"%d" % n).digest(size)
+                text = b"%d " % n + hashlib.shake_256(b"%d" % n).digest(size)  # no two are the same, however short
                 sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
                 assert make_room("", _BLOCK)
                 arriving, before = hub.arriving(sha), set(there)
