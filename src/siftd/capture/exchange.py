@@ -44,7 +44,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, lru_cache, partial
 from pathlib import Path
-from typing import BinaryIO, NamedTuple, Protocol
+from typing import Any, BinaryIO, NamedTuple, Protocol
 
 from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Span, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
@@ -69,6 +69,7 @@ from siftd.capture.vault import (
     drop_erased_beside,
     erasure_logs,
     in_bytes,
+    names_and_reason,
     note_received,
     primary_of,
     received_logs,
@@ -391,6 +392,23 @@ def _records_of_erasures(tail: Tail) -> Iterator[tuple[Address, dict]]:
             yield at, record
     except (*_MISSHAPEN, VaultError) as exc:
         raise ExchangeError(f"{tail.log}: a record is not one siftd writes") from exc
+
+
+def _names(line: bytes) -> tuple[list[Any], bytes]:
+    """The conversations that a line of an erasure log names, and the line without them, as a server hears it that may
+    not know them all. It is another line then, which stands for this one wherever both sides are compared."""
+    if b"of [" in line:
+        with contextlib.suppress(*_MISSHAPEN):
+            record = json.loads(line)
+            names, reason = names_and_reason(record.get("reason"))
+            if names is not None:
+                return names, json.dumps({**record, "reason": reason}).encode() + b"\n"
+    return [], line
+
+
+def _in_any_form(lines: Iterable[bytes]) -> set[bytes]:
+    """These lines of an erasure log, and each without the conversations that it names."""
+    return {form for line in lines for form in (line, _names(line)[1])}
 
 
 def _is_in(at: Address, record: dict, manifest: bytes) -> bool:
@@ -1655,7 +1673,7 @@ class Offer:
     @cached_property
     def _erased_only_there(self) -> frozenset[tuple[str, str]]:
         """The logs that something was erased of there and not here."""
-        here = {line for device in self._ours.erased_by() for line in self._ours.said(device, ERASURES)}
+        here = _in_any_form(line for device in self._ours.erased_by() for line in self._ours.said(device, ERASURES))
         return frozenset(at for line, at in self._erasures_there if line not in here)
 
     @cached_property
@@ -1736,11 +1754,24 @@ class Offer:
             is_sent = at.device == me and goes(at.device, at.source)
             return chosen is None or is_sent or log_of(at.source) in self.held(at.device)
 
+        def told(device: str, line: bytes) -> bytes:
+            """A line of an erasure as it goes: without the conversations that it names, where the other side does not
+            have all of the log that they were in, nor is meant to hold them. What it was told once it is told again."""
+            names, bare = _names(line)
+            if chosen is None or not names:
+                return line
+            at = _erased(json.loads(line))
+            log, there = log_of(at.source), self._said_there(device)[ERASURES]
+            knows = self.held(at.device).get(log) == self._held_here(at.device, log)
+            as_is = line in there or (bare not in there and (knows or all(ref in chosen.refs for ref in names)))
+            return line if as_is else bare
+
         for source in (source for source in sorted(self._apart) if goes(me, source)):
             yield LeftOut(me, log_of(source), Diverged(f"{me}: {source} is something else there than here"))
         # Erasures first, others' too: this machine may have no more of a log than they left of it.
         for device in self._ours.erased_by():
-            yield from self._unsaid(device, ERASURES, [*filter(erasure_goes, self._ours.said(device, ERASURES))])
+            erasures = [told(device, line) for line in self._ours.said(device, ERASURES) if erasure_goes(line)]
+            yield from self._unsaid(device, ERASURES, erasures)
         manifests = [log for log in here if goes(me, source_of(log)) and primary_of(source_of(log)) not in self._apart]
         whole = {log: there.whole or there for log, there in self.held(me).items()}
         yield from ((me, parcel) for parcel in self._ours.parcels(me, whole, manifests))
@@ -1903,7 +1934,7 @@ class _FromOne:
 
     def _erases(self, device: str, tail: Tail) -> Iterator[bytes]:
         """The erasures that this server may tell of."""
-        here, records = self._said_here(device, ERASURES), list(_records_of_erasures(tail))
+        here, records = _in_any_form(self._said_here(device, ERASURES)), list(_records_of_erasures(tail))
         anew = [(line, *said) for line, said in zip(_lines(tail.data), records, strict=True) if line not in here]
         for line, at, record in anew:
             source = primary_of(at.source)

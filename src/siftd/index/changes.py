@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 from urllib.parse import unquote
 
+from siftd.capture.vault import called_by_path
 from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref, session_with_agents
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
@@ -54,8 +55,9 @@ class ErasureExpansion:
     erased_sources: frozenset[str]
     erased_refs: frozenset[str]
     newly_erased_peer_refs: frozenset[str]
-    #: Of the conversations in ``erased_refs``, those erased with what was imported of them that went on since, each
-    #: with the logs that say how: these were erased with it, so they alone say nothing that was.
+    #: Of the conversations in ``erased_refs``, those that were erased with what was imported of them, or with a file of
+    #: several, and went on since, each with the logs that say how: these were erased then too, so they alone say
+    #: nothing that was.
     gone_on: Mapping[str, frozenset[str]]
 
     @property
@@ -420,9 +422,12 @@ def expand_erasures(
     *,
     newly_erased_sources: AbstractSet[str] = frozenset(),
     went_on: AbstractSet[str] = frozenset(),
+    cut_of: AbstractSet[str] = frozenset(),
 ) -> ErasureExpansion:
     """Decode ``sources`` and propagate whole-source erasures to the peers of each (:func:`refs_of_peers`). ``went_on``
-    are the logs that were erased altogether and say something again."""
+    are the logs that were erased altogether and say something again. And ``cut_of`` are the conversations that
+    something was erased from in a log of several: what such a log still says of them may be shown, but not what was
+    imported of them."""
     decoded: dict[str, SourceEntry] = {}
     erased_sources: set[str] = set()
     erased_refs: set[str] = set()
@@ -431,21 +436,24 @@ def expand_erasures(
         info = decode_source_entry(src, entry)
         decoded[key] = info
         if info.erased and not beside_a_log(src):
-            erased_sources.add(src)
             erased_refs.update(info.refs)
+            if not called_by_path(src):  # another copy of such a file may have others in it
+                erased_sources.add(src)
     newly = erased_sources & newly_erased_sources
     logs = {source for source in erased_sources if imported_ref(source) is None}
     by_logs = _refs_of_erased(decoded, logs)
+    peers = refs_of_peers(decoded, erased_sources, by_logs)
     by_logs |= refs_of_peers(decoded, logs, by_logs)
+    erased_refs |= cut_of
     gone_on: dict[str, set[str]] = {}
-    for key in went_on & decoded.keys():
-        for ref in () if decoded[key].erased else decoded[key].refs:
-            if ref in erased_refs - by_logs:
+    for key, info in decoded.items():
+        for ref in () if info.erased else erased_refs.intersection(info.refs) - by_logs:
+            if key in went_on or (ref in cut_of and imported_ref(split_source_key(key)[1]) is None):
                 gone_on.setdefault(ref, set()).add(key)
     return ErasureExpansion(
         decoded=decoded,
         erased_sources=frozenset(erased_sources),
-        erased_refs=frozenset(erased_refs | refs_of_peers(decoded, erased_sources, erased_refs)),
+        erased_refs=frozenset(erased_refs | peers),
         newly_erased_peer_refs=frozenset(refs_of_peers(decoded, newly, _refs_of_erased(decoded, newly))),
         gone_on={ref: frozenset(keys) for ref, keys in gone_on.items()},
     )
@@ -471,14 +479,6 @@ def refs_of_peers(decoded: Mapping[str, SourceEntry], sources: AbstractSet[str],
         and (split_source_key(key)[1] in sources or not sessions.isdisjoint(map(session_with_agents, info.refs)))
         for ref in info.refs
     }
-
-
-def old_texts_erased(decoded: Mapping[str, SourceEntry]) -> set[str]:
-    """The conversations that ``siftd.db`` does not stand in for, also once their log is gone: all it had was put beside
-    the log, by whichever machine, and erased since."""
-    more = f"{OLD_MORE}/"
-    erased = (split_source_key(key)[1] for key, info in decoded.items() if info.erased)
-    return {ref for source in erased if source.startswith(more) and (ref := imported_ref(source)) is not None}
 
 
 def old_names_erased(

@@ -30,6 +30,7 @@ from siftd.ids import canonical_sid, session_ref
 
 _TO_SECOND = len("2026-12-24T10:00:00")
 
+BEGUN_ANEW = "erased in the generation before"  # why something is erased from a journal that was begun anew
 _BLANK = b"\n"  # what stands in a journal begun anew for a line that was erased from the one before
 
 _JOURNALED = {harness.name: harness for harness in HARNESSES if harness.journal is not None}
@@ -158,7 +159,7 @@ def _erase_blank(vault: Vault, at: Address, blank: list[int]) -> None:
     runs = ([n for _, n in run] for _, run in groupby(enumerate(blank), lambda each: each[1] - each[0]))
     if spans := [Span(replace(at, line=run[0]), len(run)) for run in runs]:
         with contextlib.suppress(VaultError):
-            vault.erase_many(spans, reason="erased in the generation before")
+            vault.erase_many(spans, reason=BEGUN_ANEW)
 
 
 def unnamed_lines(journal: Iterable[Line]) -> list[int]:

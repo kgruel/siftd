@@ -8,7 +8,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -16,11 +16,11 @@ from typing import Any, Literal, NamedTuple
 from ftsvec import Embedder, EmbedderUnavailable, Hit, Role, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
-from rawcask import Reader, normalize_device
+from rawcask import normalize_device
 
 from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
-from siftd.capture.vault import as_it_was, conversation_named, erased_from, last_kept, received_logs
+from siftd.capture.vault import as_it_was, conversation_named, last_kept, received_logs
 from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
@@ -75,6 +75,7 @@ from siftd.index.changes import (
     SourceEntry,
     beside_a_log,
     decode_source_entry,
+    expand_erasures,
     inc_state_key,
     join_old_names,
     parse_inc_state,
@@ -95,6 +96,7 @@ from siftd.index.fingerprints import (
     legacy_digest,
     scan_account,
     scan_vault_fingerprints,
+    something_erased,
 )
 from siftd.index.folds import FoldedSession, said_in
 from siftd.index.ledger import UNREAD
@@ -1519,7 +1521,8 @@ class OldShare:
 
     only_there: frozenset[str]  # the index takes them from it, as nothing else has them
     in_vault: frozenset[str]  # a log is about them, or what was imported before, also of what siftd.db never knew
-    erased: frozenset[str]  # something was erased from a source that is about them, or all of it
+    erased: frozenset[str]  # something was erased from them, or all of it, by what the vault says
+    unsure: Container[str]  # and those of which nobody can say: by what may be of them, or only the index remembers
     empty: frozenset[str]  # nobody said anything in them or tagged them, so they are not in the index
     imported: frozenset[str]  # the vault sources that this machine imported, also those erased since
     unread: frozenset[str]  # what it imported of them cannot be read
@@ -1576,7 +1579,8 @@ def shares_of_old_database(
         shares[account] = OldShare(
             only_there=frozenset(there),
             in_vault=frozenset(in_vault - there),
-            erased=frozenset(_with_something_erased(vault, entries)) | left_there.get(account or "", set()),
+            erased=(said := something_erased(expand_erasures(state["sources"]))).sure,
+            unsure=replace(said, sure=frozenset(left_there.get(account or "", set()) - said.sure)),
             empty=frozenset(ref for ref, (_why, _old, kept) in state["unsaid"].items() if not kept) - in_vault,
             imported=frozenset(imported.values()),
             unread=frozenset(
@@ -1588,14 +1592,6 @@ def shares_of_old_database(
             tags=tuple(e for e in legacy_tags_to_events(state["legacy_tags"]) if e.target in there | in_vault),
         )
     return shares
-
-
-def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], SourceEntry]) -> Iterator[str]:
-    """The conversations that a source says something of, by ``entries``, from which something was erased."""
-    for at in erased_from(Reader(vault_dir)) if is_there(vault_dir / "vault.json") else ():
-        yield from entries[at].refs if at in entries else ()
-        if (ref := imported_ref(at[1])) is not None:
-            yield ref
 
 
 _Rows = Sequence[Mapping[str, Any] | sqlite3.Row]

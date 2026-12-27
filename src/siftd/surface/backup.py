@@ -408,19 +408,17 @@ def _erased_in(target: Path, index_meta: Mapping[str, str], *, left_out: Contain
     knows it and no vault there says so: an index made of the backup elsewhere would show what was erased. Of the stores
     that are ``left_out`` nothing is said."""
     kept = kept_out(index_meta, over_accounts=(has_accounts := is_there(target / "accounts")))
-    there = {whose: set[str]() for whose, refs in kept.items() if refs and whose not in left_out}
+    there, in_old = {whose: 0 for whose, refs in kept.items() if refs and whose not in left_out}, dict[str, set[str]]()
     if there and is_there(old := target / "siftd.db"):
         with open_old_database(old) as conversations:
-            for one in conversations.conversations():
-                for whose in (one.owners if has_accounts else ()) or (_OWN,):
-                    there.get(whose, set()).add(one.ref)
-    for whose, in_old in there.items():
+            in_old = conversations.refs_by_owner(over_accounts=has_accounts)
+    for whose in there:
         vault = account_dirs(target / "accounts", whose)[0] if whose else target / "vault"
         with reading(whose, vault):
-            logs = scan_vault_fingerprints(vault, device=BACKUP_DEVICE).logs
-        doubt = in_doubt(kept[whose], noted_logs(index_meta, whose), logs)
-        there[whose] = (in_old & doubt.refs).union(*doubt.logs.values())
-    return sum(map(len, there.values()))
+            now = scan_vault_fingerprints(vault, device=BACKUP_DEVICE).fingerprints
+        doubt = in_doubt(kept[whose], noted_logs(index_meta, whose), now)
+        there[whose] = len((in_old.get(whose, set()) & doubt.refs).union(*doubt.logs.values()))
+    return sum(there.values())
 
 
 def _is_empty(has: Callable[[Path], bool], at: Path) -> bool:

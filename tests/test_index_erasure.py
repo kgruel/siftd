@@ -13,6 +13,8 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
+import hashlib
+import io
 import itertools
 import json
 import os
@@ -20,6 +22,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -32,7 +35,7 @@ import numpy as np
 import pytest
 from ftsvec import VectorStore
 from harnesslog import Harness
-from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam
+from harnesslog.decoders import HARNESSES, aider, claude_code, opencode, pi_roam
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
@@ -41,12 +44,13 @@ from rawcask.address import disk_name
 from test_capture_vault import log_of_each_harness
 from test_index_oracle import OPENS, assert_indexes_equal
 from test_legacy import write_old_vectors
-from verify.helpers import ConceptStubEmbedder, EmbeddingServer, RoamSession, build_rich_v16_db
+from verify.helpers import ConceptStubEmbedder, EmbeddingServer, RoamSession, build_rich_v16_db, vault_clock
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
-from siftd.capture import HostFacts, capture_source, erase_source
+from siftd.capture import HostFacts, capture_source, erase_source, erase_sources, spread_erasures
 from siftd.capture.exchange import Diverged, Store
 from siftd.capture.vault import conversation_named, note_received, primary_of
+from siftd.cli import main
 from siftd.ids import (
     OLD_KINDS,
     OLD_MORE,
@@ -76,7 +80,7 @@ from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs, index_lock_path
 from siftd.surface.backup import MARKER, back_up
-from siftd.surface.erase import erase_conversation
+from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.importing import import_old_database
 from siftd.surface.ops import CallContext
 from siftd.surface.remote import Remote
@@ -1322,14 +1326,19 @@ def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: li
         assert says(texts_in(index)) == says(every) - erased
 
 
+@pytest.mark.parametrize("seen", [True, False], ids=["", "that no index has read"])
 @pytest.mark.parametrize(
     ("harness", "what"),
     [pytest.param(harness, "all", id=harness.name) for harness in HARNESSES]
-    + [pytest.param(pi_roam.HARNESS, "an agent's", id="an agent of pi_roam")],
+    + [pytest.param(pi_roam.HARNESS, "an agent's", id="an agent of pi_roam")]
+    + [pytest.param(aider.HARNESS, "a line", id="a line of aider")],
 )
-def test_a_log_that_was_erased_and_is_taken_in_anew_goes_nowhere(tmp_path: Path, harness: Harness, what: str) -> None:
-    """Whichever harness wrote it, also one that keeps several conversations in a file, of which the vault does not say
-    which they were; and also before the index has read it. What siftd.db has of them stays out as well."""
+def test_a_log_that_was_erased_and_is_taken_in_anew_goes_nowhere(
+    tmp_path: Path, harness: Harness, what: str, seen: bool
+) -> None:
+    """Whichever harness wrote it, also one that keeps several conversations in a file, whether or not an index has
+    ``seen`` it before; and also before the index has read it anew. Nor does what siftd.db has of them; but the others
+    in the file are listed as before."""
     log, inputs = log_of_each_harness(tmp_path / "logs")[harness.name]
     vault, old = Vault(tmp_path / "vault", "laptop"), tmp_path / "siftd.db"
     ctx = CallContext(tmp_path / "index.db", vault.root, tmp_path / "tags", tmp_path / "vectors", old, device="laptop")
@@ -1339,9 +1348,9 @@ def test_a_log_that_was_erased_and_is_taken_in_anew_goes_nowhere(tmp_path: Path,
         facts = HostFacts(None, None, inputs.get("tz", ZoneInfo("UTC")))
         return capture_source(vault, harness, log, source_id=name, host_facts=facts, force=True).source
 
-    def listed(make: Callable[..., RebuildResult] = update_index) -> set[str]:
-        make(index_path=ctx.index_path, vault_dir=vault.root, legacy_db=old, device="laptop", build_atlas=False)
-        with contextlib.closing(open_index_ro(ctx.index_path)) as conn:
+    def listed(make: Callable[..., RebuildResult] = update_index, index: Path = ctx.index_path) -> set[str]:
+        make(index_path=index, vault_dir=vault.root, legacy_db=old, device="laptop", build_atlas=False)
+        with contextlib.closing(open_index_ro(index)) as conn:
             return {ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions")}
 
     def pushes_all_but(*held_back: str) -> bool:
@@ -1364,34 +1373,330 @@ def test_a_log_that_was_erased_and_is_taken_in_anew_goes_nowhere(tmp_path: Path,
         return True
 
     source, others = take_in(), {session_ref("claude_code", "another")}
-    refs = listed() - others
+    refs = listed(index=tmp_path / "elsewhere.db") - others
     in_p = [AnnotationEvent.placing(ref, "p", at=_AT, by="ada") for ref in sorted(refs | others)]
     append_annotations(ctx.annotations_dir, "laptop", in_p)
     _old_database_of(old, {parse_session_ref(ref)[1]: ["said before"] for ref in refs}, {}, harness.name)
-    assert listed() == refs | others and pushes_all_but()
-    gone = refs if what == "all" else {max(refs, key=len)}
+    assert not seen or (listed() == refs | others and pushes_all_but())
+    gone = refs if what == "all" else {min(refs, key=lambda ref: (-len(ref), ref))}
     if what == "all":
         erase_source(vault, Address("laptop", source), reason="for good")
+    elif what == "a line":
+        asked = next(n for n, line in enumerate(log.read_text().splitlines(), 1) if line.startswith("#### "))
+        erase_source(vault, Address("laptop", source, 1, asked), reason="for good")
     else:
-        erase_conversation(
-            session_id(*gone), index_path=ctx.index_path, vault_dir=vault.root, accounts_dir=None, device="laptop"
-        )
-    assert listed() == (refs | others) - gone and pushes_all_but()
+        erase_sources(vault, [Address("laptop", source)], refs=gone, reason="for good")
+    left = refs - gone if what != "a line" else refs
+    assert listed() == left | others and pushes_all_but()
 
     (device := vault.root / "devices" / "laptop").rename(tmp_path / "away")
-    assert not listed(rebuild_index)
+    assert listed(rebuild_index) == refs - gone  # which siftd.db has
     take_in(), capture_source(vault, CLAUDE, tmp_path / "another.jsonl", force=True)
-    assert pushes_all_but(source) and listed().isdisjoint(gone) and pushes_all_but(source)
+    assert pushes_all_but(source) and listed() == (refs | others) - gone and pushes_all_but(source)
     moved = take_in("moved")  # which nobody can tell by its name
-    assert listed().isdisjoint(gone) and pushes_all_but(*sorted((source, moved)))
+    assert listed() == (refs | others) - gone and pushes_all_but(*sorted((source, moved)))
     shutil.rmtree(device)
     (tmp_path / "away").rename(device)
-    assert listed() == (refs | others) - gone and pushes_all_but()
+    assert listed() == left | others and pushes_all_but()
+
+
+def test_where_nobody_knows_from_which_conversation_was_erased_a_person_can_say(tmp_path: Path) -> None:
+    """siftd 0.18.0rc1 did not write it down. What only siftd.db has of Aider's is left out then, and the doctor says
+    how many that is; an import leaves it there, and does not say that siftd.db is not needed, until it is told."""
+    file, vault, old = (
+        _FileOfSeveral(aider.HARNESS, tmp_path / "logs"),
+        Vault(tmp_path / "vault", "laptop"),
+        tmp_path / "siftd.db",
+    )
+    for name in ("A", "A", "B", "B"):
+        file.goes_on(name)
+    in_old = {parse_session_ref(file.ref(name))[1]: [*file.said[name], f"{name} said it to 0.17."] for name in "AB"}
+    _old_database_of(old, {**in_old, "in-no-file": ["Z says 1."]}, {}, "aider")
+    source = capture_source(
+        vault, aider.HARNESS, file.path, host_facts=HostFacts(tz=ZoneInfo("UTC")), force=True
+    ).source
+    paths = {
+        "index": "index.db",
+        "vault": "vault",
+        "annotations": "tags",
+        "vectors": "vectors",
+        "legacy-db": "siftd.db",
+    }
+
+    (tmp_path / "config.toml").touch()
+
+    def siftd(*argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        named = [
+            f"--{flag}={tmp_path / name}"
+            for flag, name in {**paths, "accounts": "none", "config": "config.toml"}.items()
+        ]
+        return main([*named, *argv], stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+    def told() -> list[str]:
+        assert siftd("ingest", "--skip-capture", "--no-atlas", "--no-embed")[0] == 0
+        return [one["note"] for one in json.loads(siftd("doctor", "--json")[1])["findings"] if one["kind"] == "unsure"]
+
+    assert told() == []
+    vault.erase(Address(vault.device, source, 1, 3), reason="as 0.18.0rc1 did")
+    (note,) = told()
+    assert note.startswith(f"1 conversation that only {old} has is left out of the index") and source in note
+    assert "`siftd db import --unsure` takes it in" in note
+    rc, out, err = siftd("db", "import")
+    assert rc == 1 and "you can delete it" not in out and "3 conversations stay in siftd.db alone" in err
+    assert "`siftd db import --unsure`" in err and siftd("db", "import")[0] == 1
+    rc, out, err = siftd("db", "import", "--unsure")
+    assert rc == 0 and "stay" not in err and "you can delete it" in out and told() == []
+    with contextlib.closing(open_index_ro(tmp_path / "index.db")) as conn:
+        listed = {ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions")}
+    assert listed == {file.ref("A"), file.ref("B"), session_ref("aider", "in-no-file")}
+    assert siftd("db", "import")[0] == 0
 
 
 def _whole_at(backup: Path) -> str | None:
     """When a backup says that it was whole."""
     return json.loads((backup / MARKER).read_text()).get("at") if (backup / MARKER).is_file() else None
+
+
+class _FileOfSeveral:
+    """A log of a harness that keeps several conversations in one file. Each is called by a letter, and says a question
+    and an answer of two lines in turn: ``said``, by now, line by line."""
+
+    def __init__(self, harness: Harness, root: Path) -> None:
+        self.harness, self.said, self._agents = harness, dict[str, list[str]](), dict[str, int]()
+        root.mkdir()
+        self.path = root / (".aider.chat.history.md" if harness is aider.HARNESS else "opencode.db")
+        if harness is pi_roam.HARNESS:
+            self._roam = RoamSession(root, "roam")
+            self.path = self._roam.path
+        elif harness is opencode.HARNESS:
+            self._write("CREATE TABLE session (id, directory, parent_id, time_created, time_updated)")
+            for table in ("message (id, session_id", "part (id, message_id, session_id"):
+                self._write(f"CREATE TABLE {table}, data, time_created, time_updated)")
+
+    def _write(self, statement: str, values: tuple[Any, ...] = ()) -> None:
+        with contextlib.closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute(statement, values)
+
+    def ref(self, name: str) -> str:
+        nth = ord(name) - ord("A")
+        if self.harness is pi_roam.HARNESS:
+            sid = f"roam.{self._agents[name]}" if nth else "roam"
+        elif self.harness is opencode.HARNESS:
+            sid = f"oc-{name}"
+        else:
+            sid = f"{hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()[:12]}::2025-07-15T{nth:02}:00:00"
+        return session_ref(self.harness.name, sid)
+
+    def goes_on(self, name: str) -> None:
+        """Aider only writes on at the end of its file, where the last one is."""
+        is_new, lines = name not in self.said, self.said.setdefault(name, [])
+        is_answer, nth = len(lines) % 3 > 0, ord(name) - ord("A")
+        said = [f"{name} says {len(lines) + n}." for n in ((1, 2) if is_answer else (1,))]
+        lines += said
+        text = "\n".join(said)
+        if self.harness is pi_roam.HARNESS:
+            if is_new:
+                self._agents[name] = self._roam.send_agent(1) if nth else 1
+            (self._roam.answer if is_answer else self._roam.ask)(self._agents[name], text)
+        elif self.harness is opencode.HARNESS:
+            at, who = 1752573600000 + 1000 * len(lines), {"role": "assistant" if is_answer else "user"}
+            if is_new:
+                self._write("INSERT INTO session VALUES (?, '/work', NULL, ?, ?)", (f"oc-{name}", at, at))
+            row = (f"{name}{len(lines)}", f"oc-{name}")
+            self._write("INSERT INTO message VALUES (?, ?, ?, ?, ?)", (*row, json.dumps(who), at, at))
+            part = json.dumps({"type": "text", "text": text})
+            self._write("INSERT INTO part VALUES (?, ?, ?, ?, ?, ?)", (f"part {text}", *row, part, at, at))
+        else:
+            header = f"# aider chat started at 2025-07-15 {nth:02}:00:00\n\n" if is_new else ""
+            with self.path.open("a") as log:
+                log.write(f"{header}{'' if is_answer else '#### '}{text}\n\n")
+
+
+_OF_SEVERAL = st.one_of(
+    st.sampled_from(
+        [(step,) for step in ("index", "import", "index", "import", "rebuild", "spread", "goes on", "another")]
+    ),
+    st.tuples(st.just("erase"), st.integers(0, 20)),  # a line
+    st.tuples(st.just("erase"), st.sampled_from(["the file", "what it was first", "the last one"])),
+    st.tuples(st.just("erased by 0.18.0rc1"), st.just("the file") | st.integers(0, 20)),
+)
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    harness=st.sampled_from([aider.HARNESS, opencode.HARNESS, pi_roam.HARNESS]),
+    several=st.integers(1, 3),
+    steps=st.lists(_OF_SEVERAL, max_size=6),
+    late=st.sampled_from([0, 0, 1, 2]),
+    another=st.booleans(),
+)
+@example(aider.HARNESS, 2, [("index",), ("erase", 2), ("import",)], 0, True)
+@example(aider.HARNESS, 2, [("erase", "the file"), ("index",), ("goes on",)], 0, True)
+@example(aider.HARNESS, 2, [("index",), ("import",), ("erase", "the file")], 0, True)
+@example(aider.HARNESS, 2, [("index",), ("erased by 0.18.0rc1", 2), ("import",)], 0, True)
+@example(opencode.HARNESS, 1, [("index",), ("erase", "the last one"), ("another",), ("import",)], 0, True)
+@example(opencode.HARNESS, 3, [("another",), ("erase", "what it was first"), ("import",)], 0, True)
+@example(opencode.HARNESS, 2, [("index",), ("erased by 0.18.0rc1", "the file"), ("another",), ("import",)], 0, True)
+@example(opencode.HARNESS, 1, [("import",), ("erase", "the file"), ("goes on",)], 1, False)
+@example(opencode.HARNESS, 1, [("import",), ("erase", "the file"), ("spread",), ("goes on",)], 1, False)
+@example(pi_roam.HARNESS, 2, [("import",), ("erase", "the file"), ("goes on",)], 1, False)
+@example(pi_roam.HARNESS, 2, [("import",), ("erase", "the last one")], 1, False)
+@example(pi_roam.HARNESS, 3, [("index",), ("erase", "the last one"), ("import",)], 0, True)
+@example(aider.HARNESS, 2, [("index",), ("erase", 0), ("goes on",)], 1, False)
+@example(aider.HARNESS, 2, [("index",), ("erased by 0.18.0rc1", 2)], 0, True)
+@example(aider.HARNESS, 1, [("index",), ("import",), ("erase", "the file")], 2, False)
+@example(aider.HARNESS, 2, [("index",), ("erased by 0.18.0rc1", 2), ("import",)], 0, False)
+@example(aider.HARNESS, 2, [("index",), ("erase", 4), ("import",)], 0, False)
+def test_an_erasure_from_a_file_of_several_conversations_is_of_those_alone(
+    harness: Harness, several: int, steps: list[tuple[Any, ...]], late: int, another: bool
+) -> None:
+    """siftd.db says more of each than the file, and may have one that is in no file. The first ``late`` steps are gone
+    before the file is captured. Whatever is erased, by its address or
+    by the conversation, also before an index has read it, no index gives back: not one that is made from nothing, nor
+    one of a backup that calls itself whole, or of what a server is sent; and none of it goes to whoever makes vectors.
+    All others are listed as before, and once an import says that siftd.db is not needed, the vault has all that they
+    say. Where 0.18.0rc1 erased, nobody knows from which it was: then an import says so, and takes them in if told."""
+    with tempfile.TemporaryDirectory(prefix="siftd_several_") as tmp, contextlib.ExitStack() as clock:
+        root, sent, ticks = Path(tmp), set[str](), itertools.count(time.time() - 10**6)
+        clock.enter_context(vault_clock(lambda: next(ticks)))  # each erasure at a time of its own
+        file, vault, old = _FileOfSeveral(harness, root / "logs"), Vault(root / "vault", "laptop"), root / "siftd.db"
+        stores: dict[str, Any] = {"vault_dir": vault.root, "accounts_dir": None, "legacy_db": old}
+        ctx = CallContext(root / "index.db", annotations_dir=root / "tags", vectors_dir=None, device="laptop", **stores)
+        for name in "ABC"[:several]:
+            file.goes_on(name), file.goes_on(name)
+        in_old = {name: {*texts, f"{name} said it to 0.17."} for name, texts in file.said.items()}
+        refs = {name: file.ref(name) for name in file.said}
+        if another:
+            in_old["Z"], refs["Z"] = {"Z says 1."}, session_ref(harness.name, "in-no-file")
+        _old_database_of(old, {parse_session_ref(refs[n])[1]: sorted(in_old[n]) for n in in_old}, {}, harness.name)
+        kept: list[dict[str, set[str]]] = []  # what is left of each generation, by whose it is
+        gone, touched, untold, source = set[str](), set[str](), False, Address("laptop", "none")
+
+        class Listens(ConceptStubEmbedder):
+            def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+                sent.update(texts)
+                return super().embed(texts, role)
+
+        def capture() -> Address:
+            facts = HostFacts(tz=ZoneInfo("UTC"))
+            source = capture_source(vault, harness, file.path, host_facts=facts, force=True).source
+            now = {name: {*texts} for name, texts in file.said.items()}
+            if vault.generation(Address("laptop", source)).address.generation == 1:
+                kept.clear()  # A database has another name after it was erased, and an ingest reads it at once.
+                index_at(ctx.index_path, update_index) if ctx.index_path.exists() else None
+            if harness is opencode.HARNESS:  # which has all of it again
+                kept.append(now)
+            else:
+                kept[:] = [{name: texts - gone for name, texts in now.items()}]
+            return Address("laptop", source)
+
+        def says(texts: Iterable[str]) -> set[str]:
+            together = " ".join(texts)
+            return {text for said in (*in_old.values(), *file.said.values()) for text in said if text in together}
+
+        def index_at(path: Path, make: Callable[..., RebuildResult] = rebuild_index, **where: Any) -> tuple[set, set]:
+            """The conversations that it lists, and what it says."""
+            make(index_path=path, **{**stores, "device": "laptop", "build_atlas": False, **where})
+            with contextlib.closing(open_index_ro(path)) as conn:
+                listed = {ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions")}
+                return listed, says(text for (text,) in conn.execute("SELECT text FROM searchidx_chunks"))
+
+        def in_the_vault() -> set[str]:
+            found = list[bytes]()
+            for at in vault.sources():
+                for n in range(vault.generation(at).address.generation or 0):
+                    if (gen := vault.generation(replace(at, generation=n + 1))).shape == "lines":
+                        found += (line.data or b"" for line in vault.lines(gen.address))
+                    elif not gen.erased:
+                        found.append(vault.read(gen.address))
+            return says(text.decode(errors="replace") for text in found)
+
+        def erase(what: str | int, by_rc1: bool) -> None:
+            nonlocal untold
+            at, whole = source, [n for n, left in enumerate(kept, 1) if any(left.values())]
+            if what == "the last one":
+                name = [*file.said][-1] if ctx.index_path.exists() else ""
+                if not name:
+                    return
+                with contextlib.suppress(CannotErase, FileNotFoundError):  # as there are others, or no index knows it
+                    erase_conversation(session_id(refs[name]), index_path=ctx.index_path, device="laptop", **stores)
+                    texts = {text for left in kept for text in left.pop(name, ())}
+                    gone.update(texts, in_old.get(name, ())), touched.add(name)
+                return
+            if isinstance(what, int):
+                rows = [row for row in vault.lines(source) if row.data] if harness.lines else []
+                rows = rows if harness.journal is None else [row for row in rows if b" says " in (row.data or b"")]
+                if not rows or (by_rc1 and harness.journal):
+                    return
+                row = rows[what % len(rows)]
+                at, text = row.address, row.data or b""
+                here = {name for name, texts in kept[0].items() for one in texts if one.encode() in text}
+                if harness is aider.HARNESS:  # The one that it was in; and that it is read as, once a header is gone.
+                    left = [line.data or b"" for line in itertools.islice(vault.lines(source), at.line)]
+                    for lines in left, file.path.read_bytes().splitlines()[: at.line]:
+                        here.add([*file.said][max(b"".join(lines).count(b"# aider chat") - 1, 0)])
+                touched.update(here), gone.update(one for of in kept[0].values() for one in of if one.encode() in text)
+            elif by_rc1 and harness.journal:
+                return
+            else:
+                if what == "what it was first":
+                    at, whole = replace(source, generation=1), [n for n in whole if n == 1]
+                for n in whole:
+                    touched.update(kept[n - 1])
+                    gone.update(*kept[n - 1].values(), *(in_old.get(name, ()) for name in kept[n - 1]))
+            facts = vault.generation(Address("laptop", f"{source.source}/facts.json"))
+            is_unread = harness is aider.HARNESS and bool(facts.erased)  # as its time zone went with the file before
+            untold |= by_rc1 or is_unread
+            if by_rc1:
+                vault.erase(at, reason="as 0.18.0rc1 did")
+            else:
+                erase_source(vault, at, reason="for good")
+            for left in kept if at.line else (kept[n - 1] for n in whole):
+                for name in left:
+                    left[name] = left[name] - gone if at.line else set()
+
+        for nth, (how, *what) in enumerate([*steps, *[("index",)] * (late + 1 - len(steps))]):
+            if nth == late:
+                source = capture()
+            if how in ("index", "rebuild"):
+                index_at(ctx.index_path, update_index if how == "index" else rebuild_index)
+            elif how == "spread":  # as each ingest does first
+                spread_erasures(vault)
+            elif how in ("goes on", "another"):
+                name = [*file.said][-1] if how == "goes on" else chr(ord([*file.said][-1]) + 1)
+                file.goes_on(name)
+                source = capture() if nth >= late else source
+                refs[name] = file.ref(name)
+            elif how == "import":
+                index_at(ctx.index_path, update_index)
+                done = import_old_database(ctx)
+                assert not done.left or untold
+                assert done.left or in_the_vault() >= set().union(*(in_old[name] for name in in_old.keys() - touched))
+            elif nth >= late:
+                erase(*what, by_rc1=how != "erase")
+
+        gone -= set().union(*kept[-1].values())  # it is said again by the file as it was captured last
+        if untold:  # What the vault itself has is not hidden: a person may have imported it since.
+            gone -= in_the_vault()
+        listed, shown = index_at(ctx.index_path, update_index)
+        anew = index_at(root / "anew.db", embedder=Listens(), vectors_dir=root / "vectors")
+        assert not gone & (shown | anew[1] | says(sent)) and anew == (listed, shown)
+        assert untold or listed >= {refs[name] for name in in_old.keys() - touched}
+        if harness is not aider.HARNESS:  # where the line that begins it may be what was erased
+            assert listed >= {refs[name] for name, left in kept[-1].items() if left}
+        work = Store(root / "server" / "vault", root / "server" / "tags", "work")
+        push_to(ctx, Remote("work", "https://work.example", EVERYTHING, {}, "[auth]"), work)
+        assert not gone & index_at(root / "server.db", vault_dir=work.vault, legacy_db=None)[1]
+        back_up(target := root / "backup", **stores, annotations_dir=ctx.annotations_dir, index_path=ctx.index_path)
+        assert _whole_at(target)
+        there = {"vault_dir": target / "vault", "legacy_db": target / "siftd.db"}
+        assert not gone & index_at(root / "elsewhere.db", **there)[1]
+        assert spread_erasures(vault).held_by or untold or not gone & in_the_vault()
+        if untold:
+            index_at(ctx.index_path, update_index)
+            assert not import_old_database(ctx, unsure=True).left
+            assert in_the_vault() >= set().union(*(in_old[name] for name in in_old.keys() - touched))
 
 
 @pytest.mark.parametrize("anew", [False, True], ids=["updated in place", "made anew"])

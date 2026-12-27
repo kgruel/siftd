@@ -87,17 +87,21 @@ from siftd.capture.exchange import (
 )
 from siftd.capture.host import Git
 from siftd.capture.vault import (
+    Cut,
     LogTooLarge,
     NotCaptured,
     Owing,
     UnknownFormat,
+    cut_sources,
     find_erased_copies,
+    naming,
     note_received,
     received_logs,
 )
 from siftd.capture.wire import parcel_to_json
-from siftd.ids import OLD_KINDS, imported_source
+from siftd.ids import OLD_KINDS, imported_source, session_ref
 from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.index.schema import open_index_ro
 from siftd.surface.ops import CallContext, update_index_of
 from siftd.surface.sync_desk import SyncDesk
 
@@ -1403,6 +1407,119 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("a", facts)) == homelab.read(Address("b", facts))
     erase_source(homelab, Address("a", facts), reason="facts")
     assert homelab.read(Address("b", facts))
+
+
+def _aider_file(folder: Path, sessions: int) -> tuple[Path, list[str]]:
+    """A file of so many of them, each of four lines, and what each is called."""
+    log = folder / ".aider.chat.history.md"
+    folder.mkdir(exist_ok=True)
+    begun = [
+        f"2025-07-{15 + n // 3600 // 24} {n // 3600 % 24:02}:{n // 60 % 60:02}:{n % 60:02}" for n in range(sessions)
+    ]
+    log.write_text("".join(f"# aider chat started at {at}\n\n#### Ask {n}\n\n" for n, at in enumerate(begun)))
+    digest = hashlib.sha256(str(log.resolve()).encode()).hexdigest()[:12]
+    return log, [session_ref("aider", f"{digest}::{at.replace(' ', 'T')}") for at in begun]
+
+
+_A, _B = (f"session:aider/0123456789ab::2025-07-15T{hour}:00:00" for hour in (10, 11))
+
+
+@pytest.mark.parametrize(
+    ("reasons", "cut"),
+    [
+        ([naming([_A], "why")], Cut(frozenset({_A}))),
+        ([naming([], "of no conversation")], Cut()),
+        ([naming([_A], "why"), "why"], Cut(frozenset({_A}))),  # one record twice, which a server had without the names
+        ([naming([_A], "why"), naming([_B], "why")], Cut(frozenset({_A, _B}))),  # two in one second
+        *(
+            ([reason], Cut(untold=True))
+            for reason in ("why", None, 5, "erased in another copy", 'of ["', "of [" * 9**5)
+        ),
+        *(
+            ([f"of {json.dumps(names)} why"], Cut(untold=True))
+            for names in (
+                [_A, "session:claude_code/x"],
+                ["session:aider/a b"],
+                [1, None],
+                [{"a": 1}],
+                ["session:aider/\ud800"],
+            )
+        ),
+    ],
+    ids=lambda what: str(what)[:40],
+)
+def test_the_conversations_that_an_erasure_names_count_where_they_make_sense(
+    tmp_path: Path, reasons: list[object], cut: Cut
+) -> None:
+    """A record of another machine may say anything. What makes no sense is as if it named none: then nobody knows from
+    which it was, and an index is made all the same."""
+    vault = Vault(tmp_path / "vault", "laptop")
+    facts = HostFacts(tz=ZoneInfo("UTC"))
+    source = capture_source(
+        vault, aider.HARNESS, _aider_file(tmp_path / "p", 2)[0], host_facts=facts, force=True
+    ).source
+    record = {"v": 1, "when": "2026-12-22T10:00:00Z", "erase": f"cap:laptop/{source}@1:3", "lines": 1}
+    record |= {"first_byte": 45, "bytes": 11}
+    log = vault.root / "devices" / "desk" / "erasures.jsonl"
+    log.parent.mkdir()
+    lines = (json.dumps(record | ({"reason": reason} if reason is not None else {})) for reason in reasons)
+    log.write_text("".join(line + "\n" for line in lines))
+    assert cut_sources(vault) == {("laptop", source): cut}
+    ctx = CallContext(tmp_path / "index.db", vault.root, tmp_path / "tags", None, None, device="laptop")
+    update_index_of(ctx)
+    assert len(scan_vault_fingerprints(vault.root, device="laptop").logs) == 1 and ctx.index_path.exists()
+
+
+def test_what_is_captured_while_a_file_is_erased_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The erasure names the conversations that were read, and takes these and no other. A line is of the conversation
+    that it stands in, also where it says nothing by itself."""
+    vault, (log, refs) = Vault(tmp_path / "vault", "laptop"), _aider_file(tmp_path / "p", 3)
+    text = log.read_text()
+
+    def capture(sessions: int) -> str:
+        log.write_text("".join(text.splitlines(keepends=True)[: 4 * sessions]))
+        return capture_source(vault, aider.HARNESS, log, host_facts=HostFacts(tz=ZoneInfo("UTC")), force=True).source
+
+    def reads(bundle: Bundle) -> Iterator[Any]:
+        capture(3)
+        return records(bundle)
+
+    source = capture(2)
+    for line, nth in ((1, 0), (4, 0), (5, 1)):
+        erase_source(vault, Address("laptop", source, 1, line))
+        assert cut_sources(vault)["laptop", source] == Cut(frozenset(refs[: nth + 1]))
+    monkeypatch.setattr("siftd.capture.vault.records", reads)
+    erase_source(vault, Address("laptop", source))
+    left = [line.data for line in vault.lines(Address("laptop", source))]
+    assert left[:8] == [None] * 8 and b"Ask 2" in b"".join(line or b"" for line in left)
+    assert cut_sources(vault)["laptop", source] == Cut(frozenset(refs[:2]))
+
+
+@pytest.mark.parametrize("goes", [True, False], ids=["and no more", "with one more"])
+def test_a_copy_of_a_file_keeps_the_conversations_that_were_not_erased(tmp_path: Path, goes: bool) -> None:
+    """Another machine had more of the file. That goes too, where it is of the conversations that were erased. If there
+    is one more in it, what is the same goes, and that one stays and is listed."""
+    root, (log, refs) = tmp_path / "vault", _aider_file(tmp_path / "p", 3)
+    text, hours = log.read_text(), itertools.count(1765180800, 3600)
+    two = "".join(text.splitlines(keepends=True)[:8])
+
+    def capture(device: str) -> Address:
+        vault = Vault(root, device, now=lambda: next(hours))
+        return capture_source(vault, aider.HARNESS, log, host_facts=HostFacts(tz=ZoneInfo("UTC")), force=True).address
+
+    log.write_text(two)
+    mine = capture("laptop")
+    log.write_text(f"{two}#### And more\n" if goes else text)
+    other, vault = capture("bench"), Vault(root, "laptop", now=lambda: next(hours))
+    erase_source(vault, replace(mine, generation=None))
+    spread_erasures(vault)
+    left = [line.address.line for line in vault.lines(other) if line.data is not None]
+    assert left == ([] if goes else [9, 10, 11, 12]) and find_erased_copies(vault) == ([], [])
+    ctx = CallContext(tmp_path / "index.db", root, tmp_path / "tags", None, None, device="laptop")
+    update_index_of(ctx)
+    with contextlib.closing(open_index_ro(ctx.index_path)) as conn:
+        listed = [ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions")]
+    assert listed == ([] if goes else refs[2:])
 
 
 @pytest.mark.parametrize(

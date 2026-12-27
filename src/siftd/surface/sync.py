@@ -398,8 +398,8 @@ def _logs_in_doubt(ctx: CallContext) -> dict[tuple[str, str], set[str]]:
     has_accounts = ctx.accounts_dir is not None and is_there(ctx.accounts_dir)
     if not (known := kept_out(meta, over_accounts=has_accounts).get("")):
         return {}
-    logs = scan_vault_fingerprints(ctx.vault_dir, device=ctx.device).logs
-    return {split_source_key(key): refs for key, refs in in_doubt(known, noted_logs(meta, ""), logs).logs.items()}
+    now = scan_vault_fingerprints(ctx.vault_dir, device=ctx.device).fingerprints
+    return {split_source_key(key): refs for key, refs in in_doubt(known, noted_logs(meta, ""), now).logs.items()}
 
 
 def _under_other_names(

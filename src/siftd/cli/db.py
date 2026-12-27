@@ -109,6 +109,12 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         parents=[shared],
     )
     old.add_argument("--dry-run", action="store_true", help="Say what would be imported, and import nothing")
+    old.add_argument(
+        "--unsure",
+        action="store_true",
+        help="Also what something may have been erased from, where the vault does not say from which conversation of a "
+        "file: you say that it was from others",
+    )
 
 
 @dataclass(frozen=True)
@@ -173,7 +179,7 @@ def _not_one_history(remote: str, ctx: CallContext) -> str:
 def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
     if unnamed := lacks_a_name(ns.device, path=ctx.config_path):
         raise CannotImport(unnamed)
-    done = import_old_database(ctx, dry_run=ns.dry_run)
+    done = import_old_database(ctx, unsure=ns.unsure, dry_run=ns.dry_run)
     stay = [
         Remainder(
             "only-in-old-database",
