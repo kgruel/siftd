@@ -523,12 +523,14 @@ def test_an_old_id_is_there_for_as_long_as_something_says_it(tmp_path: Path, bes
 
 
 def _old_rows(sid: str, old_id: str, remote: str | None, *, says: bool) -> bytes:
-    """What ``siftd db import`` puts in a vault: what siftd 0.17 called a conversation, and with ``says`` all of it."""
+    """What ``siftd db import`` puts in a vault: what siftd 0.17 called a conversation, and with ``says`` all of it. It
+    called no two the same."""
+    called = f"{sid}/{old_id}"
     text = json.dumps({"text": "Said before"})
     none = dict.fromkeys(("id", "conversation_id", "kind", "timestamp", "external_id", "parent_id", "sequence"))
-    said = {"id": "e", "conversation_id": old_id, "kind": "prompt", "timestamp": "2026-01-01T00:00:00Z"}
-    ran = {"id": old_id, "external_id": f"claude_code::{sid}", "harness_id": "h", "started_at": "2026-01-01T00:00:00Z"}
-    of = {"kind": "conversation", "target_kind": "conversation", "target_id": old_id, "tag_id": "t", "applied_at": None}
+    said = {"id": "e", "conversation_id": called, "kind": "prompt", "timestamp": "2026-01-01T00:00:00Z"}
+    ran = {"id": called, "external_id": f"claude_code::{sid}", "harness_id": "h", "started_at": "2026-01-01T00:00:00Z"}
+    of = {"kind": "conversation", "target_kind": "conversation", "target_id": called, "tag_id": "t", "applied_at": None}
     tables = {
         "harnesses": {"id": "h", "name": "claude_code", "source": None, "log_format": None, "display_name": None},
         "workspaces": {"id": "w", "path": "/work/x", "git_remote": remote},

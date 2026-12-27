@@ -335,9 +335,10 @@ def require_stores(
         if not (same_place and was and was != str(place.resolve()))
     ]
     if gone:
+        shown = ", and siftd.db may show there what was erased" if legacy_db is not None and is_there(legacy_db) else ""
         raise StoresGoneError(
             f"the index has {'; '.join(gone)}. Is a disk not mounted, or a path wrong? The index was left as it is. If "
-            "that is gone for good, `siftd rebuild` makes the index of what is left"
+            f"that is gone for good, `siftd rebuild` makes the index of what is left{shown}"
         )
 
 
