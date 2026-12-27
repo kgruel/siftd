@@ -20,7 +20,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -44,6 +44,7 @@ from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.capture.vault import note_received
 from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, canonical_sid, imported_source, session_id, session_ref
+from siftd.index import StoresGoneError, require_stores
 from siftd.index.embedder import EmbedderSettings, Making, RemoteEmbedder
 from siftd.index.query import (
     captured_logs,
@@ -52,13 +53,16 @@ from siftd.index.query import (
     list_conversations,
     list_workspaces,
 )
-from siftd.index.rebuild import RebuildResult, rebuild_index, told_to_erase
+from siftd.index.rebuild import KEPT_OUT, RebuildResult, rebuild_index, told_to_erase
 from siftd.index.schema import index_write_lock, open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs, index_lock_path
+from siftd.surface.backup import MARKER, back_up
+from siftd.surface.importing import import_old_database
+from siftd.surface.ops import CallContext
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1046,6 +1050,202 @@ def test_what_somebody_was_told_is_erased_is_neither_sent_nor_made_a_vector_of(
             anew = {*replies} - {None} or any(goes_away for _, goes_away in filter(None, fails))
             assert how == "update with what is new" or anew or len(paid) <= 4 * times
         assert max(paid, default=0) <= times + old_vectors
+
+
+@pytest.mark.parametrize("stands", ["as it was made", "of an earlier 0.18", "of another version", "cut off"])
+def test_a_rebuild_without_the_vault_learns_from_any_index_what_was_erased(tmp_path: Path, stands: str) -> None:
+    """Also from one that does not say so by itself yet, but only what the vault said, or that this siftd cannot read
+    otherwise, or that somebody was killed over who wrote to it."""
+    index, vault, old = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop"), tmp_path / "siftd.db"
+    build_rich_v16_db(old)
+    capture_source(vault, CLAUDE, _log_of(tmp_path, "bob-shared"), force=True)
+    where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "legacy_db": old, "build_atlas": False}
+    update_index(**where)
+    erase_source(vault, Address("laptop", "claude_code/bob-shared"), reason="for good")
+    update_index(**where)
+    change = {
+        "as it was made": "SELECT 1",
+        "of an earlier 0.18": f"DELETE FROM index_meta WHERE key = '{KEPT_OUT}'",
+        "of another version": "UPDATE index_meta SET value = '1' WHERE key = 'schema_version'",
+        "cut off": "UPDATE searchidx_chunks SET text = text || hex(zeroblob(99999))",  # more than it holds unwritten
+    }
+    with contextlib.closing(sqlite3.connect(index)) as conn:
+        conn.execute("PRAGMA cache_size = 1")
+        conn.execute(change[stands])
+        if stands == "cut off":
+            half = {path: path.read_bytes() for path in (index, Path(f"{index}-journal"))}
+            conn.rollback()
+        else:
+            conn.commit()
+            half = {}
+    for path, was in half.items():
+        path.write_bytes(was)
+    with pytest.raises(sqlite3.OperationalError) if half else contextlib.nullcontext():
+        with contextlib.closing(open_index_ro(index)) as conn:
+            conn.execute("SELECT * FROM index_meta").fetchall()
+    vault.root.rename(tmp_path / "away")
+    for _ in range(2):
+        rebuild_index(**where)
+        with contextlib.closing(open_index_ro(index)) as conn:
+            refs = {ref for (ref,) in conn.execute("SELECT canonical_ref FROM sessions")}
+        assert len(refs) > 1 and session_ref("claude_code", "bob-shared") not in refs
+
+
+#: A store that may not be there for a while, or a part of one.
+_PLACES = [
+    *("accounts", "accounts/ada", "siftd.db"),
+    *(
+        f"{vault}{part}"
+        for vault in ("vault", "accounts/ada/vault")
+        for part in (
+            *("", "/vault.json", "/chunks", "/devices", "/devices/bench"),
+            *("/devices/laptop", "/devices/laptop/sources", "/devices/laptop/erasures.jsonl"),
+        )
+    ),
+]
+_STEPS = [
+    *("erase", "erase", "erase", "erase a line", "import", "all is back", "all is back"),
+    *("update", "update", "update", "rebuild", "rebuild", "rebuild", "back up", "back up anew"),
+]
+
+
+def _old_database_of(path: Path, said: Mapping[str, Sequence[str]], owners: Mapping[str, str]) -> None:
+    """A siftd.db with these conversations of Claude Code, a question and an answer in turn."""
+    at = "2026-04-02T10:00:00Z"
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript(f"PRAGMA synchronous = OFF; {(FIXTURES / 'schemas' / 'v16.sql').read_text()}")
+        conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h', 'claude_code', 'anthropic')")
+        for sid, texts in said.items():
+            conv = (f"old-{sid}", f"claude_code::{sid}", "h", at)
+            conn.execute(
+                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, ?, ?)", conv
+            )
+            if sid in owners:
+                owned = "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, ?, ?)"
+                conn.execute(owned, (conv[0], owners[sid], at))
+            for nth, text in enumerate(texts):
+                is_answer, event = nth % 2, f"{sid}-{nth}"
+                asked = f"{sid}-{nth - 1}" if is_answer else None
+                conn.execute(
+                    "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (event, "response" if is_answer else "prompt", conv[0], asked, at, nth),
+                )
+                conn.execute(
+                    "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+                    "VALUES (?, ?, 0, 'text', ?)",
+                    (event, event, json.dumps({"text": text})),
+                )
+
+
+@settings(max_examples=40, deadline=None)
+@given(steps=st.lists(st.sampled_from(_STEPS) | st.sampled_from(_PLACES), max_size=14))
+@example(["erase", "vault", "rebuild", "rebuild", "update", "all is back"])
+@example(["erase", "vault/devices/laptop", "rebuild", "rebuild", "update", "back up", "back up anew", "all is back"])
+@example(["erase", "vault/devices/laptop", "back up anew", "update", "import", "all is back"])
+@example(["erase", "erase", "accounts/ada/vault", "update", "back up anew", "rebuild", "all is back"])
+@example(["back up", "erase", "erase", "erase a line", "accounts", "rebuild", "back up", "back up anew"])
+@example(["back up", "erase a line", "vault/devices/laptop", "back up", "update", "rebuild", "back up"])
+def test_what_was_erased_does_not_come_back_where_a_store_is_not_there(steps: list[str]) -> None:
+    """siftd.db has all that the logs say, and more. A store, or a part of one, goes at any time and is back at another,
+    as a disk that is not mounted. What was erased is not shown meanwhile, nor sent, nor in the store of vectors; nor
+    is it in what an index shows that is made on another machine of a backup that calls itself whole. Once all is back,
+    so is everything else."""
+    with tempfile.TemporaryDirectory(prefix="siftd_gone_") as tmp:
+        root, away, erased, sent = Path(tmp), list[tuple[Path, Path]](), set[str](), set[str]()
+        accounts, index, old, tags = root / "accounts", root / "index.db", root / "siftd.db", root / "tags"
+        said = {f"c{n}": [f"{who} {nth} of c{n}." for nth in (1, 2) for who in ("ask", "answer")] for n in range(8)}
+        owners = dict.fromkeys(["c1", "c3", "c5", "c7"], "ada")
+        _old_database_of(old, said, owners)
+        logs: list[tuple[Vault, str, str]] = []
+        for sid in ("c0", "c1", "c6", "c7", "c2", "c3", "c4", "c5"):  # siftd.db alone has the third and the fourth
+            vault = Vault(
+                account_dirs(accounts, "ada")[0] if sid in owners else root / "vault",
+                "bench" if sid in ("c4", "c5") else "laptop",
+            )
+            source = imported_source(session_ref("claude_code", sid))
+            if sid < "c6":
+                log = root / f"{sid}.jsonl"
+                lines = [_record("user" if text[:3] == "ask" else "assistant", text) for text in said[sid]]
+                log.write_text("".join(json.dumps(line | {"sessionId": sid}) + "\n" for line in lines))
+                source = capture_source(vault, CLAUDE, log, force=True).source
+            logs.append((vault, source, sid))
+        stores: dict[str, Any] = {"vault_dir": root / "vault", "accounts_dir": accounts, "annotations_dir": tags}
+        stores |= {"legacy_db": old}
+        where = {**stores, "index_path": index, "vectors_dir": root / "vectors", "device": "laptop"}
+
+        class Listens(ConceptStubEmbedder):
+            def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+                sent.update(texts)
+                return super().embed(texts, role)
+
+        def says(texts: Iterable[str]) -> set[str]:
+            together = " ".join(texts)
+            return {text for of in said.values() for text in of if text in together}
+
+        def texts_in(index: Path) -> set[str]:
+            with contextlib.closing(open_index_ro(index)) as conn:
+                return {text for (text,) in conn.execute("SELECT text FROM searchidx_chunks")}
+
+        def run(what: str) -> None:
+            if what == "import":
+                import_old_database(CallContext(**where, config_path=root / "none.toml"))
+            elif what.startswith("back up"):
+                target = root / f"backup {len(list(root.glob('backup *'))) if what.endswith('anew') else ''}"
+                was = _whole_at(target)
+                back_up(target, **stores, index_path=index)
+                if _whole_at(target) != was:
+                    there = {"vault_dir": target / "vault", "accounts_dir": target / "accounts"}
+                    elsewhere = root / "elsewhere.db"
+                    rebuild_index(**there, legacy_db=target / "siftd.db", index_path=elsewhere, build_atlas=False)
+                    assert not says(texts_in(elsewhere)) & erased
+                    elsewhere.unlink()
+            else:
+                if what == "update":  # as `siftd ingest` does, which the harness's own logs are still there for
+                    require_stores(index, vault_dir=root / "vault", accounts_dir=accounts, legacy_db=old)
+                    for sid in ("c0", "c2"):
+                        capture_source(Vault(root / "vault", "laptop"), CLAUDE, root / f"{sid}.jsonl", force=True)
+                (rebuild_index if what == "rebuild" else update_index)(**where, embedder=Listens(), build_atlas=False)
+
+        def come_back() -> None:
+            while away:
+                at, gone_to = away.pop()
+                if at.is_dir():  # what was begun there meanwhile is under the disk
+                    shutil.rmtree(at)
+                gone_to.rename(at)
+
+        run("update")
+        every = texts_in(index)
+        for step in steps:
+            if step in _PLACES:
+                if (root / step).exists():
+                    away.append((root / step, root / f"away {len(away)}"))
+                    os.rename(*away[-1])
+            elif step == "all is back":
+                come_back()
+            elif not step.startswith("erase"):
+                try:
+                    run(step)
+                except (StoresGoneError, ValueError, VaultError, OSError):
+                    assert away or step == "import"
+            elif logs and not away:
+                vault, source, sid = logs.pop(0)
+                at = Address(vault.device, source, *((1, 2) if step == "erase a line" else ()))
+                with contextlib.suppress(VaultError):  # siftd.db alone has it, and it was not imported yet
+                    vault.erase(at, reason="for good")
+                    run("update")
+                    erased.update(said[sid][1:2] if step == "erase a line" else said[sid])
+                    sent.clear()
+            assert not says(texts_in(index)) & erased and not says(sent) & erased, step
+            assert not says(every - {*VectorStore(root / "vectors", Listens()).missing(every)}) & erased, step
+        come_back()
+        run("update")
+        assert says(texts_in(index)) == says(every) - erased
+
+
+def _whole_at(backup: Path) -> str | None:
+    """When a backup says that it was whole."""
+    return json.loads((backup / MARKER).read_text()).get("at") if (backup / MARKER).is_file() else None
 
 
 @pytest.mark.parametrize("anew", [False, True], ids=["updated in place", "made anew"])

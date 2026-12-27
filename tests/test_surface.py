@@ -114,9 +114,11 @@ from siftd.peek.board import LiveBoard
 from siftd.pricing import load_pricing_reference
 from siftd.progress import each
 from siftd.surface import journal, mcp_server, render
+from siftd.surface.backup import MARKER, back_up
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
+from siftd.surface.importing import import_old_database
 from siftd.surface.install import this_install
 from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context, translate_error
@@ -467,9 +469,10 @@ def test_ingest_erases_another_devices_copy_of_an_erased_line(tmp_path: Path) ->
     assert not idx_query.list_conversations(ctx.index_path, search="zanzibar")["conversations"]
 
 
-@pytest.mark.parametrize("how", ["erasures", "erasure of nothing", "tag log", "erased manifest", "chunks"])
+@pytest.mark.parametrize("how", ["erasures", "erasure of nothing", "tag log", "erased manifest", "chunks", "vault"])
 def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path: Path, how: str) -> None:
-    """Whichever step finds it: letting erasures reach every copy, or looking the accounts over."""
+    """Whichever step finds it: letting erasures reach every copy, or looking the accounts over. So too where its vault
+    is not there, as one that a disk is to be mounted for."""
     ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
     assert ctx.accounts_dir is not None
     for name in ("ada", "bob"):
@@ -485,6 +488,8 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
         rows = idx_query.list_conversations(ctx.index_path)["conversations"]
         return {row["owner"] for row in rows}, said["remainder"]
 
+    if how == "vault":
+        assert run("ingest") == ({"ada", "bob"}, [])  # which knows of it from then on
     mend = damage_account(ctx.accounts_dir, "bob", how)
     for op in ("ingest", "rebuild", "ingest"):
         owners, (told,) = run(op)
@@ -493,6 +498,11 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
         (found,) = _doctor(ctx)["findings"]
         assert found["kind"] == told["kind"]
         assert "nothing of bob is in the index" in found["note"] and SAID not in found["note"]
+    if how == "vault":
+        stores = {name: getattr(ctx, name) for name in ("vault_dir", "annotations_dir", "legacy_db", "accounts_dir")}
+        done = back_up(tmp_path / "backup", **stores, index_path=ctx.index_path)
+        assert (done.accounts, {*done.accounts_left_out}) == (("ada",), {"bob"})
+        assert "at" not in json.loads((tmp_path / "backup" / MARKER).read_text())
     mend()
     assert run("ingest") == ({"ada", "bob"}, [])
     assert _doctor(ctx)["ok"]
@@ -508,6 +518,38 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
         run("ingest")
     (found,) = _doctor(ctx)["findings"]
     assert found["kind"] == "store-unreadable" and SAID not in found["note"]
+
+
+@pytest.mark.parametrize("what", ["all", "a line"])
+def test_what_is_in_the_vault_again_since_it_was_erased_is_left_out_and_said(tmp_path: Path, what: str) -> None:
+    """What this machine keeps there is gone, with the word of what was erased, and the next ingest takes the harness's
+    own log in anew. The index still knows. An import leaves in siftd.db what that says more."""
+    ctx, ref = replace(_ctx(tmp_path), device="laptop"), session_ref("claude_code", "bob-shared")
+    assert ctx.legacy_db is not None
+    build_rich_v16_db(ctx.legacy_db)
+    log, vault = tmp_path / "bob-shared.jsonl", Vault(ctx.vault_dir, "laptop")
+    log.write_text((FIXTURES / "claude_code_minimal.jsonl").read_text().replace("test-session-1", "bob-shared"))
+    stores = {"vault_dir": ctx.vault_dir, "legacy_db": ctx.legacy_db, "annotations_dir": ctx.annotations_dir}
+
+    def ingest() -> bool:
+        capture_vault.capture_source(vault, claude_code.HARNESS, log, force=True)
+        idx_update.update_index(index_path=ctx.index_path, **stores, device="laptop", build_atlas=False)
+        return idx_query.get_conversation_detail(ctx.index_path, session_id(ref)) is not None
+
+    assert ingest()
+    vault.erase(Address("laptop", "claude_code/bob-shared", *((1, 2) if what == "a line" else ())), reason="for good")
+    assert ingest() is (what == "a line") and "erased-before" not in {told["kind"] for told in _doctor(ctx)["findings"]}
+
+    kept = vault.root / "devices" / "laptop"
+    kept.rename(tmp_path / "kept")
+    assert not ingest() and not ingest()
+    (told,) = [told for told in _doctor(ctx)["findings"] if told["kind"] == "erased-before"]
+    assert "`siftd erase cap:laptop/claude_code/bob-shared`" in told["note"] and str(ctx.index_path) in told["note"]
+    done = import_old_database(ctx)
+    assert (done.erased, done.fuller) == (1, 0) and not ingest()
+    shutil.rmtree(kept)
+    (tmp_path / "kept").rename(kept)
+    assert ingest() is (what == "a line") and "erased-before" not in {told["kind"] for told in _doctor(ctx)["findings"]}
 
 
 @pytest.mark.parametrize("whose", [None, "ada"])
@@ -3551,11 +3593,13 @@ def test_a_store_that_is_not_there_empties_no_index(tmp_path: Path, monkeypatch:
             if how == "empty" and name != "legacy-db":
                 place.mkdir()
             captures = [("capture", "--path", str(log))] if name == "vault" else []
-            for command in (*updates, *(captures if how != "elsewhere" else ())):
+            backup = ("db", "backup", str(tmp_path / "new"))  # an earlier one has what is gone, and says so itself
+            for command in (*updates, backup, *(captures if how != "elsewhere" else ())):
                 rc, out, err = run(*command, **there)
                 assert (rc, out) == (1, "") and str(there.get(name, place)) in err and "siftd rebuild" in err, command
                 assert rows() == before and not launched
                 assert not (tmp_path / "wrong").exists() and (not place.is_dir() or not any(place.iterdir()))
+                assert not (tmp_path / "new").exists()
             told = json.loads(run("doctor", "--json", **there)[1])["findings"]
             assert "stores-gone" in {finding["kind"] for finding in told}
             if place.is_dir():

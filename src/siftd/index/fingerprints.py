@@ -28,7 +28,9 @@ from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, kept_of
 from siftd.ids import OLD_NAMES, imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
+    ErasureExpansion,
     OldNames,
+    SourceEntry,
     beside_a_log,
     encode_source_entry,
     encode_unread_entry,
@@ -36,6 +38,7 @@ from siftd.index.changes import (
     is_byte_whole_erased,
     is_whole_erased,
     join_old_names,
+    old_texts_erased,
     say_too_much,
     source_key,
     split_source_key,
@@ -132,7 +135,8 @@ def unread_because(exc: BaseException) -> Unread:
     return Unread(name_of(exc), "always" if isinstance(exc, (VaultError, OSError)) else "changed")
 
 
-_RECEIVED = ":received:"  # in the fingerprint of a log that is, before the name of the server
+_CUT = ":cut:"  # in the fingerprint of a log that something was erased from
+_RECEIVED = ":received:"  # and in that of one that is, before the name of the server
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,7 +330,7 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
         # stands in for a chunk with something erased in it, which is another once the chunk itself comes in. Either may
         # be the text of another place too, so it counts how often each is read.
         read_from = hashlib.sha256(repr(sorted(said.get(key, {}).items())).encode()).hexdigest()
-        fingerprints[key] = f"{fingerprints[key]}:cut:{read_from[:16]}"
+        fingerprints[key] = f"{fingerprints[key]}{_CUT}{read_from[:16]}"
     fingerprints |= {
         key: f"{fingerprints[key]}{_RECEIVED}{log.received}" for key, log in logs.items() if log.received is not None
     }
@@ -363,6 +367,22 @@ def lacking_a_part(vault_dir: Path | None, has: Callable[[Reader, str], object] 
 def was_received(fingerprint: str) -> bool:
     """Whether the log with this fingerprint was from a server that is sent some projects only."""
     return _RECEIVED in fingerprint
+
+
+def cut_in(entries: Mapping[str, SourceEntry]) -> set[str]:
+    """The conversations of logs that lines were erased from, and others are left."""
+    return {ref for entry in entries.values() if _CUT in entry.fingerprint for ref in entry.refs}
+
+
+def something_erased(entries: ErasureExpansion) -> set[str]:
+    """The conversations that something was erased from: all of one, lines of a log of it, or what siftd.db had of it
+    and was imported beside that."""
+    return cut_in(with_text(entries.decoded)) | entries.erased_refs | old_texts_erased(entries.decoded)
+
+
+def with_text[Entry](by_source: Mapping[str, Entry]) -> dict[str, Entry]:
+    """Of these sources, by key, all but those that only say what siftd.db called a conversation."""
+    return {key: one for key, one in by_source.items() if not split_source_key(key)[1].startswith(f"{OLD_NAMES}/")}
 
 
 def _session_by_path(log: Log) -> SessionKey | None:

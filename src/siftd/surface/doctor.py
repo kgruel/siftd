@@ -25,9 +25,10 @@ from siftd.capture.exchange import erasures_left_out
 from siftd.capture.vault import NotCaptured, find_erased_copies, log_of_part
 from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.index.changes import split_source_key
 from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
-from siftd.index.rebuild import StoreDirs, look_over, may_be_left, store_dirs, told_to_erase
+from siftd.index.rebuild import StoreDirs, look_over, lost_accounts, may_be_left, store_dirs, told_to_erase
 from siftd.index.stamp import WholeReason
 from siftd.keys import misread
 from siftd.paths import account_dirs, config_file, is_there, list_accounts, pricing_override_file
@@ -258,6 +259,8 @@ def examine(
         findings.append(Remainder(kind="no-vectors", note=note))
     if (may_hold := _erased_in_index(index, vault_dir, accounts_dir)) is not None:
         findings.append(Remainder(kind="erased-in-index", note=may_hold))
+    if index.in_doubt:
+        findings.append(_in_doubt(index.in_doubt, index_path, accounts_dir))
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said
@@ -328,7 +331,10 @@ def _unread_log(log: UnreadLog, vault_dir: Path, accounts_dir: Path | None) -> d
 def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, server: str) -> Iterator[Remainder]:
     """What is to be said of this machine's own store, of each account's by itself, and of folders that are none's."""
     accounts, unknown = list_accounts(accounts_dir) if accounts_dir is not None else ([], [])
-    for account in (None, *accounts):
+    lost = lost_accounts(index.had_logs, accounts_dir)
+    for account, why in lost.items():
+        yield _unreadable(account, why, still_there=account in (index.accounts or ()))
+    for account in (None, *(account for account in accounts if account not in lost)):
         dirs = store_dirs(account, own=own, accounts_dir=accounts_dir)
         try:
             look_over(account or _OWN, dirs, server=server)
@@ -344,6 +350,18 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
             note = f"nothing of {account} is in the index: `siftd ingest` takes it in, or says where a log is damaged"
             yield Remainder(kind="account-not-indexed", note=note)
     yield from map(no_account, unknown)
+
+
+def _in_doubt(logs: Sequence[tuple[str, str]], index_path: Path, accounts_dir: Path | None) -> Remainder:
+    what = "1 log has a conversation that is" if len(logs) == 1 else f"{len(logs):,} logs have conversations that are"
+    vaults = {whose: account_dirs(accounts_dir, whose)[0] for whose, _ in logs if whose and accounts_dir is not None}
+    again = [f"`{_erase_command(Address(*split_source_key(key)), vaults.get(whose))}`" for whose, key in logs]
+    note = (
+        f"{what} left out of the index: something of it was erased, and the vault does not say so any more, as after "
+        f"it was put back from an older backup. To erase such a log again: {_named(again)}. To have what they say in "
+        f"the index all the same, delete {index_path} and run `siftd rebuild`"
+    )
+    return Remainder(kind="erased-before", note=note, count=len(logs), ids=tuple(again))
 
 
 def _erased_in_index(index: IndexState, vault_dir: Path, accounts_dir: Path | None) -> str | None:

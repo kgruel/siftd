@@ -82,7 +82,7 @@ from siftd.index.query import (
     logs_not_in,
     search_index,
 )
-from siftd.index.rebuild import ERASED_UP_TO, rebuild_index, told_to_erase
+from siftd.index.rebuild import ERASED_UP_TO, HAD_LOGS, KEPT_OUT, meta_by, rebuild_index, told_to_erase
 from siftd.index.schema import open_index_ro, open_index_rw
 from siftd.index.tagmut import apply_tag_mutation, if_said_of, say_project, tag_project
 from siftd.index.update import update_index
@@ -208,7 +208,8 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
 def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
     """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized. An ingest that finds
     nothing to change does not note that it looked, as a rebuild does (``vault_as_of``), and one that began before
-    something was erased leaves it to the next to see that nothing is left of that."""
+    something was erased leaves it to the next to see that nothing is left of that. What an index knows from the one
+    before it, one made elsewhere does not (``KEPT_OUT``, ``HAD_LOGS``)."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -218,7 +219,7 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
         out["index_meta"] = [
             (str(key), str(value))
             for key, value in conn.execute("SELECT key, value FROM index_meta ORDER BY key")
-            if key not in ("db_id", "vault_as_of", ERASED_UP_TO)
+            if key not in ("db_id", "vault_as_of", ERASED_UP_TO, KEPT_OUT, HAD_LOGS)
             and not (ignore_inc_state and key.startswith("inc_state"))
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
@@ -958,6 +959,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
             legacy_db=self.legacy_db,
             build_atlas=False,
         )
+
+    def _make_the_oracle(self) -> None:
+        """An index made anew elsewhere, which knows of what is gone from the vaults what the one that stands does."""
+        rebuild_index(index_path=self.oracle_path, build_atlas=False)
+        knows = {key: value for key, value in meta_by(self.index_path).items() if key in (KEPT_OUT, HAD_LOGS)}
+        with contextlib.closing(open_index_rw(self.oracle_path)) as conn, conn:
+            conn.executemany("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", knows.items())
+        self._rebuild_into(self.oracle_path)
+        assert meta_by(self.oracle_path)[KEPT_OUT] == knows[KEPT_OUT]
 
     @initialize(
         mode=st.sampled_from(["vault_only", "vault_and_legacy", "imported", "imported_and_put_away"]),
@@ -1762,9 +1772,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
         def as_made_anew() -> None:
             self._ingest()
-            self._rebuild_into(self.oracle_path)
+            self._make_the_oracle()
             assert_indexes_equal(self.index_path, self.oracle_path)
-            self.oracle_path.unlink()
 
         if texts[0].suffix != ".jsonl":  # Nobody hears of that who has read the log before.
             self._rebuild_into(self.index_path)
@@ -2971,9 +2980,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             finally:
                 conn.close()
         if self.synced and not self._oracle_checked and self.index_path.is_file():
-            if self.oracle_path.exists():
-                self.oracle_path.unlink()
-            self._rebuild_into(self.oracle_path)
+            self._make_the_oracle()
             assert_indexes_equal(self.index_path, self.oracle_path, ignore_inc_state=self._inc_state_dropped)
             assert self._odd_in_the_index() == self._odd_in_the_vaults()
             unread = self._unread_in_the_index()
