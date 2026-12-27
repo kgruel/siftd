@@ -1775,6 +1775,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.may_go: set[bytes] = set()  # what there was of the shared session when all of a copy was erased
         self.own_whole: set[tuple[str, str]] = set()  # what a machine had captured of it and erased, all of it
         self.whole_at = 0.0  # and when it last did
+        self.went_on: dict[tuple[str, str], int] = {}  # of a log that went on after all of it was erased, how much
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
         self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
         self.is_honest, self.work_calls_itself = True, "work"  # whoever keeps work
@@ -1821,28 +1822,41 @@ class ExchangeMachine(RuleBasedStateMachine):
                 said.append(f"text-{self.count:05d}\n".encode())
         path = self.root / device / "logs" / f"{source.rpartition('/')[2]}.jsonl"
         path.write_bytes(b"".join(said))
+        if (captured := self.captured.get((device, source))) and self._is_gone(device, source, captured[-1][1]):
+            self.went_on.setdefault((device, source), captured[-1][1])
         vault = Vault(self.stores[device].vault, device)
         sealed = vault.capture(source, path, target=30, force=True).address
         if all(line.data is not None for line in vault.lines(sealed)):
             note_received(vault.root, device, {(device, source): None})  # as siftd does: the file says all of that
         self._note_captured(device, source)
 
-    def _erased_by(self, name: str, texts: list[bytes]) -> None:
-        """They may be gone from now on, and in the end they are; but for what a server says that makes things up."""
-        self.erased.update(texts)
-        if name == "work" and not self.is_honest:
-            self.not_for_sure.update(texts)
+    def _is_gone(self, device: str, source: str, lines: int) -> bool:
+        """Whether all that a machine has captured of a log is erased by now, in whatever store: when it hears of that
+        makes no difference."""
+        for vault in (Reader(store.vault) for store in self.stores.values()):
+            for at in (at for at in vault.sources(device=device) if at.source == source):
+                if len(said := self._texts(vault, at)) >= lines and not any(said[:lines]):
+                    return True
+        return False
 
     def _note_captured(self, device: str, source: str) -> None:
         self.captured.setdefault((device, source), []).append((self.now, len(self.written[device, source])))
 
-    def _note_erased(self, name: str) -> None:
-        """What says less than another copy, or something else, goes once all that there was of the other is erased."""
+    def _note_erased(self, name: str, texts: list[bytes]) -> None:
+        """They may be gone from now on, and in the end they are; but for what a server says that makes things up. What
+        says less than another copy, or something else, goes once all that there was of the other is erased. A machine's
+        own copy is now, if one of these was in it and nothing of it is left there."""
+        self.erased.update(texts)
+        if name == "work" and not self.is_honest:
+            self.not_for_sure.update(texts)
         shared = {at: said for at, said in self.written.items() if at[1] in (_OPEN, _ROWS, _MORE)}
         whole = {at for at, said in shared.items() for _, n in self.captured[at] if self.erased.issuperset(said[:n])}
         if whole:
             self.may_go.update(*shared.values())
-        own = {at for at in whole if at[0] == name and self.erased.issuperset(shared[at])}
+        vault = Reader(self.stores[name].vault)
+        mine = {(at.device, at.source): self._texts(vault, at) for at in vault.sources(device=name)}
+        own = {at for at in whole & mine.keys() if not any(mine[at]) and not set(texts).isdisjoint(shared[at])}
+        own = {at for at in own if self.erased.issuperset(shared[at])}
         if own - self.own_whole:
             self.whole_at = self.now
         self.own_whole |= own
@@ -1859,8 +1873,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             line = lines[pick % len(lines)]
             assert line.data is not None
             erase_source(vault, line.address, reason="exchange")
-            self._erased_by(name, [line.data])
-            self._note_erased(name)
+            self._note_erased(name, [line.data])
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1882,8 +1895,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         lines = [line.data for line in itertools.islice(vault.lines(at), chunk.lines)]
         if lines[0] is not None and any(line is not None for line in lines[1:]):
             erase_source(vault, at, reason="exchange")
-            self.erased.add(lines[0])
-            self._note_erased(name)
+            self._note_erased(name, [lines[0]])
             lines[0] = None
         if None not in lines or not any(lines):
             return
@@ -1940,9 +1952,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         """Everything this store has of the one that all hold copies of."""
         vault = Vault(self.stores[name].vault, name)
         there = [at for at in vault.sources() if at.source in _SHARED]
-        self._erased_by(name, [text for at in there for text in self._texts(vault, at) if text is not None])
+        texts = [text for at in there for text in self._texts(vault, at) if text is not None]
         erase_sources(vault, there, reason="exchange")
-        self._note_erased(name)
+        self._note_erased(name, texts)
 
     @precondition(lambda self: not self.is_honest)
     @rule(
@@ -2007,12 +2019,12 @@ class ExchangeMachine(RuleBasedStateMachine):
     @rule(by=st.sampled_from(["work", *_SPOKES]), heard_by=st.none() | st.sampled_from(_SPOKES))
     def work_erases_what_it_was_sent(self, by: str, heard_by: str | None) -> None:
         """In whose name it likes. It may erase that, but only by its own word."""
-        vault = Reader(self.stores["work"].vault)
+        vault, texts = Reader(self.stores["work"].vault), []
         for at in [at for at in vault.sources() if at.source in _SHARED]:
-            self._erased_by("work", [text for text in self._texts(vault, at) if text is not None])
+            texts += [text for text in self._texts(vault, at) if text is not None]
             self._work_erases(by, vault.generation(at).address)
             self.work_says_it_is_gone = True
-        self._note_erased("work")
+        self._note_erased("work", texts)
         if heard_by:
             self._exchange(heard_by, "work")
 
@@ -2046,11 +2058,14 @@ class ExchangeMachine(RuleBasedStateMachine):
         name, other = ("hub", spoke) if of_hub else (spoke, "hub")
         here, chunks = Reader(self.stores[name].vault), [self.stores[one].vault / "chunks" for one in (name, other)]
         gens = [here.generation(at) for at in self._sources(name) if at.device == spoke or not of_hub]
+        there = Reader(self.stores[other].vault)  # who was killed while taking a log in may have its chunks alone
+        held = {(at.source, at.device, chunk) for at in there.sources() for chunk in there.generation(at).chunks}
         named = {
             f"{chunk.sha256[:2]}/{chunk.sha256}.zst"
             for gen in gens
             for chunk in gen.chunks
             if chunk.sha256 not in self.forged
+            and (gen.address.source, gen.address.device, chunk) in held
             and not any(a < chunk.first_byte + chunk.bytes and chunk.first_byte < a + n for a, n in gen.erased)
         }
         both = [part for part in sorted(named) if all((folder / part).is_file() for folder in chunks)]
@@ -2227,6 +2242,8 @@ class ExchangeMachine(RuleBasedStateMachine):
                 if (at.device, at.source) in shown and at.source in (_OPEN, _ROWS, _MORE):  # it may have gone on since
                     assert self.captured[at.device, at.source][-1][0] > self.whole_at
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(self._texts(reader, at)))}
+        # What a machine captures of a log after all of it was erased is taken for new, also if another had it before
+        spared.update(*(self.written[at][before:] for at, before in self.went_on.items()))
         spared.add(b"\n")  # what is left of a line, which a forged log says too
         for name, store in self.stores.items():
             # A tag set on one server is told to the machines, and by them to no other server. What work says of
@@ -2786,6 +2803,42 @@ def test_names_go_in_again_where_nobody_has_heard_that_they_were_erased(lines: i
         assert {name: machine._texts(Reader(one.vault), names) for name, one in machine.stores.items()} == {
             name: [None, None] for name in machine.stores
         }
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("who", ["the hub", "a new disk", "somebody else"])
+@pytest.mark.parametrize("all_of_it", [False, True])
+def test_what_was_erased_of_a_log_that_a_server_made_up_does_not_keep_the_true_one_out(
+    who: str, all_of_it: bool
+) -> None:
+    """Steps that the machine above comes to once in some thousand runs. An erasure names lines, and says how long they
+    are; those of the true log by that name are longer. Where all of that log comes in, the record is put right by it;
+    and so it is where another line of the log is erased, and only what is left of it comes."""
+    machine = ExchangeMachine()
+    try:
+        machine.begin(lines=3, importing=(), is_honest=False)
+        reader = "laptop" if who == "a new disk" else "bench"
+        machine.work_makes_up_a_log("laptop", _OPEN, None if who == "a new disk" else reader)
+        if who == "a new disk":
+            machine.lose_a_disk("laptop", work_first=True)
+        elif who == "somebody else":
+            machine._exchange("laptop", "hub")
+        machine.erase_line("laptop" if who == "the hub" else "hub", 2, shared=True)
+        machine.a_second_passes()
+        if all_of_it:
+            machine.erase_the_conversation(reader)
+        else:
+            machine.erase_line(reader, 0, shared=True)
+        if who == "the hub":
+            machine._exchange(reader, "hub")
+        machine.exchange_everything()
+        machine.every_store_reads_what_was_written()
+        texts = {
+            name: machine._texts(Reader(machine.stores[name].vault), Address("laptop", _OPEN))
+            for name in (*_SPOKES, "hub")
+        }
+        assert texts == dict.fromkeys(texts, [None, b"text-00002\n", None])
     finally:
         machine.teardown()
 
