@@ -2395,6 +2395,14 @@ def test_siftd_db_import_on_a_server_says_whose_it_could_not_take(
     assert {name: len([*found]) for name, found in sources.items()} == {"alice": 4, "bob": 2}
 
 
+def test_siftd_says_the_version_that_it_is_published_as() -> None:
+    """It stands in three files, and `siftd upgrade --check` holds what this one says against what PyPI has."""
+    root = Path(__file__).parent.parent
+    published = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    locked = {one["name"]: one.get("version") for one in tomllib.loads((root / "uv.lock").read_text())["package"]}
+    assert _siftd("--version")[1].split()[1] == published == locked["siftd"]
+
+
 @pytest.mark.parametrize("sign_in", [True, False])
 def test_an_upgraded_server_knows_whose_its_conversations_are_before_it_ever_ran(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: bool

@@ -25,7 +25,8 @@ without a deploy to `dev`. Steps 1, 3, 4 and 6 to 9 as below, with the changelog
    what a person has looked at.
 2. **Changelog:** `## [Unreleased]` becomes `## [X.Y.Z] - DATE`. At the foot, `[Unreleased]:` compares
    `vX.Y.Z...HEAD`, and a line for `[X.Y.Z]:` goes above that of the version before.
-3. **Version:** `version` under `[project]` in `pyproject.toml`, then `uv lock`.
+3. **Version:** `version` under `[project]` in `pyproject.toml` and `__version__` in `src/siftd/__init__.py`, which a test
+   holds equal, then `uv lock`.
 4. **Check:** `./dev check --all`, `./dev perf` and `./dev review`, on the commit that is to be tagged. Green on another
    commit, or before a merge, does not count.
 5. **An upgrade:** where `FOLD_VERSION`, `INDEX_SCHEMA_VERSION` or anything in the vault's form changed, install the
