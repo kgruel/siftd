@@ -1508,6 +1508,7 @@ def test_what_stood_beside_an_erased_log_is_not_taken_in_again(
     done = capture_source(vault, harness, path, force=True)
     assert vault.generation(at).address.generation == 1 and [*vault.lines(done.address)][-1].data
     assert [*done.side_passes.values()] == ([{"task-2.log": ANY}] if role.startswith("tasks") else [])
+    assert reconstruct_bundle(vault, harness, done.address).erased_side_roles == (role,)
 
 
 def _aider_file(folder: Path, sessions: int) -> tuple[Path, list[str]]:

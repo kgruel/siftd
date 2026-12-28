@@ -928,10 +928,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
         if self.live_meta is not None:
             self.cc_meta_manifest_kind = "file"
-            # New bytes create a new un-erased generation; identical bytes keep prior erased state
-            if self.cc_meta_bytes != self.live_meta:
-                self.cc_meta_erased = False
-            self.cc_meta_bytes = self.live_meta
+            # Once erased, a sidecar is not captured again: it is written anew as a whole.
+            if not self.cc_meta_erased:
+                self.cc_meta_bytes = self.live_meta
         else:
             self.cc_meta_manifest_kind = "absent"
 

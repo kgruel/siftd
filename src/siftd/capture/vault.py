@@ -455,6 +455,7 @@ def _capture_side_dir(
         if entry.is_file():
             name = f"{prefix}/{encode_segment(entry.name)}"
             if _is_gone(vault, name):
+                file_names.append(entry.name)
                 continue
             put_res = vault.put_file(name, entry, target=target)
             if put_res.reason != "missing":
@@ -475,13 +476,16 @@ def _capture_side_inputs(
             if dir_passes is not None:
                 side_passes[role] = dir_passes
             side_manifest[role] = spec
-        elif side_path.is_file() and not _is_gone(vault, prefix):
-            put_res = vault.put_file(prefix, side_path, target=target)
-            if put_res.reason != "missing":
-                side_passes[role] = put_res
+        elif side_path.is_file():
+            if _is_gone(vault, prefix):
                 side_manifest[role] = {"kind": "file"}
             else:
-                side_manifest[role] = {"kind": "absent"}
+                put_res = vault.put_file(prefix, side_path, target=target)
+                if put_res.reason != "missing":
+                    side_passes[role] = put_res
+                    side_manifest[role] = {"kind": "file"}
+                else:
+                    side_manifest[role] = {"kind": "absent"}
         else:
             side_manifest[role] = {"kind": "absent"}
     return side_passes, side_manifest
