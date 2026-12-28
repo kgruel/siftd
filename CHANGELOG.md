@@ -64,6 +64,7 @@ In this order; the README has [the details](https://github.com/kgruel/siftd#upgr
 - `siftd upgrade` brings that skill up to date too. siftd no longer looks for a newer version by itself; `siftd upgrade --check` does.
 - One install has what `siftd serve` and `siftd mcp` need. `siftd[serve]` and `siftd[mcp]` add nothing any more, and go in 1.0.0.
 - `brew services start siftd` keeps `siftd serve` running.
+- Pricing synced from models.dev: `gemini-3.5-flash` output moves from $9.00 to $7.50 per Mtok.
 
 ### Removed
 
