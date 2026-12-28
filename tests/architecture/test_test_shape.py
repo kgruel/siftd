@@ -114,6 +114,7 @@ SHELL = frozenset(
         "siftd.capture.exchange",
         "siftd.capture.host",
         "siftd.capture.journal",
+        "siftd.capture.opencode",
         "siftd.capture.vault",
         "siftd.cli",
         "siftd.cli.auth",
