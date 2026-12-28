@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from _review import blocking, hold
-from archpin import Allow, Door, Matcher, Report, Tree, call_to, imports, layers, sites
+from archpin import Allow, Door, Exempt, Matcher, Report, Tree, call_to, imports, layers, sites
 
 ROOT = Path(__file__).resolve().parents[2]
 TREE = Tree.load(ROOT / "src" / "siftd", repo=ROOT)
@@ -92,6 +92,7 @@ def rule_single_door_sqlite_connect(tree: Tree) -> Report:
             "siftd.index.schema::open_index_rw[connect]": Door("read-write index connection door"),
             "siftd.index.schema::open_staging_index[connect]": Door("staging index connection door"),
             "siftd.legacy.reader::open_legacy_ro[connect]": Door("read-only legacy SQLite connection door"),
+            "siftd.capture.opencode::_connect[connect]": Door("a copy of OpenCode's database, without what was erased"),
         },
         fix="open connections via siftd.index.schema (or declare a read-only legacy door)",
     )
@@ -102,12 +103,17 @@ def test_single_door_sqlite_connect() -> None:
 
 
 def rule_upper_layers_never_import_sqlite3(tree: Tree) -> Report:
-    """CLI, serve, surface, peek, and capture never touch sqlite3 directly."""
+    """CLI, serve, surface, peek, and capture never touch sqlite3 directly. The one that does leaves out of OpenCode's
+    database what was erased, until harnesslog makes a journal of it."""
     return imports(
         tree,
         rule="no sqlite3 outside index/legacy",
         within=["siftd.cli.*", "siftd.serve.*", "siftd.surface.*", "siftd.peek.*", "siftd.capture.*"],
         forbid=["sqlite3"],
+        allow=Allow(
+            pin=1,
+            entries={"siftd.capture.opencode -> sqlite3": Exempt("no other door writes a database that is no index")},
+        ),
         fix="call siftd.index instead of importing sqlite3 directly",
     )
 
@@ -236,6 +242,7 @@ SKELETON = {
     "siftd/progress.py": "",
     "siftd/annotations.py": "",
     "siftd/capture/__init__.py": "",
+    "siftd/capture/opencode.py": "import sqlite3\n\n\ndef _connect(p):\n    return sqlite3.connect(p)\n",
     "siftd/legacy/__init__.py": "",
     "siftd/legacy/reader.py": "import sqlite3\n\n\ndef open_legacy_ro(p):\n    return sqlite3.connect(p)\n",
     "siftd/index/__init__.py": "",

@@ -32,7 +32,7 @@ from faceplate import (
 from ftsvec import Embedder, EmbedderUnavailable
 from harnesslog import AdapterParseError, Harness
 from harnesslog.decoders import HARNESSES
-from rawcask import Address, Vault, VaultError, normalize_device
+from rawcask import Address, Reader, Vault, VaultError, normalize_device
 
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
@@ -440,6 +440,12 @@ _WRITTEN_ANEW = "the harness writes all of a chat anew when it goes on, so siftd
 _MAY_STILL_SHOW = "the index was not made of this vault alone, so it may show the text until the next `siftd ingest`"
 
 
+def _left_out(count: int) -> Remainder:
+    it = "it" if count == 1 else f"the {count:,} conversations"
+    note = f"OpenCode itself still has {it}, but siftd takes in nothing more of {'it' if count == 1 else 'them'}"
+    return Remainder(kind="no-more-of-it", note=note, count=count)
+
+
 def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
     """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does. What takes long is
     left to the next ingest, the vectors of a whole archive and a new survey of the atlas: whoever takes something in or
@@ -647,7 +653,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         What is said in the conversation after that is kept: one that goes on, or is resumed, is listed again with
         that alone. An address is of what the vault has, and not of what a log says since. Where a file keeps several
         conversations, as Aider's and OpenCode's do, the vault notes which something was erased from, as it reads them
-        there: what `siftd.db` says of these stays out as well, and what it says of the others does not.
+        there: what `siftd.db` says of these stays out as well, and what it says of the others does not. Of a chat of
+        VS Code, or a conversation in OpenCode's database, nothing more is taken in once it was erased.
         """
         ctx = _ctx(caller)
         if not address.startswith("cap:"):
@@ -675,14 +682,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if done.also_kept_by:
                 others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
                 kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
-            if any(capture_vault.written_anew(source) for one in done.erasing for _, source in one.logs):
+            sources = {source for one in done.erasing for _, source in one.logs}
+            if any(map(capture_vault.written_anew, sources)):
                 kept.append(Remainder(kind="no-more-of-it", note=_WRITTEN_ANEW))
+            if any(map(capture_vault.leaves_out, sources)):
+                kept.append(_left_out(len(done.ids)))
             remainders = update_index_of(ctx)
             return Answer(
                 data={"erased": list(done.ids)},
                 remainder=(*kept, *remainders),
             )
         addr = Address.parse(address)
+        left_out = capture_vault.left_out(Reader(ctx.vault_dir), addr.source)
         erased = capture_vault.erase_source(
             Vault(ctx.vault_dir, normalize_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
         )
@@ -691,6 +702,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
         elif ctx.index_path.exists():  # it may be over other logs, and those of an account beside them
             remainders = (Remainder(kind="index-behind", note=_MAY_STILL_SHOW),)
+        if gone := capture_vault.left_out(Reader(ctx.vault_dir), addr.source) - left_out:
+            remainders = (_left_out(len(gone)), *remainders)
         return Answer(
             data={
                 "address": str(addr),

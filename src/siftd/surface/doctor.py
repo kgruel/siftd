@@ -19,13 +19,14 @@ from typing import Any
 
 import harnesslog
 from faceplate import Remainder
-from rawcask import Address, Reader
+from rawcask import Address, Reader, Vault, VaultError, normalize_device
 from rawcask.address import disk_name
 
 from siftd.annotations import lines_of_other_kinds
 from siftd.capture.exchange import erasures_left_out
-from siftd.capture.vault import NotCaptured, find_erased_copies, log_of_part
-from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
+from siftd.capture.opencode import CannotLeaveOut
+from siftd.capture.vault import NotCaptured, cannot_leave_out, find_erased_copies, log_of_part, taken_in_again
+from siftd.config import WEB_CHATS, embeds_new, harness_settings, harnesses, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.changes import SourceEntry, split_source_key
 from siftd.index.fingerprints import UnreadableAccount, cut_in, lacking_a_part, reading
@@ -167,6 +168,11 @@ def unread(logs: Sequence[UnreadLog]) -> Remainder:
 def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
     named = tuple(f"{log.path} ({log.kind})" for log in logs)
     note = f"{counted(len(logs), 'log')} could not be captured: {_named(named)}"
+    if any(log.kind == CannotLeaveOut.__name__ for log in logs):
+        note += (
+            ". Of a database that something was erased from, siftd takes in all the rest, and here it cannot: OpenCode "
+            "may be newer than this siftd knows it. A newer siftd may do it"
+        )
     return Remainder(kind="log-not-captured", note=note, count=len(logs), ids=named)
 
 
@@ -292,6 +298,11 @@ def examine(
     findings += _older_skills()
     turned_off, said = _harness_settings(config_path)
     findings += said
+    with contextlib.suppress(VaultError, OSError, ValueError):  # that is a finding of its own
+        if is_there(vault_dir / "vault.json") and (
+            failed := cannot_leave_out(Vault(vault_dir, normalize_device(device)), harnesses(config_path))
+        ):
+            findings.append(not_captured(failed))
     config, where = load_config(config_path), config_path or config_file()
     findings += [Remainder(kind="config-value", note=f"{key} in {where}: {no}") for key, no in misread(config).items()]
     unknown = [entry for entry in index.ledger if entry["news"]]
@@ -380,6 +391,7 @@ def _stores(
         try:
             now = look_over(account or _OWN, dirs, server=server).fingerprints
             found = [*_missing_parts(account, dirs.vault, index), *_erased_copies(account, dirs.vault)]
+            found += _taken_in_again(account, dirs.vault)
             newer = lines_of_other_kinds(dirs.annotations) if dirs.annotations is not None else {}
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
@@ -426,6 +438,21 @@ def _unsure(
             f"conversation it was. If of another, `siftd db import --unsure` takes {them} in"
         )
         yield Remainder(kind="unsure", note=note, count=len(unsure))
+
+
+def _taken_in_again(account: str | None, vault_dir: Path | None) -> Iterator[Remainder]:
+    """What nobody could leave out of a file of OpenCode's, though it was erased."""
+    with reading(account or _OWN, vault_dir):
+        again = (
+            taken_in_again(Reader(vault_dir)) if vault_dir is not None and is_there(vault_dir / "vault.json") else []
+        )
+    for at in again:
+        note = (
+            f"{f'{account}: ' if account else ''}something was erased from a file of OpenCode's and the vault does not "
+            "say of which conversation it was, so all that OpenCode still has was taken in again. "
+            f"`{_erase_command(at, vault_dir if account else None)}` erases that, and siftd takes in nothing more of it"
+        )
+        yield Remainder(kind="taken-in-again", note=note)
 
 
 def erased_before(logs: Sequence[str], vault_dir: Path | None = None, *, at_most: int = _EXAMPLES) -> str:

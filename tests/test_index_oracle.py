@@ -2351,7 +2351,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         there = [(c.device, c.source) for s in self.here.vault_sessions.values() for c in s.copies.values()]
         if there:
             note_received(self.here.vault_dir, "laptop", {there[pick % len(there)]: server})
-            self._finish_durable_change(sync_now, only_new=self.legacy_db is None or server is None)
+            self._finish_durable_change(sync_now, only_new=self.legacy_db is None)
 
     @precondition(lambda self: self.index_path.is_file())
     @rule(

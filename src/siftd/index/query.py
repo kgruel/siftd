@@ -1321,8 +1321,9 @@ def conversations_in(index_path: Path, logs: Collection[tuple[str, str]]) -> fro
     for device, source in logs:
         read = sources.get(source_key(device, source))
         entry = decode_source_entry(source, read) if read is not None else SourceEntry("", (), erased=False)
+        is_read = isinstance(read, list) and len(read) == 2  # as OpenCode's database is with no conversation in it
         if not entry.erased:
-            found.update(entry.refs or (conversation_named(source),))
+            found.update(entry.refs or (() if is_read else (conversation_named(source),)))
     return frozenset(found)
 
 

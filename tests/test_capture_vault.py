@@ -8,6 +8,7 @@ import fcntl
 import functools
 import gc
 import hashlib
+import inspect
 import itertools
 import json
 import os
@@ -21,6 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import ANY
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -86,6 +88,7 @@ from siftd.capture.exchange import (
     words_of,
 )
 from siftd.capture.host import Git
+from siftd.capture.opencode import TABLES
 from siftd.capture.vault import (
     Cut,
     LogTooLarge,
@@ -226,7 +229,7 @@ def _make_opencode_v1_db(db_path: Path, *, wal_uncheckpointed: bool = False) -> 
     return None
 
 
-def _make_opencode_v2_db(db_path: Path) -> None:
+def _make_opencode_v2_db(db_path: Path, name: str = "oc-v2") -> None:
     conn = sqlite3.connect(db_path)
     conn.executescript(
         """
@@ -244,18 +247,27 @@ def _make_opencode_v2_db(db_path: Path) -> None:
         );
         """
     )
-    conn.execute("INSERT INTO session_v2 VALUES ('oc-v2', '/work/oc2', NULL, NULL, 1700000100000, 1700000110000)")
+    conn.execute("INSERT INTO session_v2 VALUES (?, '/work/oc2', NULL, NULL, 1700000100000, 1700000110000)", (name,))
     conn.execute(
-        "INSERT INTO session_message VALUES ('u1', 'oc-v2', 'user', 1, 1700000101000, 1700000101000, ?)",
-        (json.dumps({"text": "Hello v2"}),),
+        "INSERT INTO session_message VALUES ('u1', ?, 'user', 1, 1700000101000, 1700000101000, ?)",
+        (
+            name,
+            json.dumps({"text": "Hello v2"}),
+        ),
     )
     conn.execute(
-        "INSERT INTO session_message VALUES ('a1', 'oc-v2', 'assistant', 2, 1700000105000, 1700000105000, ?)",
-        (json.dumps({"model": {"id": "gpt-5"}, "tokens": {"input": 30, "output": 12}}),),
+        "INSERT INTO session_message VALUES ('a1', ?, 'assistant', 2, 1700000105000, 1700000105000, ?)",
+        (
+            name,
+            json.dumps({"model": {"id": "gpt-5"}, "tokens": {"input": 30, "output": 12}}),
+        ),
     )
     conn.execute(
-        "INSERT INTO session_part VALUES ('a1', 'oc-v2', 0, 'text', NULL, 1700000105000, 1700000105000, ?)",
-        (json.dumps({"type": "text", "text": "Reply from v2"}),),
+        "INSERT INTO session_part VALUES ('a1', ?, 0, 'text', NULL, 1700000105000, 1700000105000, ?)",
+        (
+            name,
+            json.dumps({"type": "text", "text": "Reply from v2"}),
+        ),
     )
     conn.commit()
     conn.close()
@@ -1409,6 +1421,95 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("b", facts))
 
 
+def test_siftd_knows_every_table_that_harnesslog_reads_of_opencode() -> None:
+    """A copy without what was erased would lack the conversations that are in any other."""
+    read = set(re.findall(r"FROM (\w+)", inspect.getsource(opencode)))
+    assert read - {"sqlite_schema"} == TABLES.keys()
+
+
+def test_opencodes_database_goes_in_without_what_was_erased_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever else changes in it, and wherever the text stands there. Until something is erased, siftd keeps the file
+    as it is, and so it does with a database that has nothing of what was."""
+    db, vault = tmp_path / "opencode.db", Vault(tmp_path / "vault", "laptop")
+    live = _make_opencode_v1_db(db, wal_uncheckpointed=True)
+    assert live is not None
+    _make_opencode_v2_db(db)
+    capture = functools.partial(capture_source, vault, opencode.HARNESS, host_facts=HostFacts(), force=True)
+
+    def read(at: Address) -> list[Any]:
+        return assemble(reconstruct_bundle(vault, opencode.HARNESS, at).bundle).conversations
+
+    first = capture(db)
+    assert vault.read(first.address) == db.read_bytes()
+    assert vault.read(Address("laptop", f"{first.source}/side/wal")) == Path(f"{db}-wal").read_bytes()
+    erase_source(vault, replace(first.address, generation=None))
+    live.executescript(
+        """
+        CREATE TABLE event (data);
+        INSERT INTO event SELECT data FROM part;
+        INSERT INTO session_v2 SELECT 'oc-new', '/work', 'oc-v2', NULL, 1, 1 FROM session_v2;
+        INSERT INTO session_message VALUES ('u2', 'oc-new', 'user', 1, 1, 1, '{"text": "New"}');
+        """
+    )
+    second = capture(db)
+    assert not re.search(rb"open WAL|WAL-only|Hello|Reply", vault.read(second.address)) and not second.side_passes
+    now = assemble(open_file(opencode.HARNESS, db)).conversations
+    assert len(now) == 3 and read(second.address) == [one for one in now if "oc-new" in one.external_id]
+    assert capture(db).primary.reason == "unchanged"
+
+    other, same = tmp_path / "other" / "opencode.db", tmp_path / "from another machine" / "opencode.db"
+    for path, name in ((other, "oc-else"), (same, "oc-v2")):
+        path.parent.mkdir()
+        _make_opencode_v2_db(path, name)
+    assert vault.read(capture(other).address) == other.read_bytes()
+    vault.put(rows := imported_source(session_ref("opencode", "oc-else")), b"as siftd.db had it")
+    erase_source(vault, Address("laptop", rows))
+    assert not read(capture(other).address)
+    assert not read(capture(same).address)
+
+    gone = ("session", "message", "part", "session_v2 WHERE id = 'oc-v2'")
+    live.executescript("".join(f"DELETE FROM {those};" for those in gone))  # The file still has them
+    live.execute("INSERT INTO session_message VALUES ('u3', 'oc-new', 'user', 2, 2, 2, '{}')")
+    live.commit()
+    third = capture(db)
+    assert b"open WAL" in db.read_bytes() + Path(f"{db}-wal").read_bytes() and third.primary.reason == "changed"
+    assert b"open WAL" not in vault.read(third.address)
+    live.execute("DELETE FROM session_message WHERE id = 'u3'")
+    live.commit()
+    old = {table: column for table, column in TABLES.items() if table in ("session", "message", "part")}
+    monkeypatch.setattr("siftd.capture.opencode.TABLES", old)  # of a siftd that does not know the others
+    failed: list[NotCaptured] = []
+    assert capture_all(vault, harnesses=[opencode.HARNESS], roots={"opencode": [tmp_path]}, failed=failed) == []
+    assert [one.kind for one in failed] == ["CannotLeaveOut"]
+    assert vault.generation(replace(third.address, generation=None)).address == third.address
+
+
+@pytest.mark.parametrize(
+    ("name", "beside", "role"),
+    [("claude_code", "**/*.meta.json", "meta"), ("antigravity_cli", "**/tasks/task-1.log", "tasks/task-1.log")],
+)
+def test_what_stood_beside_an_erased_log_is_not_taken_in_again(
+    tmp_path: Path, name: str, beside: str, role: str
+) -> None:
+    """It is written anew as a whole, so what was erased would be back with whatever comes to it."""
+    path, _ = log_of_each_harness(tmp_path / "logs")[name]
+    (file,), vault = (tmp_path / "logs").glob(beside), Vault(tmp_path / "vault", "laptop")
+    harness = next(h for h in HARNESSES if h.name == name)
+    source = capture_source(vault, harness, path, force=True).source
+    at = Address("laptop", f"{source}/side/{role}")
+    assert vault.read(at) == file.read_bytes()
+    erase_source(vault, Address("laptop", source))
+    with path.open("ab") as log:
+        log.write(b'{"type": "system"}\n')
+    file.write_bytes(file.read_bytes() + b"\n")
+    file.with_name("task-2.log").write_text("New")
+    done = capture_source(vault, harness, path, force=True)
+    assert vault.generation(at).address.generation == 1 and [*vault.lines(done.address)][-1].data
+    assert [*done.side_passes.values()] == ([{"task-2.log": ANY}] if role.startswith("tasks") else [])
+
+
 def _aider_file(folder: Path, sessions: int) -> tuple[Path, list[str]]:
     """A file of so many of them, each of four lines, and what each is called."""
     log = folder / ".aider.chat.history.md"
@@ -1493,6 +1594,28 @@ def test_what_is_captured_while_a_file_is_erased_stays(tmp_path: Path, monkeypat
     left = [line.data for line in vault.lines(Address("laptop", source))]
     assert left[:8] == [None] * 8 and b"Ask 2" in b"".join(line or b"" for line in left)
     assert cut_sources(vault)["laptop", source] == Cut(frozenset(refs[:2]))
+
+
+def test_an_erasure_of_several_captures_is_done_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also where it is cut off right after that. And the record of each says which conversations it was."""
+    db, vault = tmp_path / "opencode.db", Vault(tmp_path / "vault", "laptop")
+    _make_opencode_v2_db(db)
+    first = capture_source(vault, opencode.HARNESS, db, host_facts=HostFacts()).address
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE session_v2 SET time_updated = 1700000120000")
+    last = capture_source(vault, opencode.HARNESS, db, host_facts=HostFacts()).address
+    erase_many = Vault.erase_many
+
+    def killed(self: Vault, spans: Iterable[Span], *, reason: str) -> Erased:
+        erase_many(self, spans, reason=reason)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Vault, "erase_many", killed)
+    with pytest.raises(KeyboardInterrupt):
+        erase_source(vault, replace(first, generation=None))
+    assert (first.generation, last.generation) == (1, 2)
+    assert vault.generation(first).erased and vault.generation(last).erased
+    assert cut_sources(vault) == {("laptop", first.source): Cut(frozenset({"session:opencode/oc-v2"}))}
 
 
 @pytest.mark.parametrize("goes", [True, False], ids=["and no more", "with one more"])
