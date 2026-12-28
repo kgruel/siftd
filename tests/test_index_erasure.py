@@ -1539,6 +1539,8 @@ _OF_SEVERAL = st.one_of(
 @example(opencode.HARNESS, 3, [("another",), ("erase", "what it was first"), ("import",)], 0, True)
 @example(opencode.HARNESS, 2, [("index",), ("erased by 0.18.0rc1", "the file"), ("another",), ("import",)], 0, True)
 @example(opencode.HARNESS, 1, [("import",), ("erase", "the file"), ("goes on",)], 1, False)
+@example(opencode.HARNESS, 1, [("goes on",), ("erase", "what it was first"), ("goes on",)], 0, False)
+@example(opencode.HARNESS, 2, [("erase", "the file"), ("another",), ("goes on",)], 0, False)
 @example(opencode.HARNESS, 1, [("import",), ("erase", "the file"), ("spread",), ("goes on",)], 1, False)
 @example(pi_roam.HARNESS, 2, [("import",), ("erase", "the file"), ("goes on",)], 1, False)
 @example(pi_roam.HARNESS, 2, [("import",), ("erase", "the last one")], 1, False)
@@ -1555,6 +1557,7 @@ def test_an_erasure_from_a_file_of_several_conversations_is_of_those_alone(
     before the file is captured. Whatever is erased, by its address or
     by the conversation, also before an index has read it, no index gives back: not one that is made from nothing, nor
     one of a backup that calls itself whole, or of what a server is sent; and none of it goes to whoever makes vectors.
+    Nor does the next capture bring it in again, though OpenCode has it still, with whatever is said there since.
     All others are listed as before, and once an import says that siftd.db is not needed, the vault has all that they
     say. Where 0.18.0rc1 erased, nobody knows from which it was: then an import says so, and takes them in if told."""
     with tempfile.TemporaryDirectory(prefix="siftd_several_") as tmp, contextlib.ExitStack() as clock:
@@ -1572,6 +1575,7 @@ def test_an_erasure_from_a_file_of_several_conversations_is_of_those_alone(
         _old_database_of(old, {parse_session_ref(refs[n])[1]: sorted(in_old[n]) for n in in_old}, {}, harness.name)
         kept: list[dict[str, set[str]]] = []  # what is left of each generation, by whose it is
         gone, touched, untold, source = set[str](), set[str](), False, Address("laptop", "none")
+        named, left_out = set[str](), set[str]()  # of a database: by its erasures, and once all of it was erased
 
         class Listens(ConceptStubEmbedder):
             def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
@@ -1580,16 +1584,17 @@ def test_an_erasure_from_a_file_of_several_conversations_is_of_those_alone(
 
         def capture() -> Address:
             facts = HostFacts(tz=ZoneInfo("UTC"))
-            source = capture_source(vault, harness, file.path, host_facts=facts, force=True).source
-            now = {name: {*texts} for name, texts in file.said.items()}
-            if vault.generation(Address("laptop", source)).address.generation == 1:
+            done = capture_source(vault, harness, file.path, host_facts=facts, force=True)
+            gone.update(*(file.said[name] for name in left_out))  # nor does anything more of these come in
+            now = {name: {*texts} for name, texts in file.said.items() if name not in left_out}
+            if done.address.generation == 1 and done.primary.reason != "unchanged":
                 kept.clear()  # A database has another name after it was erased, and an ingest reads it at once.
                 index_at(ctx.index_path, update_index) if ctx.index_path.exists() else None
-            if harness is opencode.HARNESS:  # which has all of it again
-                kept.append(now)
-            else:
+            if harness is not opencode.HARNESS:
                 kept[:] = [{name: texts - gone for name, texts in now.items()}]
-            return Address("laptop", source)
+            elif done.primary.reason != "unchanged":  # which has all of it again
+                kept.append(now)
+            return Address("laptop", done.source)
 
         def says(texts: Iterable[str]) -> set[str]:
             together = " ".join(texts)
@@ -1623,6 +1628,7 @@ def test_an_erasure_from_a_file_of_several_conversations_is_of_those_alone(
                     erase_conversation(session_id(refs[name]), index_path=ctx.index_path, device="laptop", **stores)
                     texts = {text for left in kept for text in left.pop(name, ())}
                     gone.update(texts, in_old.get(name, ())), touched.add(name)
+                    left_out.update({name} if harness is opencode.HARNESS else ())
                 return
             if isinstance(what, int):
                 rows = [row for row in vault.lines(source) if row.data] if harness.lines else []
@@ -1652,9 +1658,12 @@ def test_an_erasure_from_a_file_of_several_conversations_is_of_those_alone(
                 vault.erase(at, reason="as 0.18.0rc1 did")
             else:
                 erase_source(vault, at, reason="for good")
+            named.update(*(kept[n - 1] for n in whole if not by_rc1))
             for left in kept if at.line else (kept[n - 1] for n in whole):
                 for name in left:
                     left[name] = left[name] - gone if at.line else set()
+            if harness is opencode.HARNESS and not any(any(left.values()) for left in kept):
+                left_out.update(named)
 
         for nth, (how, *what) in enumerate([*steps, *[("index",)] * (late + 1 - len(steps))]):
             if nth == late:

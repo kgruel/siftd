@@ -2019,6 +2019,62 @@ def test_nothing_more_is_taken_in_of_an_erased_chat_that_its_harness_writes_anew
     assert not list((tmp_path / "home").rglob("*.zst"))
 
 
+def test_opencode_keeps_what_was_erased_and_siftd_takes_in_nothing_more_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``siftd erase`` says so. Where 0.18.0rc1 erased, nobody knows what to leave out: then all of it is listed again,
+    and the doctor says what to do. Of a database that has more than siftd can put in a copy, it takes in nothing."""
+    for name, place in own_home(tmp_path).items():
+        monkeypatch.setenv(name, place)
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    path = Path(os.environ["XDG_DATA_HOME"], "opencode", "opencode.db")
+
+    def says(name: str) -> None:
+        with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("INSERT INTO session VALUES (?, '/w', NULL, 1, 1)", (name,))
+            conn.execute('INSERT INTO message VALUES (?, ?, \'{"role": "user"}\', 1, 1)', (f"m-{name}", name))
+            part = json.dumps({"type": "text", "text": f"Said by {name}"})
+            conn.execute("INSERT INTO part VALUES (?, ?, ?, ?, 1, 1)", (f"p-{name}", f"m-{name}", name, part))
+
+    def listed(rc: int = 0) -> set[str]:
+        assert _siftd("ingest", "--no-atlas", "--quiet")[0] == rc
+        rows = json.loads(_siftd("query", "--set-aside", "--json")[1])["conversations"]
+        return {ids[row["id"]] for row in rows}
+
+    def told() -> list[str]:
+        return [one["note"] for one in json.loads(_siftd("doctor", "--json")[1])["findings"]]
+
+    ids = {session_id(session_ref("opencode", name)): name for name in ("one", "two", "three", "four", "five")}
+    path.parent.mkdir(parents=True)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE session (id, directory, parent_id, time_created, time_updated)")
+        conn.execute("CREATE TABLE message (id, session_id, data, time_created, time_updated)")
+        conn.execute("CREATE TABLE part (id, message_id, session_id, data, time_created, time_updated)")
+    says("one")
+    assert listed() == {"one"}
+    more = "but siftd takes in nothing more of"
+    assert f"OpenCode itself still has it, {more} it" in _siftd("erase", next(iter(ids)))[1]
+    says("two"), says("three")
+    assert listed() == {"two", "three"} and told() == []
+    vault = Vault(vault_dir(), device_name())
+    (log,) = (found.address for found in scan_vault_sources(vault) if not vault.generation(found.address).erased)
+    vault.erase(log, reason="as 0.18.0rc1 did")
+    says("four")
+    assert listed() == {"two", "three", "four"}
+    (note,) = told()
+    (command,) = re.findall(r"`siftd (erase cap:[^`]*)`", note)
+    assert f"OpenCode itself still has the 3 conversations, {more} them" in _siftd(*command.split())[1]
+    says("five")
+    assert listed() == {"five"} and told() == []
+
+    monkeypatch.setattr("siftd.capture.opencode.TABLES", {"session": "id"})
+    says("six")
+    newer = "OpenCode may be newer than this siftd knows it"
+    assert newer in _siftd("ingest", "--no-atlas")[1] and listed() == {"five"}
+    (note,) = told()
+    assert newer in note and str(path) in note
+
+
 def test_siftd_erase_takes_one_conversation_out_of_a_session_kept_in_one_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

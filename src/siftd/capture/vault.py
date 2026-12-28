@@ -49,6 +49,7 @@ from rawcask import TARGET, Address, Chunk, Erased, Generation, Pass, Reader, Sp
 from rawcask import Line as VaultLine
 from rawcask.address import disk_name
 
+from siftd.capture import opencode
 from siftd.capture.host import Git, HostFacts
 from siftd.capture.journal import (
     BEGUN_ANEW,
@@ -452,7 +453,10 @@ def _capture_side_dir(
     file_names: list[str] = []
     for entry in entries:
         if entry.is_file():
-            put_res = vault.put_file(f"{prefix}/{encode_segment(entry.name)}", entry, target=target)
+            name = f"{prefix}/{encode_segment(entry.name)}"
+            if _is_gone(vault, name):
+                continue
+            put_res = vault.put_file(name, entry, target=target)
             if put_res.reason != "missing":
                 file_names.append(entry.name)
                 dir_passes[entry.name] = put_res
@@ -471,7 +475,7 @@ def _capture_side_inputs(
             if dir_passes is not None:
                 side_passes[role] = dir_passes
             side_manifest[role] = spec
-        elif side_path.is_file():
+        elif side_path.is_file() and not _is_gone(vault, prefix):
             put_res = vault.put_file(prefix, side_path, target=target)
             if put_res.reason != "missing":
                 side_passes[role] = put_res
@@ -481,6 +485,13 @@ def _capture_side_inputs(
         else:
             side_manifest[role] = {"kind": "absent"}
     return side_passes, side_manifest
+
+
+def _is_gone(vault: Vault, source: str) -> bool:
+    """Whether what stood beside a log was erased. It is always written anew as a whole, with what was."""
+    with contextlib.suppress(VaultError):  # nothing was captured before
+        return bool(vault.generation(Address(vault.device, source)).erased)
+    return False
 
 
 def _bound_path(vault: Vault, source: str) -> str | None:
@@ -546,6 +557,87 @@ def _is_erased(vault: Reader, at: Address) -> bool:
     return any(_generation_of(Address.parse(text)) == gen.address for text in said)
 
 
+@contextlib.contextmanager
+def _without_erased(vault: Vault, source: str, path: Path) -> Iterator[Path]:
+    """The file to capture as ``source``: the one at ``path``, or, of a database of OpenCode's from which something was
+    erased altogether, a copy that has all the rest (:mod:`siftd.capture.opencode`)."""
+    gone = _erased_altogether(vault) if leaves_out(source) and path.exists() else {}
+    refs = frozenset[str]().union(*(cut.refs for cut in gone.values()))
+    if conversation_named(source) not in gone and not (refs and opencode.has_any(refs, path)):
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="siftd-opencode-") as tmp:
+        whole = opencode.as_it_stands(path, Path(tmp, "whole.db"))
+        copy = opencode.copy_without(refs, whole, Path(tmp, "copy.db"))
+        if not _is_kept(vault, Address(vault.device, source), copy):
+            opencode.compare(copy, whole, but=refs)
+        yield copy
+
+
+def leaves_out(source: str) -> bool:
+    """Whether a log is captured without the conversations that were erased from it."""
+    return called_by_path(source) and source.startswith(f"{opencode.HARNESS.name}/")
+
+
+def left_out(vault: Reader, source: str) -> frozenset[str]:
+    """The conversations that no capture of the file takes in again that is, or was, captured as ``source``."""
+    return _erased_altogether(vault).get(conversation_named(source), Cut()).refs if leaves_out(source) else frozenset()
+
+
+def taken_in_again(vault: Reader) -> list[Address]:
+    """The files of OpenCode's that are captured again with what was erased, as nobody knows which conversations these
+    were."""
+    gone = _erased_altogether(vault)
+    files = [at for at in vault.sources() if leaves_out(at.source) and _is_primary(at)]
+    return [
+        at for at in files if gone.get(conversation_named(at.source), Cut()).untold and not vault.generation(at).erased
+    ]
+
+
+def _erased_altogether(vault: Reader) -> dict[str, Cut]:
+    """What erasures say of OpenCode's files that nothing was left of then, by what such a file is called, and of the
+    conversations that were imported, by whichever machine. Who erases an older generation alone means that one: what it
+    said is still in the file. It is ``untold`` where the last of them does not say which conversations these were."""
+    said: dict[Address, list[tuple[str, int | None, object]]] = {}  # when, of which generation, and why
+    gone, times = dict[str, Cut](), _Times(vault)
+    for record in _erasure_records(vault):
+        at = Address.parse(record["erase"]) if record.get("erase") else None
+        if at is not None and leaves_out(at.source) and _is_primary(at):
+            of_file = said.setdefault(Address(at.device, at.source), [])
+            of_file.append((record["when"], at.generation, record.get("reason")))
+        elif at is not None and (ref := imported_ref(at.source)) and at.source.startswith(f"{OLD_ROWS}/"):
+            gone[ref] = Cut(frozenset({ref}))
+    whole: list[tuple[str, str, frozenset[str], bool]] = []
+    for at, of_file in said.items():
+        captured: Iterable[tuple[str, int, int]] = ()
+        with contextlib.suppress(FileNotFoundError):  # it may have come here without what was captured
+            captured = times.captured(at)
+        for when in sorted({when for when, _, _ in of_file}, reverse=True):
+            by_then = {generation for then, generation, _ in of_file if then <= when}
+            if all(generation in by_then for then, generation, _ in captured if then < when):
+                told = [(then, why) for then, _, why in of_file if then <= when and why not in _AS_SAID_BEFORE]
+                named = {then: _named_by(why, opencode.HARNESS.name) for then, why in told}
+                refs = frozenset[str]().union(*(refs or () for refs in named.values()))
+                whole.append((when, conversation_named(at.source), refs, named.get(when, refs) is None))
+                break
+    for _, file, refs, untold in sorted(whole, key=lambda each: (each[0], each[3])):
+        gone[file] = Cut(refs | gone.get(file, Cut()).refs, untold)
+    return gone
+
+
+def _is_kept(vault: Reader, at: Address, file: Path) -> bool:
+    """Whether a file is what the vault has of ``at`` last, chunk for chunk."""
+    try:
+        gen = vault.generation(at)
+    except VaultError as exc:
+        if exc.code != "source-unknown":
+            raise
+        return False
+    with file.open("rb") as data:
+        same = all(hashlib.sha256(data.read(chunk.bytes)).hexdigest() == chunk.sha256 for chunk in gen.chunks)
+        return same and not data.read(1)
+
+
 def _capture_named(
     vault: Vault,
     harness: Harness,
@@ -561,6 +653,7 @@ def _capture_named(
     idle_after: float,
     force: bool,
 ) -> CaptureResult:
+    file = path
     if written_anew(source) and _is_erased(vault, at := Address(vault.device, source)):
         primary_pass = Pass(at, "unchanged", 0, 0, 0, ())
     elif harness.journal:
@@ -568,12 +661,13 @@ def _capture_named(
     elif harness.lines:
         primary_pass = vault.capture(source, path, target=target, idle_after=idle_after, force=force)
     else:
-        primary_pass = vault.put_file(source, path, target=target)
+        with _without_erased(vault, source, path) as file:
+            primary_pass = vault.put_file(source, file, target=target)
     if primary_pass.reason == "missing" or primary_pass.address.generation is None:
         facts_pass = Pass(Address(vault.device, f"{source}/facts.json"), "missing", 0, 0, 0, ())
         return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass)
 
-    side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, path), target=target)
+    side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, file), target=target)
     extracted = read_facts(harness, path, cache) if harness.lines else {}
     hf, was_received = host_facts, received_logs(vault.root).get((vault.device, source)) is not None
     if hf is None:
@@ -721,6 +815,21 @@ def capture_all(
             else:
                 results.append(captured)
     return results
+
+
+def cannot_leave_out(vault: Vault, harnesses: Iterable[Harness]) -> list[NotCaptured]:
+    """The databases of this machine that no capture takes in, as what was erased from them cannot be left out."""
+    found: list[NotCaptured] = []
+    for harness in (harness for harness in harnesses if harness.name == opencode.HARNESS.name):
+        for path in discover(harness):
+            try:
+                with _without_erased(vault, _resolve_source_name(vault, harness, path), path):
+                    pass
+            except Exception as exc:
+                if not _is_of_one_log(vault, exc):
+                    raise
+                found.append(NotCaptured(harness.name, path, name_of(exc)))
+    return found
 
 
 def capture_these(
