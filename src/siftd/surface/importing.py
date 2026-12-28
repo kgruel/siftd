@@ -56,6 +56,10 @@ _DAMAGED = (
     "what the vault has of its log is damaged, or a part of it is gone: `siftd db backup` says which log that is, and "
     "the next push or pull brings the part from where it is whole"
 )
+_UNSURE = (
+    "something was erased that may have been of it, and the vault does not say of which conversation it was. If of "
+    "another, `siftd db import --unsure` takes this in too"
+)
 _UNREAD = "what was imported of it before cannot be read any more, and `siftd doctor` says why"
 
 
@@ -86,14 +90,16 @@ class _Plan:
     account: str | None
     dirs: StoreDirs
     share: OldShare
+    with_unsure: bool = False  # whether those go in too that something may have been erased from
     rows: dict[str, list[str]] = field(default_factory=dict)
     fuller: dict[str, list[str]] = field(default_factory=dict)
     names: dict[str, list[str]] = field(default_factory=dict)
     erased: set[str] = field(default_factory=set)
 
 
-def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport:
-    """Take into the vault what only ``siftd.db`` has, and bring the index up to date. Again, it changes nothing."""
+def import_old_database(ctx: CallContext, *, unsure: bool = False, dry_run: bool = False) -> OldImport:
+    """Take into the vault what only ``siftd.db`` has, and bring the index up to date. Again, it changes nothing. What
+    something may have been erased from stays there, unless ``unsure``: then a person says that it was not."""
     legacy_db = _old_database(ctx)
     require_stores(
         ctx.index_path,
@@ -126,7 +132,7 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
     unseen: Counter[str] = Counter()  # those it takes from elsewhere, or cannot take
     size, notes = 0, ()
     with open_old_database(legacy_db) as old:
-        plans = _plans(ctx, old.conversations(), shares, left=left, unseen=unseen)
+        plans = _plans(ctx, old.conversations(), shares, left=left, unseen=unseen, with_unsure=unsure)
         for plan in plans:
             _compare(plan, ctx, legacy_db, old, unseen)
         tags = sum(_import_tags(plan, ctx.device, dry_run=dry_run) for plan in plans)
@@ -171,13 +177,14 @@ def _plans(
     *,
     left: Counter[str],
     unseen: Counter[str],
+    with_unsure: bool,
 ) -> list[_Plan]:
     """What goes where: a conversation in the store of each it is of, on a server with accounts, and otherwise in this
     machine's own. Of those that the vault has too, for now only what they were called."""
     over = ctx.accounts_dir if ctx.accounts_dir is not None and is_there(ctx.accounts_dir) else None
     own = StoreDirs(ctx.vault_dir, ctx.annotations_dir)
     plans = {
-        account: _Plan(account, store_dirs(account, own=own, accounts_dir=over), share)
+        account: _Plan(account, store_dirs(account, own=own, accounts_dir=over), share, with_unsure)
         for account, share in shares.items()
     }
     damaged = {plan.account: set(_damaged(plan, ctx.step)) for plan in plans.values()}
@@ -199,6 +206,10 @@ def _plans(
                 plan.names.setdefault(one.ref, []).append(one.id)
             elif one.ref in plan.share.erased:
                 plan.erased.add(one.ref)
+            elif one.ref in plan.share.unsure and with_unsure:
+                plan.rows.setdefault(one.ref, []).append(one.id)
+            elif one.ref in plan.share.unsure:
+                unseen[_UNSURE] += 1
     return list(plans.values())
 
 
@@ -247,6 +258,8 @@ def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, u
             plan.erased.add(ref)
         elif before(ref):
             still_more.add(ref)
+        elif ref in plan.share.unsure and not plan.with_unsure:
+            unseen[_UNSURE] += 1
         else:
             plan.fuller[ref] = plan.names[ref]
     if still_more:

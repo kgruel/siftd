@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -13,6 +14,7 @@ from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from urllib.parse import quote, unquote
 
 import harnesslog
 from ftsvec import Embedder, VectorStore
@@ -24,8 +26,19 @@ from rawcask.address import disk_name
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
 from siftd.capture.exchange import BESIDES, UNPACKS_TO
-from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, conversation_named, kept_of, name_of
-from siftd.ids import OLD_NAMES, imported_ref, parse_session_ref
+from siftd.capture.journal import journaled
+from siftd.capture.vault import (
+    IMPORTS,
+    RAN_OUT,
+    Cut,
+    Format,
+    UnknownFormat,
+    conversation_named,
+    keeps_several,
+    kept_of,
+    name_of,
+)
+from siftd.ids import OLD_NAMES, imported_ref, parse_session_ref, session_with_agents
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
     ErasureExpansion,
@@ -38,7 +51,6 @@ from siftd.index.changes import (
     is_byte_whole_erased,
     is_whole_erased,
     join_old_names,
-    old_texts_erased,
     say_too_much,
     source_key,
     split_source_key,
@@ -136,6 +148,7 @@ def unread_because(exc: BaseException) -> Unread:
 
 
 _CUT = ":cut:"  # in the fingerprint of a log that something was erased from
+_OF = ":of:"  # and after it, for a log of several conversations, of which it was by its erasures
 _RECEIVED = ":received:"  # and in that of one that is, before the name of the server
 
 
@@ -150,6 +163,7 @@ class Log:
     unread: Unread | None = None
     beside: tuple[Address, ...] = ()  # the sources of what stood beside it
     cut: bool = False  # whether something was erased from it, or from any of these
+    cut_of: frozenset[str] = frozenset()  # the conversations that its erasures name
     received: str | None = None  # the server it came from, if that is sent some projects only
 
 
@@ -166,6 +180,10 @@ class VaultScan(NamedTuple):
     def went_on(self) -> set[str]:
         """The logs that were erased altogether, and went on."""
         return {key for key, log in self.logs.items() if log.generation and cap_vault.begins_erased(log.generation)}
+
+    def cut_of(self) -> set[str]:
+        """The conversations that something was erased from in a log of several."""
+        return {ref for log in self.logs.values() for ref in log.cut_of}
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,7 +330,7 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
         unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
         beside = tuple(Address(at.device, at.source) for at in (side.address for _, side in item.side_generations))
         logs[key] = Log(
-            vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut, noted.get(key)
+            vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut, received=noted.get(key)
         )
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
@@ -325,12 +343,16 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
         if source_key(*at) not in logs and is_there(manifest):
             raise OSError(errno.EIO, "It was passed over, as its folder could not be listed", str(manifest))
     (vault_dir / "vault.json").stat()  # A vault that went away meanwhile is not one with fewer logs.
-    for key in [key for key, log in logs.items() if log.cut]:
+    for key, log in [(key, log) for key, log in logs.items() if log.cut]:
         # An older generation may be what was erased from, which the current one does not show. Nor does it show what
         # stands in for a chunk with something erased in it, which is another once the chunk itself comes in. Either may
         # be the text of another place too, so it counts how often each is read.
         read_from = hashlib.sha256(repr(sorted(said.get(key, {}).items())).encode()).hexdigest()
         fingerprints[key] = f"{fingerprints[key]}{_CUT}{read_from[:16]}"
+        if keeps_several(log.address.source):
+            refs, untold = erased_from[log.address.device, log.address.source]
+            fingerprints[key] += f"{_OF}{quote(json.dumps([sorted(refs), untold]))}"
+            logs[key] = replace(log, cut_of=refs)
     fingerprints |= {
         key: f"{fingerprints[key]}{_RECEIVED}{log.received}" for key, log in logs.items() if log.received is not None
     }
@@ -369,25 +391,56 @@ def was_received(fingerprint: str) -> bool:
     return _RECEIVED in fingerprint
 
 
-def cut_in(entries: Mapping[str, SourceEntry]) -> set[str]:
-    """The conversations of logs that something was erased from. What such a log is called is among them: a file that
-    keeps several is known by that also before it is read."""
-    cut = ((split_source_key(key)[1], entry) for key, entry in entries.items() if _CUT in entry.fingerprint)
-    return {ref for source, entry in cut for ref in (*entry.refs, conversation_named(source))}
+def cut_of(fingerprint: str) -> Cut:
+    """What the erasures of a log that :func:`keeps_several` say, by its ``fingerprint``; 0.18.0rc1 left it out."""
+    _, says, cut = fingerprint.partition(_OF)
+    refs, untold = json.loads(unquote(cut.partition(":")[0])) if says else ((), _CUT in fingerprint)
+    return Cut(frozenset(refs), untold)
 
 
-def went_with(before: Mapping[str, SourceEntry], now: Mapping[str, SourceEntry]) -> set[str]:
-    """The conversations that a log was about ``before`` something was erased from it that was not then. Of a file that
-    keeps several, what is left does not say which these were."""
-    cut = {key: entry.fingerprint.partition(_CUT)[2] for key, entry in with_text(now).items()}
-    more = (entry for key, entry in before.items() if cut.get(key) and cut[key] != entry.fingerprint.partition(_CUT)[2])
-    return {ref for entry in more for ref in entry.refs}
+@dataclass(frozen=True, slots=True)
+class ErasedFrom:
+    """The conversations that a vault says something was erased from. It has any that may be one: where something was
+    erased from a file that keeps several, and nothing says from which, it may have been any that is, or was, in it."""
+
+    sure: frozenset[str] = frozenset()
+    files: frozenset[str] = frozenset()  # the sources of such files
+    seen: frozenset[str] = frozenset()  # and the conversations that the index has seen in them
+
+    def __contains__(self, ref: object) -> bool:
+        return ref in self.sure or any(_may_be_in(str(ref), file) for file in self.files)
 
 
-def something_erased(entries: ErasureExpansion) -> set[str]:
+def _may_be_in(ref: str, file: str) -> bool:
+    """Whether a file that keeps several conversations may have had this one: a journal of Pi Roam says of which session
+    it is. Under what path siftd 0.17 knew a file of Aider's or OpenCode's nobody can tell, so any of theirs may."""
+    of_harness = ref.startswith(f"session:{file.partition('/')[0]}/")
+    return of_harness and session_with_agents(ref) in (None, conversation_named(file))
+
+
+def cut_in(entries: Mapping[str, SourceEntry]) -> ErasedFrom:
+    """The conversations of logs that something was erased from, by the erasures where a file keeps several. What any
+    other is called is among them: it is known by that also before it is read."""
+    sure, files, seen = set[str](), set[str](), set[str]()
+    for source, entry in ((split_source_key(key)[1], entry) for key, entry in entries.items()):
+        if _CUT not in entry.fingerprint and not entry.erased:
+            continue
+        if not keeps_several(source):
+            sure.update(entry.refs, (conversation_named(source),))
+            continue
+        cut = cut_of(entry.fingerprint)
+        sure.update(cut.refs, () if journaled(source) else (conversation_named(source),))
+        if cut.untold or not entry.fingerprint:
+            files.add(source)
+            seen.update(entry.refs)
+    return ErasedFrom(frozenset(sure), frozenset(files), frozenset(seen))
+
+
+def something_erased(entries: ErasureExpansion) -> ErasedFrom:
     """The conversations that something was erased from: all of one, lines of a log of it, or what siftd.db had of it
     and was imported beside that."""
-    return cut_in(with_text(entries.decoded)) | entries.erased_refs | old_texts_erased(entries.decoded)
+    cut = cut_in(with_text(entries.decoded))
+    return replace(cut, sure=cut.sure | entries.erased_refs)
 
 
 def with_text[Entry](by_source: Mapping[str, Entry]) -> dict[str, Entry]:
@@ -479,10 +532,11 @@ def erased_source(log: Log) -> DecodedVaultSource | None:
 
 
 def _refs_by_name(log: Log) -> tuple[str, ...]:
-    """The conversations that a source is of by what it is called, for nothing in it is read."""
+    """The conversations that a source is of by what it is called, for nothing in it is read, and by its erasures."""
     path = log.generation.path if log.generation is not None else None
     key = log.harness.key(PurePath(path)) if isinstance(log.harness, Harness) and path is not None else None
-    return erased_refs_for(log.harness.name, log.address.source, key.sid if key is not None else None)
+    called = erased_refs_for(log.harness.name, log.address.source, key.sid if key is not None else None)
+    return tuple(sorted({*called, *log.cut_of}))
 
 
 def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account: str | None) -> DecodedVaultSource:
@@ -554,11 +608,10 @@ def decode_vault_source(
     except VaultError as exc:
         if exc.code != "erased":
             raise
-        return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source), ())
+        return DecodedVaultSource("erased", _refs_by_name(log), ())
     asm = harnesslog.assemble(env.bundle)
     if is_whole_erased(env.generation.through_byte, env.generation.erased, env.erased_lines, bool(asm.conversations)):
-        key_sid = asm.key.sid if asm.key is not None else None
-        return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source, key_sid), ())
+        return DecodedVaultSource("erased", _refs_by_name(log), ())
     entries = ledger_entries(asm.ledger, lambda: harnesslog.records(env.bundle), whole=not env.erased_lines)
     return DecodedVaultSource(
         "live",

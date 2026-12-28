@@ -645,7 +645,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Erase a conversation for good, or a captured line, generation, or source.
 
         What is said in the conversation after that is kept: one that goes on, or is resumed, is listed again with
-        that alone.
+        that alone. An address is of what the vault has, and not of what a log says since. Where a file keeps several
+        conversations, as Aider's and OpenCode's do, the vault notes which something was erased from, as it reads them
+        there: what `siftd.db` says of these stays out as well, and what it says of the others does not.
         """
         ctx = _ctx(caller)
         if not address.startswith("cap:"):

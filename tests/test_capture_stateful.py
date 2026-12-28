@@ -77,7 +77,7 @@ from siftd.capture.exchange import (
     source_of,
     words_of,
 )
-from siftd.capture.vault import LINE_COSTS, kept_of, note_received, received_logs
+from siftd.capture.vault import LINE_COSTS, kept_of, names_and_reason, naming, note_received, received_logs
 from siftd.capture.wire import (
     MAX_NAMED,
     MAX_WORDS,
@@ -1771,6 +1771,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.written: dict[tuple[str, str], list[bytes]] = {}
         self.captured: dict[tuple[str, str], list[tuple[float, int]]] = {}  # when, and how much there was by then
         self.erased: set[bytes] = set()
+        self.at_work: set[bytes] = set()  # what work ever had
         self.work_says_it_is_gone = False  # of the shared conversation
         self.not_for_sure: set[bytes] = set()  # of these, what only a server says that makes things up
         self.lines: list[tuple[str, AnnotationEvent]] = []
@@ -1874,8 +1875,13 @@ class ExchangeMachine(RuleBasedStateMachine):
         if lines:
             line = lines[pick % len(lines)]
             assert line.data is not None
-            erase_source(vault, line.address, reason="exchange")
+            erase_source(vault, line.address, reason=self._naming(line.data))
             self._note_erased(name, [line.data])
+
+    @staticmethod
+    def _naming(*texts: bytes) -> str:
+        """As if each line were a conversation of its own, which nobody hears of who never had that line."""
+        return naming((f"session:claude_code/{text.decode().strip().replace(' ', '-')}" for text in texts), "exchange")
 
     @rule(
         name=st.sampled_from(_SPOKES),
@@ -1954,9 +1960,10 @@ class ExchangeMachine(RuleBasedStateMachine):
         """Everything this store has of the one that all hold copies of."""
         vault = Vault(self.stores[name].vault, name)
         there = [at for at in vault.sources() if at.source in _SHARED]
-        texts = [text for at in there for text in self._texts(vault, at) if text is not None]
-        erase_sources(vault, there, reason="exchange")
-        self._note_erased(name, texts)
+        texts = {at: [text for text in self._texts(vault, at) if text is not None] for at in there}
+        for at in there:  # each with the names of what is in it, and of nothing else
+            erase_sources(vault, [at], reason=self._naming(*texts[at]))
+        self._note_erased(name, [text for said in texts.values() for text in said])
 
     @precondition(lambda self: not self.is_honest)
     @rule(
@@ -2160,7 +2167,9 @@ class ExchangeMachine(RuleBasedStateMachine):
                 shutil.copytree(backup, self.root / server)
             Vault(there.vault, server)
 
-    def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> None:
+    def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> int:
+        """How many bytes went one way or the other."""
+        moved = 0
         self.stores[server].tidy()  # as a server does when it is asked for its devices
         called = self.work_calls_itself if server == "work" else server
         there = cast(Store, _Unreliable(self.stores[server], last, step=step, called=called))
@@ -2176,8 +2185,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         for does in pushes_and_pulls:
             had = self._in_its_own_name(name)
             with contextlib.suppress(ExchangeError) if some and not self.is_honest else contextlib.nullcontext():
-                all_came = not does().left_out
-                assert all_came or not self.is_honest
+                done = does()
+                all_came, moved = not done.left_out, moved + done.size
+                assert (all_came and not done.not_erased) or not self.is_honest
                 if does is taking and not some and all_came:  # what the hub is sure of, nobody doubts who heard it
                     there = {(at.device, at.source) for at in Reader(self.stores["hub"].vault).sources()}
                     assert self._received(name) & there <= self._received("hub")
@@ -2193,6 +2203,7 @@ class ExchangeMachine(RuleBasedStateMachine):
                 theirs = {line for device in others for line in self.stores["work"].said(device, ANNOTATIONS)}
                 assert not has_its_own or of_work - had[2] <= theirs
             self.on_a_new_disk -= {name} if does is taking and not some else set()
+        return moved
 
     def _in_its_own_name(self, name: str) -> tuple[set[tuple[Any, bool]], list[bytes], set[bytes]]:
         """The logs of a machine's own, each with whether it is noted, what it says itself, and what it has as the
@@ -2227,6 +2238,8 @@ class ExchangeMachine(RuleBasedStateMachine):
                     unsure.update(at for at in held_by if (at.device, at.source) in known)
         for name, server in itertools.product((*_SPOKES, "laptop"), ("hub", "work")):
             self._exchange(name, server)
+        for name, server in itertools.product(_SPOKES, ("hub", "work")):
+            assert not self._exchange(name, server) or not self.is_honest
 
         work, hub = self.stores["work"], self.stores["hub"]
         copies = [self._held_by(name) for name in (*_SPOKES, "hub")]
@@ -2365,10 +2378,18 @@ class ExchangeMachine(RuleBasedStateMachine):
         assert {at.source for at in Reader(work.vault).sources()} <= {*_SHARED, *made_up}
         places = {folder_ref("/w/open"), folder_ref("/w"), project_ref("open")}
         heard = {event for event in read_annotations(work.annotations)} - self.made_up
-        assert {event.target for event in heard} <= {f"session:{_OPEN}", *places}
+        its_own = {f"session:{source}" for source in made_up}  # that these are in none of its projects, it may hear
+        about = {event.target for event in heard if event.tag or event.project or event.target not in its_own}
+        assert about <= {f"session:{_OPEN}", *places}
         assert not any(b"secret" in path.read_bytes() for path in work.annotations.glob("*"))
         logs = [path.read_text() for path in work.vault.glob(f"devices/*/{ERASURES}")]
         assert not self.is_honest or not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
+        for at in Reader(work.vault).sources():
+            held = len(self._texts(Reader(work.vault), at))
+            self.at_work.update(self.written.get((at.device, at.source), ())[:held])
+        erasures = [json.loads(line) for log in logs for line in log.splitlines()]
+        names = {name for said in erasures for name in names_and_reason(said.get("reason"))[0] or ()}
+        assert not self.is_honest or names <= set(names_and_reason(self._naming(*self.at_work))[0] or ())
         others = {text for (_, source), said in self.written.items() if source not in _SHARED for text in said} - {
             b"\n"
         }
@@ -2978,6 +2999,33 @@ def test_names_go_in_again_where_nobody_has_heard_that_they_were_erased(lines: i
         assert {name: machine._texts(Reader(one.vault), names) for name, one in machine.stores.items()} == {
             name: [None, None] for name in machine.stores
         }
+    finally:
+        machine.teardown()
+
+
+def test_a_server_of_one_project_hears_no_name_of_a_conversation_that_it_never_had() -> None:
+    """Steps that the machine above seldom comes to. The log is in the project of that server, goes on in another, and
+    comes back: of what is erased, it hears the name of what it has, once, and no other."""
+    machine = ExchangeMachine()
+    try:
+        machine.begin(lines=2, importing=(), is_honest=True)
+        machine.exchange_everything()
+        machine.erase_line("laptop", 0, shared=True)
+        machine._exchange("laptop", "work")
+        machine.say_project("laptop", (f"session:{_OPEN}", "secret"))
+        machine.write_and_capture("laptop", shared=True, lines=1)
+        machine.erase_line("laptop", 1, shared=True)
+        machine.index("laptop")
+        assert machine._exchange("laptop", "work") > 0 == machine._exchange("laptop", "work")
+        machine.work_hears_of_one_session_only()
+        machine.say_project("laptop", (f"session:{_OPEN}", "open"))
+        machine.exchange_everything()
+        machine.every_store_reads_what_was_written()
+        told = map(json.loads, machine.stores["work"].said("laptop", ERASURES))
+        assert [names_and_reason(one["reason"]) for one in told if "erase" in one] == [
+            (["session:claude_code/text-00001"], "exchange"),
+            (None, "exchange"),
+        ]
     finally:
         machine.teardown()
 

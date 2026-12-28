@@ -10,8 +10,10 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 
 from __future__ import annotations
 
+import contextlib
 import shlex
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +27,12 @@ from siftd.capture.exchange import erasures_left_out
 from siftd.capture.vault import NotCaptured, find_erased_copies, log_of_part
 from siftd.config import WEB_CHATS, embeds_new, harness_settings, load_config, not_read
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
-from siftd.index.changes import split_source_key
-from siftd.index.fingerprints import UnreadableAccount, lacking_a_part, reading
+from siftd.index.changes import SourceEntry, split_source_key
+from siftd.index.fingerprints import UnreadableAccount, cut_in, lacking_a_part, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import (
     StoreDirs,
+    as_they_are,
     had_logs,
     in_doubt,
     kept_out,
@@ -43,6 +46,7 @@ from siftd.index.rebuild import (
 )
 from siftd.index.stamp import WholeReason
 from siftd.keys import misread
+from siftd.legacy.rows import RowsError, open_old_database
 from siftd.paths import account_dirs, config_file, is_there, list_accounts, pricing_override_file
 from siftd.pricing import prices_as_of
 from siftd.surface.journal import last_runs
@@ -277,7 +281,8 @@ def examine(
             findings.append(no_vault_there(lost, legacy_db if index.from_old_database else None))
         elif index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
-    findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, index_path, server=device)
+    own = StoreDirs(vault_dir, annotations_dir)
+    findings += _stores(index, own, accounts_dir, index_path, legacy_db, server=device)
     if (waiting := index.without_vectors) and _makes_vectors(config_path):
         note = f"{counted(waiting, 'conversation')} cannot be found by meaning yet, only by words"
         note += ": `siftd ingest --embed` has the vectors made, or says what is in the way"
@@ -352,27 +357,38 @@ def _unread_log(log: UnreadLog, vault_dir: Path, accounts_dir: Path | None) -> d
 
 
 def _stores(
-    index: IndexState, own: StoreDirs, accounts_dir: Path | None, index_path: Path, *, server: str
+    index: IndexState,
+    own: StoreDirs,
+    accounts_dir: Path | None,
+    index_path: Path,
+    legacy_db: Path | None,
+    *,
+    server: str,
 ) -> Iterator[Remainder]:
     """What is to be said of this machine's own store, of each account's by itself, and of folders that are none's."""
     accounts, unknown = list_accounts(accounts_dir) if accounts_dir is not None else ([], [])
     lost, kept = lost_accounts(had_logs(index.meta), accounts_dir), kept_out(index.meta)
+    in_old: Mapping[str, set[str]] = {}
+    with contextlib.suppress(RowsError):  # Who reads the file says what is wrong with it.
+        if legacy_db is not None and legacy_db.is_file():
+            with open_old_database(legacy_db) as old:
+                in_old = old.refs_by_owner(over_accounts=accounts_dir is not None and is_there(accounts_dir))
     for account, why in lost.items():
         yield _unreadable(account, why, still_there=account in (index.accounts or ()))
     for account in (None, *(account for account in accounts if account not in lost)):
         dirs = store_dirs(account, own=own, accounts_dir=accounts_dir)
         try:
-            logs = look_over(account or _OWN, dirs, server=server).logs
+            now = look_over(account or _OWN, dirs, server=server).fingerprints
             found = [*_missing_parts(account, dirs.vault, index), *_erased_copies(account, dirs.vault)]
             newer = lines_of_other_kinds(dirs.annotations) if dirs.annotations is not None else {}
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
             continue
         yield from found
-        if (known := kept.get(account or "")) and (
-            again := in_doubt(known, noted_logs(index.meta, account or ""), logs).logs
-        ):
+        known, noted = kept.get(account or "", set()), noted_logs(index.meta, account or "")
+        if known and (again := in_doubt(known, noted, now).logs):
             yield _left_out_again(account, [str(Address(*split_source_key(key))) for key in again], dirs, index_path)
+        yield from _unsure(account, in_old.get(account or "", set()), known, as_they_are(noted, now), legacy_db)
         if newer:
             yield _of_a_newer_siftd(account, newer)
         if account is not None and index.accounts is not None and account not in index.accounts:
@@ -388,6 +404,28 @@ def _left_out_again(account: str | None, logs: Sequence[str], dirs: StoreDirs, i
         f"delete {index_path} and run `siftd rebuild`"
     )
     return Remainder(kind="erased-before", note=note, count=len(logs), ids=tuple(logs))
+
+
+def _unsure(
+    account: str | None,
+    in_old: AbstractSet[str],
+    known: Container[str],
+    logs: Mapping[str, SourceEntry],
+    legacy_db: Path | None,
+) -> Iterator[Remainder]:
+    """What only ``siftd.db`` has and nobody can say of whether something was erased from it."""
+    erased, shown = cut_in(logs), {ref for entry in logs.values() if not entry.erased for ref in entry.refs}
+    unsure = {ref for ref in in_old - erased.sure - shown if ref in erased or ref in known}
+    if unsure:
+        are, them = ("is", "it") if len(unsure) == 1 else ("are", "them")
+        where = f" from {_named(sorted(erased.files))}" if erased.files else ""
+        whose = f"{account}: " if account else ""
+        note = (
+            f"{whose}{counted(len(unsure), 'conversation')} that only {legacy_db} has {are} left out of the index: "
+            f"something was erased{where} that may have been of {them}, and the vault does not say of which "
+            f"conversation it was. If of another, `siftd db import --unsure` takes {them} in"
+        )
+        yield Remainder(kind="unsure", note=note, count=len(unsure))
 
 
 def erased_before(logs: Sequence[str], vault_dir: Path | None = None, *, at_most: int = _EXAMPLES) -> str:

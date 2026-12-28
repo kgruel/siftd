@@ -28,6 +28,7 @@ from siftd.capture.vault import (
     classify_vault_source,
     encode_segment,
     erase_sources,
+    names_and_reason,
     never_captured,
 )
 from siftd.ids import canonical_sid, imported_ref, parse_session_ref, session_id, session_ref
@@ -269,7 +270,7 @@ def erased_logs(vault_dir: Path, records: Collection[tuple[str, bytes]]) -> list
         if (ref := imported_ref(source)) is not None:
             harness, sid = parse_session_ref(ref)
             source = f"{harness}/{encode_segment(sid)}"
-        by, why = _who_and_why(reason)
+        by, why = _who_and_why(names_and_reason(reason)[1])
         on = on.rstrip("-")  # of the word of a server for some projects, what that is called in config.toml
         one = ErasedLog((at.device,), on_one_line(source, _MAX_REASON), on, by, why, part=is_left(at))
         known = found.get(source, one)

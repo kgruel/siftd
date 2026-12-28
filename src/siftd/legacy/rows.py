@@ -141,6 +141,15 @@ class OldDatabase:
             ref = session_ref(harness, canonical_sid(harness, external_id))
             yield OldConversation(cid, ref, tuple(owners.get(cid, ())))
 
+    def refs_by_owner(self, *, over_accounts: bool) -> dict[str, set[str]]:
+        """What the index calls each conversation, by whose it is there; "" for this machine's own, as all are that is
+        not ``over_accounts``."""
+        found: dict[str, set[str]] = {}
+        for one in self.conversations():
+            for whose in (one.owners if over_accounts else ()) or ("",):
+                found.setdefault(whose, set()).add(one.ref)
+        return found
+
     def rows_of(self, ids: Sequence[str], *, owner: str | None = None, names_only: bool = False) -> bytes:
         """The rows about the conversations ``ids``: one, or those that the index takes for one.
 

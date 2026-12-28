@@ -51,7 +51,7 @@ from verify.helpers import (
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
 from siftd.capture.exchange import Store, log_of, pull
-from siftd.capture.vault import note_received, received_logs, spread_erasures
+from siftd.capture.vault import erasure_logs, note_received, received_logs, spread_erasures
 from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
@@ -556,6 +556,9 @@ def _codex_log_bytes(
     return _jsonl(records)
 
 
+_AIDER_LINES = 8  # that each session has of it, the second of which begins it
+
+
 def _aider_text(num_sessions: int, *, base_day: int = 15, topic: str = "aider sqlite") -> str:
     blocks: list[str] = []
     for idx in range(num_sessions):
@@ -949,6 +952,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self.here.aider_copies.append(copy)
         return copy
 
+    def _shared_aider_id(self, nth: int) -> str:
+        """What siftd.db calls one session of the file that several machines have at the same path."""
+        digest = hashlib.sha256(str(self.shared_aider_path.resolve()).encode()).hexdigest()[:12]
+        return f"aider::{digest}::2025-07-15 {14 + nth:02d}:32:01"
+
     def _rebuild_into(self, path: Path) -> None:
         rebuild_index(
             index_path=path,
@@ -1159,8 +1167,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._tag_quiet("v_quiet_kept", "present")
 
     def _seed_legacy(self) -> None:
-        """Shadow v_shadow in siftd.db + 2 legacy-only sessions, a fuller copy of one with nothing in it, and one that
-        says no more than the log."""
+        """Shadow v_shadow in siftd.db + 2 legacy-only sessions, a fuller copy of one with nothing in it, one that says
+        no more than the log, and fuller ones of both sessions in a file of Aider's."""
         assert self.legacy_db is not None
         shadow, older, mirror = (self.here.vault_sessions[sid] for sid in ("v_shadow", "v_quiet_older", "v_mirror"))
         conn = sqlite3.connect(self.legacy_db)
@@ -1171,10 +1179,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 ("claude_code::legacy-only-1", "/work/alpha", 3, 9, None, "bug", None),
                 (older.legacy_external_id, "/work/beta", 4, 9, None, None, None),
                 (mirror.legacy_external_id, "/work/beta", 2, 11, None, "perf", mirror.first_turn),
+                (self._shared_aider_id(0), "/work/beta", 2, 14, None, "bug", None),
+                (self._shared_aider_id(1), "/work/beta", 2, 15, PEOPLE[0], None, None),
             ):
                 self._insert_legacy_conv(
                     conn,
-                    harness="claude_code",
+                    harness=external_id.partition("::")[0],
                     external_id=external_id,
                     workspace=workspace,
                     day=day,
@@ -1961,10 +1971,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     @in_a_store(pick=st.integers(0, 30), line_pick=st.integers(0, 10), sync_now=st.sampled_from([True, False, False]))
     def erase_vault_line(self, pick: int, line_pick: int, sync_now: bool) -> None:
-        live_copies = [c for s in self.here.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
+        logs: list[_VaultCopy | _AiderCopy] = [c for s in self.here.vault_sessions.values() for c in s.copies.values()]
+        live_copies = [c for c in (*logs, *self.here.aider_copies) if not c.erased_whole]
         if not live_copies:
             return
-        copy = live_copies[pick % len(live_copies)]
+        copy = live_copies[-1 - pick % len(live_copies)]
         vault = Vault(self.here.vault_dir, copy.device)
         live_lines = [ln.address for ln in vault.lines(Address(copy.device, copy.source)) if ln.data is not None]
         if not live_lines:
@@ -2494,14 +2505,25 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     def _was_erased_from(self, owner: str | None, sid: str) -> bool:
         """Whether something was erased from a log of a conversation, or from what was imported of it. An erasure from
-        a log that is not in the vault any more is of nothing there."""
-        devices = self._vault_of(owner) / "devices"
-        records = [
-            json.loads(line) for log in devices.glob("*/erasures.jsonl") for line in log.read_text().splitlines()
-        ]
-        found = {Address.parse(record["erase"]) for record in records if "erase" in record}
-        there = {at.source for at in found if (devices / at.device / f"sources/{disk_name(at.source)}.jsonl").is_file()}
-        return sid in {self.sid_of.get(s) or (imported_ref(s) or "").partition("/")[2] for s in there}
+        a log that is not in the vault any more is of nothing there. In a file of several sessions the lines tell which
+        it was; a line between two is of the first."""
+        vault = Reader(self._vault_of(owner))
+        records = [json.loads(line) for log in erasure_logs(vault.root) for line in log.read_text().splitlines()]
+        for record in (record for record in records if "erase" in record):
+            at = Address.parse(record["erase"])
+            if not (vault.root / "devices" / at.device / f"sources/{disk_name(at.source)}.jsonl").is_file():
+                continue
+            named = {self.sid_of.get(at.source) or (imported_ref(at.source) or "").partition("/")[2]}
+            if at.source in self._shared_aider_names() and at.line is not None:
+                lines = range(max(at.line, 2), at.line + record["lines"])
+                nths = {(line - 2) // _AIDER_LINES for line in lines}
+                named = {canonical_sid("aider", self._shared_aider_id(nth)) for nth in nths}
+            if sid in named:
+                return True
+        return False
+
+    def _shared_aider_names(self) -> set[str]:
+        return {copy.source for store in self.stores.values() for copy in store.shared_aider_by_dev.values()}
 
     @precondition(lambda self: self.legacy_db is not None)
     @rule(cut_after=st.sampled_from([None, None, 0, 1, 3]), ingest_then=st.booleans(), put_away=st.booleans())
@@ -2540,7 +2562,14 @@ class NukeIndexMachine(RuleBasedStateMachine):
         with contextlib.closing(sqlite3.connect(self.legacy_db)) as conn:
             owners = {owner for (owner,) in conn.execute("SELECT DISTINCT user_id FROM conversation_owners")}
         alone = {one for one in self._only_in_the_old_database() if not self._was_erased_from(*one)}
-        assert done.left.get("it says more there than in what was imported before", 0) == len(alone)
+        knew = kept_out(meta_by(self.index_path), over_accounts=accounts)  # also of a log that is gone from the vault
+        unsure = {
+            (owner, sid)
+            for owner, sid in alone
+            if sid in {ref.partition("/")[2] for ref in knew.get((owner if accounts else None) or "", ())}
+        }
+        assert done.left.get("it says more there than in what was imported before", 0) == len(alone - unsure)
+        assert sum(count for why, count in done.left.items() if "--unsure" in why) == len(unsure)
         assert bool(done.left) == bool(alone or owners & self.broken.keys())
         if alone:
             event("an import that leaves what siftd 0.17 took in since the last one")

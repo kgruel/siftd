@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path, PurePath
 from types import MappingProxyType
 from typing import Any, BinaryIO, Literal, NamedTuple
@@ -39,16 +39,26 @@ from harnesslog import (
     discover,
     parse_zone,
     read_facts,
+    records,
     said_again,
     zone,
 )
 from harnesslog.decoders import HARNESSES
+from harnesslog.records import Session
 from rawcask import TARGET, Address, Chunk, Erased, Generation, Pass, Reader, Span, Vault, VaultError, normalize_device
 from rawcask import Line as VaultLine
 from rawcask.address import disk_name
 
 from siftd.capture.host import Git, HostFacts
-from siftd.capture.journal import capture_journal, journaled, naming_lines, read_lines, said_lines, unnamed_lines
+from siftd.capture.journal import (
+    BEGUN_ANEW,
+    capture_journal,
+    journaled,
+    naming_lines,
+    read_lines,
+    said_lines,
+    unnamed_lines,
+)
 from siftd.ids import (
     OLD_KINDS,
     OLD_MORE,
@@ -77,11 +87,17 @@ LINE_COSTS = 1 << 10
 #: The most of what stands beside a log and is held in memory with it. Real ones have a few MB.
 MAX_BESIDE = 1 << 29
 MAX_FACTS = 1 << 22  # and of a facts.json, which is a page and the names of the files in a folder
+#: The harnesses that keep several sessions in a file, or whose path still names the one (:func:`called_by_path`).
+_CONTAINERS = {h.name for h in HARNESSES if h.container}
+_BY_NAME = {h.name: h for h in HARNESSES}
 #: What of :mod:`errno` says that this machine has run out of something. Then no file is at fault, and nobody's store.
 RAN_OUT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOSPC, errno.EDQUOT})
 ErasedPolicy = Literal["tombstone", "error"]
 _HOST_TEXTS = ("git_remote", "branch", "repository")
 _SPREAD_REASON = "erased in another copy"
+#: The reasons of siftd's own erasures, that follow on another. Which conversations it was is said with that one.
+_AS_SAID_BEFORE = (_SPREAD_REASON, BEGUN_ANEW)
+_OF = "of "  # what the conversations stand after, at the head of a reason
 # What _resolve_source_name gives a second file of one name. The last group of a UUID looks like it and is none: two
 # sessions that differ only there are two logs.
 _MOVED_SUFFIX = re.compile(r"(?<![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})-[0-9a-f]{12}\Z")
@@ -874,7 +890,7 @@ def scan_vault_sources(
         elif cls.kind == "side":
             sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
-    cut: frozenset[tuple[str, str]] | None = None
+    cut: Mapping[tuple[str, str], Cut] | None = None
     for harness in sorted(harness_list, key=lambda h: h.name if isinstance(h, UnknownFormat) else ""):
         addrs = sorted(
             primaries_by_harness[harness.name],
@@ -956,14 +972,74 @@ def kept_of(vault: Reader, sha256: str) -> int | None:
         return None
 
 
-def cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
+def called_by_path(source: str) -> bool:
+    """Whether a log is a file of several conversations, as Aider's and OpenCode's are, and called by where it is."""
+    harness, _, name = source.partition("/")
+    return harness in _CONTAINERS and name.startswith("path-")
+
+
+def keeps_several(source: str) -> bool:
+    """Whether a log may be about several conversations, which its name does not say: one :func:`called_by_path`, or a
+    journal of Pi Roam, that is of a session with its agents."""
+    return called_by_path(source) or journaled(source) is not None
+
+
+class Cut(NamedTuple):
+    """What the records of its erasures say of a log. Only of one that :func:`keeps_several` do they name conversations,
+    for any other says itself which it is about."""
+
+    refs: frozenset[str] = frozenset()  # the conversations that something was erased from
+    #: Whether one of them does not say which: an earlier siftd wrote it, or could not read the log. Or all of them only
+    #: follow on others, and these are not here.
+    untold: bool = False
+
+
+def cut_sources(vault: Reader) -> dict[tuple[str, str], Cut]:
     """The primary sources that something is on record as erased from, by device and source, whatever their own files
     say. What one device noted of its own capture is no part of them."""
-    cut = set()
-    for at in {Address.parse(text) for record in _erasure_records(vault) if (text := record.get("erase"))}:
-        if (cls := classify_vault_source(at.source)) is not None and cls.kind != "facts":
-            cut.add((at.device, cls.parent_source))
-    return frozenset(cut)
+    said: dict[tuple[str, str], dict[str, list[frozenset[str]]]] = {}
+    for record in _erasure_records(vault):
+        at = Address.parse(text) if (text := record.get("erase")) else None
+        if at is None or (cls := classify_vault_source(at.source)) is None or cls.kind == "facts":
+            continue
+        of_log = said.setdefault((at.device, cls.parent_source), {})
+        if keeps_several(cls.parent_source) and (reason := record.get("reason")) not in _AS_SAID_BEFORE:
+            named = of_log.setdefault(repr({**record, "reason": None}), [])  # it may be here also without the names
+            if (refs := _named_by(reason, cls.harness_seg)) is not None:
+                named.append(refs)
+    somewhere = {source for (_, source), of_log in said.items() if of_log}
+    return {
+        at: Cut(
+            frozenset().union(*chain(*of_log.values())),
+            untold=not all(of_log.values()) or (keeps_several(at[1]) and at[1] not in somewhere),
+        )
+        for at, of_log in said.items()
+    }
+
+
+def naming(refs: Iterable[str], reason: str) -> str:
+    """The reason of an erasure as it is recorded, with the conversations at its head that something is erased from."""
+    return f"{_OF}{json.dumps(sorted(refs), separators=(',', ':'))} {reason}".strip()
+
+
+def names_and_reason(reason: object) -> tuple[list[Any] | None, str]:
+    """What :func:`naming` made one reason of: the conversations, if it names any. Another machine may have written
+    anything there."""
+    said = str(reason)
+    with contextlib.suppress(ValueError, RecursionError):
+        if said.startswith(f"{_OF}["):
+            refs, end = json.JSONDecoder().raw_decode(said, len(_OF))
+            return refs, said[end:].strip()
+    return None, said
+
+
+def _named_by(reason: object, harness: str) -> frozenset[str] | None:
+    """The conversations that a record of an erasure from a log of ``harness`` names; None where that makes no sense."""
+    refs, _ = names_and_reason(reason)
+    with contextlib.suppress(AttributeError, TypeError, ValueError):
+        if refs is not None and all(ref.encode() and parse_session_ref(ref)[0] == harness for ref in refs):
+            return frozenset(refs)
+    return None
 
 
 def _read_host_facts(doc: Mapping[str, Any]) -> HostFacts:
@@ -1388,11 +1464,6 @@ def _unless_altered() -> Iterator[None]:
             raise
 
 
-def erased_from(vault: Reader) -> set[tuple[str, str]]:
-    """The sources that something was erased from, were it a line of an older generation, by device and source."""
-    return {(gen.address.device, gen.address.source) for gen in _read_erasures(vault).generations}
-
-
 def _is_covered(erased: Generation, copy: Generation) -> bool:
     """Whether ``copy`` already has erased every byte range that ``erased`` has, as far as it reaches."""
     return all(
@@ -1518,7 +1589,7 @@ def _gone_to(runs: Iterable[_Run]) -> float:
 
 
 def _erased_beside_rows(
-    vault: Reader, erased: Iterable[Generation], times: _Times
+    vault: Reader, erased: Iterable[Generation], times: _Times, cut: Mapping[tuple[str, str], Cut]
 ) -> tuple[list[Span], dict[Address, str], set[Address]]:
     """What there is of a conversation both as its log and as rows of ``siftd.db``, where one of them is erased. Rows of
     one that is erased whole go: they are of that one conversation, and older. So does either, all of it, if every word
@@ -1531,7 +1602,8 @@ def _erased_beside_rows(
         if cls is None or cls.kind != "primary" or cls.harness_seg == OLD_NAMES:
             continue  # nothing said is in it
         imported = imported_ref(gen.address.source)
-        refs = {imported} if imported is not None else _named_by_log(gen.address.source)
+        named = cut.get((gen.address.device, gen.address.source), Cut()).refs
+        refs = {imported} if imported is not None else named or _named_by_log(gen.address.source)
         copies = {imported_source(ref, kind) for ref in refs for kind in (OLD_ROWS, OLD_MORE)}
         if gen.current and sum(size for _, size in gen.erased) >= gen.through_byte:
             gone.update(imported_source(ref, kind) for ref in refs for kind in OLD_KINDS)
@@ -1599,20 +1671,26 @@ def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
 
     Where a conversation was erased whole, that is all that was captured of it before, with what stands beside it:
     a copy that says more, less or something else is what another machine had of it then. Of any other copy it is the
-    lines that are proven to be the same. What is captured of a copy after it was erased whole was said since, or is
-    taken for that.
+    lines that are proven to be the same; so it is of a file that has another conversation too, or may have. What is
+    captured of a copy after it was erased whole was said since, or is taken for that.
     """
-    erasures, times = _read_erasures(vault), _Times(vault)
+    erasures, times, cut = _read_erasures(vault), _Times(vault), cut_sources(vault)
     unsure: set[Address] = set()
     older: dict[Address, str] = {}  # with when the other was erased
+
+    def is_all_of(copy: Address, erased: Cut) -> bool:
+        """Whether ``copy`` names no conversation that was not in what was erased."""
+        held = _conversations_at(vault, [copy]) if called_by_path(copy.source) else set[str]()
+        return held is not None and held <= erased.refs
 
     def still_there(vault: Reader, gen: Generation, copy: Generation) -> list[Span]:
         journal = journaled(gen.address.source)
         if not journal and _is_primary(copy.address) and (copy.shape == "lines" or written_anew(copy.address.source)):
             left = sum(size for _, size in copy.erased) < copy.through_byte
-            whole = times.erased_whole(Address(gen.address.device, gen.address.source)) if left else None
-            if whole and times.all_before(copy.address, whole):
-                older[Address(copy.address.device, copy.address.source)] = whole
+            mine, other = (Address(one.address.device, one.address.source) for one in (gen, copy))
+            whole = times.erased_whole(mine) if left else None
+            if whole and times.all_before(other, whole) and is_all_of(other, cut[mine.device, mine.source]):
+                older[other] = whole
                 return []
         if not journal and _is_covered(gen, copy):
             return []
@@ -1622,7 +1700,7 @@ def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
         return found
 
     spans = [*_compared(vault, erasures.generations, still_there, unsure)]
-    rows, logs_older, untold = _erased_beside_rows(vault, erasures.generations, times)
+    rows, logs_older, untold = _erased_beside_rows(vault, erasures.generations, times, cut)
     older |= logs_older
     all_of_it = [
         at
@@ -1711,8 +1789,13 @@ def erase_sources(
     """:func:`erase_source` of several, all of them or none, going over the vault once for all.
 
     With ``refs``, a journal loses what those conversations say and keeps the others. No other log can.
+
+    Where a log :func:`keeps_several`, nobody could say afterwards which conversations something was erased from, and
+    ``siftd.db`` may have more of them. So the record says it, at the head of the reason: those ``refs``, or all that
+    say something at these addresses. It does not where the log cannot be read.
     """
     addresses = list(dict.fromkeys(addresses))
+    several = [at for at in addresses if keeps_several(at.source)]
     unsure: set[Address] = set()
     spans: list[Span] = []
     for at in [at for at in addresses if journaled(at.source) and _is_primary(at)]:
@@ -1733,15 +1816,67 @@ def erase_sources(
             gens[gen.address] = gen
             lines.setdefault(gen.address, []).append(at.line)
     own = whole | {(at.device, at.source) for at in below}
+    named = _conversations_at(vault, several) if refs is None else refs
 
     def said_there_too(vault: Reader, gen: Generation, copy: Generation) -> list[Span]:
         if (copy.address.device, copy.address.source) in own:
             return []
         return [span for line in lines[gen.address] for span in _same_lines(vault, gen, line, copy)]
 
-    spans += [*map(Span, erasing), *_compared(vault, gens.values(), said_there_too, unsure)]
+    for at in erasing:
+        # What was captured since these were read stays: nobody has named the conversations in it.
+        read = gens.values() if at in several and at.line is None and refs is None and named is not None else ()
+        spans += [_all_there(gen) for gen in read if _is_in(gen.address, at)] or [Span(at)]
+    spans += _compared(vault, gens.values(), said_there_too, unsure)
+    removed: tuple[str, ...] = ()
+    if several and named is not None:
+        reason = naming(named, reason)
+        if refs is None and len(spans) > 1:  # Said once: of thousands, a file may have been captured hundreds of times.
+            first = next(span for span in spans if keeps_several(span.at.source))
+            removed, reason = _erase_all(vault, [first], reason=reason).removed, _SPREAD_REASON
     done = _erase_all(vault, spans, reason=reason, settle=settle, gc=gc)
-    return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
+    held_by = sorted({*done.held_by, *unsure}, key=lambda at: str(at))
+    return Erased(tuple(sorted({*removed, *done.removed})), tuple(held_by))
+
+
+def _is_in(gen: Address, at: Address) -> bool:
+    return (gen.device, gen.source) == (at.device, at.source) and at.generation in (None, gen.generation)
+
+
+def _all_there(gen: Generation) -> Span:
+    """All of ``gen`` as it was read, and nothing that it gains later."""
+    return Span(replace(gen.address, line=1), gen.through_line) if gen.through_line else Span(gen.address)
+
+
+def _conversations_at(vault: Reader, addresses: Iterable[Address]) -> set[str] | None:
+    """The conversations that logs which keep several of them have something of at ``addresses``; None where nobody can
+    tell, as one of them cannot be read."""
+    found: set[str] = set()
+    for at in addresses:
+        try:
+            for gen in _generations(vault, _generation_of(at)):
+                if sum(size for _, size in gen.erased) < gen.through_byte:
+                    found |= _conversations_in(vault, gen, at.line)
+        except Exception as exc:
+            if _is_of_the_store(vault, exc):
+                raise
+            return None
+    return found
+
+
+def _conversations_in(vault: Reader, gen: Generation, line: int | None) -> set[str]:
+    """Those of :func:`_conversations_at` in one generation, at ``line`` or anywhere. A line that says nothing by itself
+    is of the conversation that the one before it is of."""
+    harness = _BY_NAME[gen.address.source.partition("/")[0]]
+    bundle = reconstruct_bundle(vault, harness, Address(gen.address.device, gen.address.source), generation=gen).bundle
+    held: dict[int, set[str]] = {0: set()}  # by the line
+    ref = None
+    for _, record, at in records(bundle):
+        if isinstance(record, Session):
+            ref = session_ref(harness.name, canonical_sid(harness.name, record.external_id))
+        if ref is not None:
+            held.setdefault(at.n if at is not None else 0, set()).add(ref)
+    return set().union(*held.values()) if line is None else held[max(n for n in held if n <= line)]
 
 
 def log_of_part(at: Address) -> Address:

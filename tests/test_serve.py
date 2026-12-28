@@ -74,7 +74,7 @@ from siftd.capture.exchange import (  # noqa: E402
     push,
     received_logs,
 )
-from siftd.capture.vault import note_received  # noqa: E402
+from siftd.capture.vault import Cut, cut_sources, naming, note_received  # noqa: E402
 from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
 from siftd.ids import folder_ref, project_ref, session_id, session_ref, workspace_id  # noqa: E402
@@ -2296,11 +2296,42 @@ def test_a_push_names_a_log_that_was_erased_and_is_in_the_vault_again(
         assert on_hub() == {"plums", "figs 0", "figs 1"} and ok(*push)[0] == "Nothing new for hub\n"
 
         (tmp_path / "laptop" / "index.db").write_bytes(b"SQLite format 3\0 and no more")
+        capture("last", "limes")
+        rc, out, err = siftd(*push)
+        assert (rc, out) == (1, "") and "limes" not in on_hub() and "`siftd ingest` makes the index anew" in err
         if to_get == "everything":  # which needs no index, but where there is one it is to say
-            out, err = ok(*push)
-            assert out == "Nothing new for hub\n" and "nobody can say whether the vault has a log again" in err
+            assert "it may know of something erased that the vault has again" in err
             (tmp_path / "laptop" / "index.db").unlink()
-            assert "nobody" not in ok(*push)[1]
+            assert "Pushed 1 conversation" in ok(*push)[0] and "limes" in on_hub()
+
+
+def test_an_erasure_names_thousands_of_conversations_wherever_it_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As that of a whole database of OpenCode does. A pull says who erased it and why, and none of the names."""
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    laptop, bench = (functools.partial(_ok, functools.partial(_siftd_of, tmp_path, one)) for one in ("laptop", "bench"))
+    log = tmp_path / "p" / ".aider.chat.history.md"
+    log.parent.mkdir()
+    log.write_text("# aider chat started at 2025-07-15 10:00:00\n\n#### Ask\n\nReply.\n")
+    with TestClient(app=app) as client:
+        monkeypatch.setattr(
+            "siftd.cli.db.HttpSide", lambda remote, **told: HttpSide(remote, **told, client=_Kept(client))
+        )
+        (tmp_path / "config.toml").write_text(
+            f'[sync.remotes.hub]\npath = "{client.base_url}"\npush = "everything"\n'
+            f'[auth]\ntoken = "{_mint_jwt("ada", scopes="siftd:read siftd:write")}"\n'
+        )
+        laptop("capture", "--harness", "aider", "--path", str(log), "--force")
+        laptop("db", "push", "hub"), bench("db", "pull", "hub")
+        vault = Vault(tmp_path / "laptop" / "vault", "laptop")
+        (source,) = (at for at in vault.sources() if at.source.count("/") == 1)
+        named = {session_ref("aider", f"0123456789ab::{n}") for n in range(20_000)}
+        vault.erase(source, reason=naming(named, 'by "ada": for good'))
+        assert "Pushed" in laptop("db", "push", "hub")[0] and "Nothing new" in laptop("db", "push", "hub")[0]
+        out, _err = bench("db", "pull", "hub")
+        assert f"  {source.source} of laptop, erased by ada on laptop: for good\n" in out and "0123456789ab" not in out
+        assert cut_sources(Reader(tmp_path / "bench" / "vault")) == {("laptop", source.source): Cut(frozenset(named))}
 
 
 def test_a_push_says_to_import_first_where_only_the_old_database_knows_the_project(

@@ -571,7 +571,7 @@ def test_what_is_in_the_vault_again_since_it_was_erased_is_left_out_and_said(tmp
     (told,) = [told for told in _doctor(ctx)["findings"] if told["kind"] == "erased-before"]
     assert "`siftd erase cap:laptop/claude_code/bob-shared`" in told["note"] and str(ctx.index_path) in told["note"]
     done = import_old_database(ctx)
-    assert (done.erased, done.fuller) == (1, 0) and not ingest()
+    assert (done.erased, done.fuller, *done.left.values()) == (0, 0, 1) and not ingest()  # only the index knows
     shutil.rmtree(kept)
     (tmp_path / "kept").rename(kept)
     assert ingest() is (what == "a line") and "erased-before" not in {told["kind"] for told in _doctor(ctx)["findings"]}

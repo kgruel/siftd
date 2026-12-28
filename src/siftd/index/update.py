@@ -32,7 +32,7 @@ from rawcask import VaultError, normalize_device
 from siftd.annotations import AnnotationEvent
 from siftd.capture.vault import has_logs, last_kept
 from siftd.config import device_name
-from siftd.ids import imported_ref, session_id, session_ref
+from siftd.ids import OLD_MORE, imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import ATLAS_PROJECTS, drawn_of_all, load_prior_atlas, make_due_survey, projects_digest
@@ -66,7 +66,6 @@ from siftd.index.changes import (
     join_old_names,
     no_inc_state,
     old_names_erased,
-    old_texts_erased,
     parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
@@ -82,16 +81,17 @@ from siftd.index.changes import (
 )
 from siftd.index.embedder import Making
 from siftd.index.fingerprints import (
+    ErasedFrom,
     Log,
     UnreadableAccount,
     VaultScan,
     compute_build_stamp,
     cut_in,
+    cut_of,
     scan_account,
     scan_vault_fingerprints,
     something_erased,
     was_received,
-    went_with,
 )
 from siftd.index.folds import FoldedSession
 from siftd.index.lineage import (
@@ -167,7 +167,7 @@ class _IncPlan:
     own_old_names: Mapping[str, OldNames]  # the same without what a server gave that is sent some projects
     renamed: frozenset[str]  # those for which that may have changed
     named_before: frozenset[str]  # and those of which the vault had something of siftd.db's before
-    erased: set[str]  # those that something was erased from, by all there is now, and what went with it
+    erased: ErasedFrom  # by the vault as it is now
 
 
 @dataclass
@@ -516,10 +516,11 @@ def _plan_incremental_vault(
             (named if prev_entry is None and beside_a_log(source) else affected_refs).update(refs)
             live_by_key[key] = sessions
 
+    now = VaultScan(logs, current_fps)
     expansion = expand_erasures(
-        new_sources, newly_erased_sources=newly_erased_src_names, went_on=VaultScan(logs, current_fps).went_on()
+        new_sources, newly_erased_sources=newly_erased_src_names, went_on=now.went_on(), cut_of=now.cut_of()
     )
-    affected_refs.update(expansion.newly_erased_peer_refs)
+    affected_refs.update(expansion.newly_erased_peer_refs, *(cut_of(current_fps[key]).refs for key in changed))
     affected_refs.update(refs_of_peers(expansion.decoded, unerased_src_names, unerased_refs))
 
     # What siftd.db called a conversation is put to what the index has of it, and nothing it says is read again. Not
@@ -562,8 +563,8 @@ def _plan_incremental_vault(
         live_affected_refs=live_affected,
     )
 
-    erased, went = something_erased(expansion), went_with(prev_info, expansion.decoded)
-    is_kept_out = functools.partial(is_left_out, known=account.kept_out | went, erased=erased)
+    erased = something_erased(expansion)
+    is_kept_out = functools.partial(is_left_out, known=account.kept_out, erased=erased)
     winners = {ref: (rank, copy) for ref, (rank, copy) in winners.items() if not is_kept_out(ref, rank.source_ref)}
 
     to_delete: list[str] = []
@@ -619,16 +620,22 @@ def _plan_incremental_vault(
         join_old_names(old_names),
         frozenset(renamed),
         frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
-        erased | went,
+        erased,
     )
 
 
-def _staying_there(account: _AccountUpdate, entries: Mapping[str, SourceEntry]) -> tuple[set[str], set[str]]:
-    """The conversations whose names, and those whose texts, stay in ``siftd.db`` by what ``entries`` say is erased."""
+def _staying_there(account: _AccountUpdate, entries: Mapping[str, SourceEntry]) -> tuple[set[str], set[str], object]:
+    """The conversations whose names, and those whose texts, stay in ``siftd.db`` by what ``entries`` say is erased; and
+    the files of which any may be."""
     found, device = VaultScan(account.logs, account.fps), normalize_device(account.server)
     names = old_names_erased(entries, device=device, untold=found.untold(), went_on=found.went_on())
-    received = {key: entry for key, entry in entries.items() if was_received(entry.fingerprint)}
-    return names, old_texts_erased(entries) | cut_in(received)
+    in_place_of = {
+        key: entry
+        for key, entry in entries.items()
+        if was_received(entry.fingerprint) or split_source_key(key)[1].startswith(f"{OLD_MORE}/")
+    }
+    cut = cut_in(in_place_of)
+    return names, {*cut.sure, *cut.seen}, cut_in(entries).files
 
 
 def _says_nothing_still(key: str, before: Mapping[str, SourceEntry], now: ErasureExpansion) -> bool:
