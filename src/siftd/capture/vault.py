@@ -1828,15 +1828,10 @@ def erase_sources(
         read = gens.values() if at in several and at.line is None and refs is None and named is not None else ()
         spans += [_all_there(gen) for gen in read if _is_in(gen.address, at)] or [Span(at)]
     spans += _compared(vault, gens.values(), said_there_too, unsure)
-    removed: tuple[str, ...] = ()
     if several and named is not None:
-        reason = naming(named, reason)
-        if refs is None and len(spans) > 1:  # Said once: of thousands, a file may have been captured hundreds of times.
-            first = next(span for span in spans if keeps_several(span.at.source))
-            removed, reason = _erase_all(vault, [first], reason=reason).removed, _SPREAD_REASON
+        reason = naming(named, reason)  # in the record of each capture, so that all of them go at once, or none
     done = _erase_all(vault, spans, reason=reason, settle=settle, gc=gc)
-    held_by = sorted({*done.held_by, *unsure}, key=lambda at: str(at))
-    return Erased(tuple(sorted({*removed, *done.removed})), tuple(held_by))
+    return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
 
 
 def _is_in(gen: Address, at: Address) -> bool:

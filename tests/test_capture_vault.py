@@ -1495,6 +1495,28 @@ def test_what_is_captured_while_a_file_is_erased_stays(tmp_path: Path, monkeypat
     assert cut_sources(vault)["laptop", source] == Cut(frozenset(refs[:2]))
 
 
+def test_an_erasure_of_several_captures_is_done_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also where it is cut off right after that. And the record of each says which conversations it was."""
+    db, vault = tmp_path / "opencode.db", Vault(tmp_path / "vault", "laptop")
+    _make_opencode_v2_db(db)
+    first = capture_source(vault, opencode.HARNESS, db, host_facts=HostFacts()).address
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE session_v2 SET time_updated = 1700000120000")
+    last = capture_source(vault, opencode.HARNESS, db, host_facts=HostFacts()).address
+    erase_many = Vault.erase_many
+
+    def killed(self: Vault, spans: Iterable[Span], *, reason: str) -> Erased:
+        erase_many(self, spans, reason=reason)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Vault, "erase_many", killed)
+    with pytest.raises(KeyboardInterrupt):
+        erase_source(vault, replace(first, generation=None))
+    assert (first.generation, last.generation) == (1, 2)
+    assert vault.generation(first).erased and vault.generation(last).erased
+    assert cut_sources(vault) == {("laptop", first.source): Cut(frozenset({"session:opencode/oc-v2"}))}
+
+
 @pytest.mark.parametrize("goes", [True, False], ids=["and no more", "with one more"])
 def test_a_copy_of_a_file_keeps_the_conversations_that_were_not_erased(tmp_path: Path, goes: bool) -> None:
     """Another machine had more of the file. That goes too, where it is of the conversations that were erased. If there
