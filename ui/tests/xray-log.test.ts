@@ -37,7 +37,7 @@ export function conv(specs: Spec[], basis = 'responses') {
       duration_ms: s.ms === undefined ? 30_000 : s.ms, responses: 2, input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0,
       context_tokens: s.ctx === undefined ? 10_000 * (i + 1) : s.ctx, cost: basis === 'session' ? null : cost, cumulative_cost: basis === 'session' || cost === null ? null : Math.round(cum * 1e6) / 1e6,
       cumulative_tokens: 1100 * (i + 1), models: s.models ?? ['claude-sonnet-5-5'], tool_calls: (s.calls ?? []).reduce((n: number, c: any) => n + (c.count ?? 1), 0),
-      tool_errors: s.errors ?? (s.calls ?? []).filter((c: any) => c.status !== 'success').reduce((n: number, c: any) => n + (c.count ?? 1), 0), tool_tags: s.tags ?? {},
+      tool_errors: s.errors ?? (s.calls ?? []).filter((c: any) => c.status === 'error').reduce((n: number, c: any) => n + (c.count ?? 1), 0), tool_tags: s.tags ?? {},
     };
   });
   return {
@@ -63,7 +63,7 @@ test('a turn\'s band is its bed\'s; a bed several turns share is cut in equal ba
 
 test('the log is laid from the core\'s own beds: the same tops and spans the transcript gives the core', () => {
   const c = conv([{ calls: [call('file.read', 3)] }, { prompt: 'x'.repeat(4000), calls: [call('shell.execute', 6), call('file.edit')] }, { calls: [] }]);
-  const core = toTranscript(c, { show: '', shown: 3, offset: 0, via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay' }).beds;
+  const core = toTranscript(c, { show: '', shown: 3, zone: 'UTC', via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay' }).beds;
   const v = xrayOf(c, 348, 600);
   core.forEach((b, i) => {
     expect(v.edge[i]).toBe(Math.round(b.top * 600 * 10) / 10);
@@ -113,7 +113,7 @@ test('TIME is a log scale from 1 s to 1 h; the cost scale is the conversation\'s
   expect([0.4, 1, 1.2, 3, 7.7, 125.95, 0].map(niceCeil)).toEqual([0.5, 1, 2, 5, 10, 200, 1]);
 });
 
-test('a missing number draws nothing: an unpriced conversation has no cost curve and says so; one billed by session says SESSION', () => {
+test('a missing number draws nothing: an unpriced conversation has no cost curve and says so; one whose harness says only its total says so', () => {
   const priced = xrayOf(conv([{}, {}, {}]), 348, 600);
   expect(priced.cost.said).toBe('');
   expect(priced.cost.solid).not.toBe('');
@@ -121,8 +121,8 @@ test('a missing number draws nothing: an unpriced conversation has no cost curve
   const unpriced = xrayOf(conv([{ cost: null }, { cost: null }]), 348, 600);
   expect([unpriced.cost.said, unpriced.cost.solid, unpriced.cost.lo, unpriced.cost.hi]).toEqual(['UNPRICED', '', '', '']);
   const session = xrayOf(conv([{}, {}], 'session'), 348, 600);
-  expect([session.costBasis, session.cost.said, session.cost.solid]).toEqual(['session', 'SESSION', '']);
-  expect(session.read[0]!.cost).toBe('session');
+  expect([session.costBasis, session.cost.said, session.cost.solid]).toEqual(['session', 'TOTAL ONLY', '']);
+  expect(session.read[0]!.cost).toBe('total only');
   const gap = xrayOf(conv([{}, { cost: null }, {}]), 348, 600);
   expect(gap.cost.solid.match(/M/g)!.length).toBe(2);
   expect(gap.read[1]!.cost).toBe('$–');
@@ -162,7 +162,7 @@ test('every name on the log is a measurement: SWARM counts agents sent (linked c
   const specs: Spec[] = [{}, { calls: [call('task.output', 3), call('task.message', 2), call('send_message', 9)] }, { calls: [call('task.spawn', 5)] }, { calls: [call('spawn_agent', 3)] }];
   const v = xrayOf(conv(specs), 348, 2000);
   expect(v.tops.filter((t) => t.kind === 'swarm').map((t) => [t.turn, t.name])).toEqual([[2, 'SWARM 5'], [3, 'SWARM 3']]);
-  const linked = xrayOf(conv(specs), 348, 2000, 0, new Map([[2, 4], [3, 1]]));
+  const linked = xrayOf(conv(specs), 348, 2000, 'UTC', new Map([[2, 4], [3, 1]]));
   expect(linked.tops.filter((t) => t.kind === 'swarm').map((t) => [t.turn, t.name])).toEqual([[2, 'SWARM 4']]);
 });
 
@@ -174,17 +174,17 @@ test('the largest swarm on a log is named: 20 agents or more outrank a gap and a
   rows.forEach((r, i) => { if (i > 0) at += i === 6 ? 60_000 + 3_600_000 : 120_000; r.started_at = new Date(at).toISOString(); });
   const linked = new Map([[6, 174], [15, 4], [20, 18]]);
   for (const h of [2000, 600, 300]) {
-    const v = xrayOf(c, 348, h, 0, linked);
+    const v = xrayOf(c, 348, h, 'UTC', linked);
     const at6 = v.tops.find((t) => t.turn === 6);
     expect([h, at6?.kind, at6?.name]).toEqual([h, 'swarm', 'SWARM 174']);
     expect(v.read[6]!.top).toBe('SWARM\u00a0174 ·\u00a0AWAY\u00a01H');
     expect(v.read[14]!.top).toBe(v.tops.some((t) => t.turn === 14) ? 'TO OPUS' : '');
   }
-  const small = xrayOf(c, 348, 2000, 0, new Map([[6, 12]]));
+  const small = xrayOf(c, 348, 2000, 'UTC', new Map([[6, 12]]));
   expect(small.tops.find((t) => t.turn === 6)?.name).toBe('AWAY 1H');
   expect(small.read[6]!.top).toBe('AWAY\u00a01H ·\u00a0SWARM\u00a012');
   const comp = conv([{ ctx: 150_000 }, { ctx: 20_000 }, { ctx: 30_000 }]);
-  expect(xrayOf(comp, 348, 2000, 0, new Map([[1, 40]])).tops.map((t) => [t.turn, t.name])).toEqual([[1, 'COMPACTED']]);
+  expect(xrayOf(comp, 348, 2000, 'UTC', new Map([[1, 40]])).tops.map((t) => [t.turn, t.name])).toEqual([[1, 'COMPACTED']]);
 });
 
 test('a top\'s name is never cut: dollars and counts are formatted to fit the lane\'s ten letters', () => {
@@ -293,7 +293,7 @@ test('a context that was not recorded is not drawn (X19): under 1,000 tokens is 
 });
 
 test('the readout\'s family lines wrap inside the log only before a family\'s dot: a family and its count stay whole (X9, X14)', () => {
-  const r = readOf(undefined, { families: [4, 2, 2, 3, 1, 0, 0], failed: 0 } as never, [], 0, 0, 'turn');
+  const r = readOf(undefined, { families: [4, 2, 2, 3, 1, 0, 0], failed: 0 } as never, [], 0, 'UTC', 'turn');
   expect(r.calls.replace(/\u00a0/g, ' ')).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
   expect(r.calls.split(' ')).toEqual(['ran\u00a04', '·\u00a0read\u00a02', '·\u00a0edited\u00a02', '·\u00a0searched\u00a03', '·\u00a0fetched\u00a01']);
   for (const piece of r.calls.split(' ')) expect(piece.endsWith('·')).toBe(false);

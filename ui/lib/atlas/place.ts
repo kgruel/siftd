@@ -1,12 +1,12 @@
-import { isPreamble } from '../opening';
 import type { Result } from '../../app.contract.d.ts';
-import type { Conversation } from '../corpus';
+import { projectSaid } from '../columns';
+import { calledOf, type Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
-import { dollars, group } from '../format';
+import { datesSaid, dollars, group } from '../format';
 import { sharesOf } from '../sift';
 import { harnessName } from '../table';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from '../type';
-import { pointsOf, type AtlasData } from './data';
+import type { AtlasData } from './data';
 
 type AtlasView = Result<'atlasView'>;
 type Share = AtlasView['labs'][number];
@@ -23,16 +23,12 @@ export function byIdOf(corpus: readonly Conversation[]): Map<string, Conversatio
 }
 
 
-/** The conversations the sheet shows: kept by the sift and surveyed (every surveyed one before the sift answers). */
-export function shownRows(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[]): Conversation[] {
-  const rows: Conversation[] = [];
-  if (!t) {
-    for (const c of corpus) if (a.index.has(c.id)) rows.push(c);
-    return rows;
-  }
-  const at = pointsOf(a, t.ids), ids = byIdOf(corpus);
+/** The conversations the sift keeps, on the map or not (every one before it answers). */
+function keptRows(t: Targets | undefined, corpus: readonly Conversation[]): readonly Conversation[] {
+  if (!t) return corpus;
+  const rows: Conversation[] = [], ids = byIdOf(corpus);
   for (let i = 0; i < t.n; i++) {
-    if (at[i]! < 0 || t.f[i]! & HELD) continue;
+    if (t.f[i]! & HELD) continue;
     const c = corpus[i]?.id === t.ids[i] ? corpus[i] : ids.get(t.ids[i]!);
     if (c) rows.push(c);
   }
@@ -41,13 +37,13 @@ export function shownRows(a: AtlasData, t: Targets | undefined, corpus: readonly
 
 let labsKept: { seq: number; t: Targets | undefined; corpus: readonly Conversation[] | null; labs: Share[] } = { seq: -1, t: undefined, corpus: null, labs: [] };
 /**
- * The title block's labs row: the labs of the grains the sheet shows, the largest five by their marks and the rest
- * as one `+N` (a share with no token), so the row sums to the loud figure. [] until the corpus is known.
+ * The title block's labs row: the labs of the kept, the largest five by their marks and the rest as one `+N` (a share
+ * with no token), so the row sums to the bar's count. [] until the corpus is known.
  */
 export function labsOf(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null): Share[] {
   if (a.status !== 'ready' || !corpus) return [];
   if (labsKept.seq === a.seq && labsKept.t === t && labsKept.corpus === corpus) return labsKept.labs;
-  const labs = sharesOf(shownRows(a, t, corpus), 'by', new Set());
+  const labs = sharesOf(keptRows(t, corpus), 'by', new Set());
   labsKept = { seq: a.seq, t, corpus, labs };
   return labs;
 }
@@ -77,7 +73,7 @@ let roomKept: { seq: number; h: number } = { seq: -1, h: IN_VIEW.line };
 export function inViewRoom(a: AtlasData): number {
   if (roomKept.seq === a.seq) return roomKept.h;
   let lines = 1;
-  for (const c of a.clusters) lines = Math.max(lines, monoLines(`${c.name} ${group(c.size)}`, IN_VIEW.px, IN_VIEW.room));
+  for (const c of a.clusters) lines = Math.max(lines, monoLines(`mostly ${c.name}, ${group(c.size)}`, IN_VIEW.px, IN_VIEW.room));
   roomKept = { seq: a.seq, h: lines * IN_VIEW.line };
   return roomKept.h;
 }
@@ -94,8 +90,6 @@ const INNER = CARD.width - 2 * CARD.border - 2 * CARD.padX;
 const VALUE = INNER - CARD.label - 2 * CARD.colGap - CARD.share;
 const NAME = INNER - CARD.square - 8;
 const TITLE = CARD.width - 2 * CARD.border - CARD.rowLeft - CARD.rowRight - CARD.rowGap - CARD.cost;
-
-export { isPreamble };
 
 /** The first words of `s`, whole, that fit `fits` ('' when not even the first does): never an ellipsis. */
 export function firstWords(s: string, fits: (t: string) => boolean): string {
@@ -131,7 +125,7 @@ interface Facts {
   last: number;
   cost: number;
   priced: number;
-  ws: Map<string, { name: string; n: number }>;
+  ws: Map<string, number>;
   hs: Map<string, number>;
 }
 
@@ -151,13 +145,12 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
     let f = facts.get(k);
     if (!f) { f = { n: 0, agents: 0, opens: '', opensN: 0, first: 0, last: 0, cost: 0, priced: 0, ws: new Map(), hs: new Map() }; facts.set(k, f); opens.set(k, new Map()); }
     f.n++;
-    const w = f.ws.get(c.workspace);
-    if (w) w.n++; else f.ws.set(c.workspace, { name: c.name, n: 1 });
+    f.ws.set(c.name, (f.ws.get(c.name) ?? 0) + 1);
     f.hs.set(c.harness, (f.hs.get(c.harness) ?? 0) + 1);
     if (c.parent !== '') f.agents++;
     if (c.at > 0) { f.first = f.first === 0 ? c.at : Math.min(f.first, c.at); f.last = Math.max(f.last, c.at); }
     if (c.cost !== null && Number.isFinite(c.cost)) { f.cost += c.cost; f.priced++; }
-    const key = openingKey(c.opening);
+    const key = openingKey(c.title);
     if (key !== '') { const m = opens.get(k)!; m.set(key, (m.get(key) ?? 0) + 1); }
   }
   for (const [k, f] of facts) {
@@ -168,13 +161,12 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
   return facts;
 }
 
-/** An exemplar's title: its opening (a sub-agent's, the task its parent gave it), or its workspace when that is a
- *  harness's preamble or nothing; its first words, whole, that fit the row's one line. */
+/** What an exemplar is called: the first words of it, whole, that fit the row's one line. */
 export function exemplarTitle(c: Conversation): string {
-  const said = c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : c.opening;
-  const text = said === '' || isPreamble(said) ? c.name : said;
-  const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4;
-  return firstWords(text, fits) || firstWords(c.name, fits) || c.name;
+  const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4, name = calledOf(c);
+  if (fits(name)) return name;
+  const cut = firstWords(name.replace(/…$/, ''), (t) => fits(`${t}…`));
+  return cut === '' ? firstWords(projectSaid(c.name), fits) || projectSaid(c.name) : `${cut}…`;
 }
 
 /** An exemplar's cost: unpriced `–`; above nothing but under a cent `<$0.01`, never `$0.00` (R5-4); else in dollars. */
@@ -197,7 +189,7 @@ export function nameLines(head: string, term: string): number {
  * Every place's card, in the order of `places` (whose kept and kept cost follow the sift). `sifted`: a sift or a
  * draft stands, so the cost reads kept of all (`$412 of $13,189`).
  */
-export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, places: readonly AtlasPlace[], sifted: boolean): AtlasCard[] {
+export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, places: readonly AtlasPlace[], sifted: boolean, zone = 'UTC'): AtlasCard[] {
   if (a.status !== 'ready' || !corpus) return [];
   const facts = factsOf(a, corpus), ids = byIdOf(corpus);
   const clusters = new Map(a.clusters.map((c) => [c.id, c]));
@@ -208,7 +200,7 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · ');
     const wsTwo = !!c.workspace && c.workspace.share < LEADS && !!f && f.ws.size >= 2;
     const hsTwo = !!c.harness && c.harness.share < LEADS && !!f && f.hs.size >= 2;
-    const workspace = wsTwo ? two([...f!.ws.values()].map((r) => ({ ...r }))) : c.workspace?.name ?? '';
+    const workspace = wsTwo ? two([...f!.ws].map(([name, n]) => ({ name: projectSaid(name), n }))) : c.workspace?.name ?? '';
     const harness = hsTwo ? two([...f!.hs].map(([h, n]) => ({ name: harnessName(h), n }))) : c.harness ? harnessName(c.harness.name) : '';
     const opens = f && f.opens !== '' ? `"${f.opens}"` : '';
     const unpriced = f && f.n > f.priced ? `${group(f.n - f.priced)} unpriced` : '';
@@ -223,14 +215,14 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
       harness, harnessShare: c.harness && !hsTwo ? sharePct(c.harness.share) : '',
       agents: f && f.agents > 0 ? pctOf(f.agents, f.n) : '',
       opens, opensShare: f && opens !== '' ? pctOf(f.opensN, f.n) : '',
-      first: f?.first ?? 0, last: f?.last ?? 0,
+      days: datesSaid(f?.first ?? 0, f?.last ?? 0, zone),
     };
     const lines = [nameLines(p.head, p.term), 1, ...(card.unpriced !== '' ? [1] : []), 0];
     if (workspace !== '') lines.push(monoLines(workspace, CARD.fact, VALUE));
     if (harness !== '') lines.push(monoLines(harness, CARD.fact, VALUE));
     if (card.agents !== '') lines.push(1);
     if (opens !== '') lines.push(monoLines(opens, CARD.fact, VALUE));
-    if (card.first > 0) lines.push(1);
+    if (card.days !== '') lines.push(1);
     const top = CARD.border + CARD.padTop + lines.reduce((h, n) => h + (n === 0 ? CARD.rule : n * CARD.line), 0) + (lines.length - 1) * CARD.gap + CARD.padBottom;
     const row = CARD.rowRule + 2 * CARD.rowPad + CARD.rowLine;
     const said = new Set<string>();

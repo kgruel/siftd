@@ -1,3 +1,4 @@
+import { toLocal } from './zone';
 
 export interface DialRecord {
   /** Epoch seconds. */
@@ -67,15 +68,12 @@ export interface Dial {
   busiest: number | null;
   /** Share of weight started at or after 21:00 or before 04:00. */
   nightShare: number;
-  /** Circular mean of the start hour, weighted; null with no weight or no direction. */
-  centre: Hand | null;
   facts: {
     activeDays: number;
     rises: string;
     sets: string;
     busiest: string;
     nightShare: number;
-    centre: string;
   };
   /** One sentence for a reader without the chart. */
   sentence: string;
@@ -88,16 +86,16 @@ function median(xs: number[]): number {
 }
 
 /** `labs` is the order of the stack; labs not named in it follow, in order of first appearance. */
-export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: readonly string[] = []): Dial {
+export function dialOf(records: readonly DialRecord[], zone: string, labs: readonly string[] = []): Dial {
   const grid = new Array<number>(168).fill(0);
   const hourLab = Array.from({ length: 24 }, () => new Map<string, number>());
   const seen: string[] = [...labs];
   const firsts = new Map<number, number>();
   const lasts = new Map<number, number>();
-  let total = 0, night = 0, sx = 0, sy = 0;
+  let total = 0, night = 0;
 
   for (const r of records) {
-    const ms = r.start * 1000 + utcOffset * 60_000;
+    const ms = toLocal(zone, r.start * 1000);
     const day = Math.floor(ms / DAY);
     const dow = (((day + 3) % 7) + 7) % 7;
     const into = ms - day * DAY;
@@ -110,9 +108,6 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
       if (!seen.includes(r.lab)) seen.push(r.lab);
       total += w;
       if (hour >= 21 || hour < DAY_STARTS_AT) night += w;
-      const theta = (2 * Math.PI * into) / DAY;
-      sx += w * Math.cos(theta);
-      sy += w * Math.sin(theta);
     }
     const shifted = ms - DAY_STARTS_AT * HOUR;
     const d = Math.floor(shifted / DAY);
@@ -149,13 +144,6 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
   let busiest: number | null = null;
   for (let h = 0; h < 24; h++) if (totals[h]! > 0 && (busiest === null || totals[h]! > totals[busiest]!)) busiest = h;
 
-  let centre: Hand | null = null;
-  if (total > 0 && Math.hypot(sx, sy) > 1e-9 * total) {
-    const angle = Math.atan2(sy, sx);
-    const hour = ((angle / (2 * Math.PI)) * 24 + 24) % 24;
-    centre = { hour, label: hhmm(hour) };
-  }
-
   const nightShare = total > 0 ? night / total : 0;
   const facts = {
     activeDays,
@@ -163,12 +151,11 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
     sets: sets?.label ?? '',
     busiest: busiest === null ? '' : `${two(busiest)}:00`,
     nightShare,
-    centre: centre?.label ?? '',
   };
   const sentence = activeDays === 0 || total <= 0
     ? 'No hours to read.'
-    : `Work begins around ${facts.rises} and ends around ${facts.sets}; busiest at ${facts.busiest}; ${Math.round(nightShare * 100)}% started after 21:00 or before 04:00.`;
-  return { cells, rim, total, rises, sets, activeDays, busiest, nightShare, centre, facts, sentence };
+    : `A typical day’s first conversation starts around ${facts.rises} and its last around ${facts.sets}; busiest at ${facts.busiest}; ${Math.round(nightShare * 100)}% after 21:00 or before 04:00.`;
+  return { cells, rim, total, rises, sets, activeDays, busiest, nightShare, facts, sentence };
 }
 
 /** Weekday name for a ring, Monday 0. */
@@ -177,25 +164,6 @@ export const weekdayName = (d: number) => WEEKDAY_NAMES[d] ?? '';
 
 /** Radians per hour. */
 export const HOUR_ANGLE = Math.PI / 12;
-
-export interface Arc {
-  /** Radians clockwise from twelve o'clock. For a canvas arc subtract `Math.PI / 2`. */
-  a0: number;
-  a1: number;
-  r0: number;
-  r1: number;
-}
-
-/** The cell of weekday ring `dayIndex` (Monday 0, innermost) at `hour`. */
-export function cellArc(dayIndex: number, hour: number, r0: number, ringWidth: number, gap: number): Arc {
-  const inner = r0 + dayIndex * (ringWidth + gap);
-  return { a0: hour * HOUR_ANGLE, a1: (hour + 1) * HOUR_ANGLE, r0: inner, r1: inner + ringWidth };
-}
-
-/** The rim bar of `hour`, `length` px long from `rInner`. */
-export function rimBar(hour: number, rInner: number, length: number): Arc {
-  return { a0: hour * HOUR_ANGLE, a1: (hour + 1) * HOUR_ANGLE, r0: rInner, r1: rInner + length };
-}
 
 export interface DialGeometry {
   cx: number;
@@ -258,7 +226,5 @@ const hourText = (h: number) => two((((Math.floor(h) % 24) + 24) % 24));
 
 /** `at:22`. */
 export const hourToken = (h: number) => `at:${hourText(h)}`;
-/** `at:21-02`: from `a` round the dial to `b`, wrapping midnight when `b` is before `a`. */
-export const hourRangeToken = (a: number, b: number) => `at:${hourText(a)}-${hourText(b)}`;
 /** `dow:mon` for Monday 0 .. Sunday 6. */
 export const dayToken = (d: number) => `dow:${WEEKDAY_TOKENS[((d % 7) + 7) % 7]}`;

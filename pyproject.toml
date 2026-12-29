@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "siftd"
-version = "0.17.2"
-description = "Personal LLM usage analytics. Ingest conversation logs from CLI coding tools, query via FTS5 and semantic search."
+version = "0.18.0rc3"
+description = "Personal LLM usage analytics. Captures conversation logs from CLI coding tools into a durable vault and builds a disposable FTS5 + semantic search index."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
@@ -21,74 +21,69 @@ classifiers = [
     "Topic :: Software Development :: Documentation",
 ]
 dependencies = [
-    "asyncssh",
-    "painted>=0.15.0,<0.16",
+    "faceplate>=0.2.0",
+    "ftsvec>=0.2.0",
+    "harnesslog>=0.4.0",
+    "platmap>=0.3.0,<0.4",
+    "rawcask>=0.3.0",
+    "painted>=0.15.0,<0.17",
     "tomlkit",
-    # Client-side HTTP: sync push/pull, serve delegation, and device-code token
-    # refresh all need an HTTP client. In base (not [serve]) so a thin client
-    # talking to a remote siftd-serve works without the server stack. Pure-Python
-    # dependency chain (httpcore/h11/certifi/idna/sniffio) — no compiled deps.
     "httpx",
-    # Markdown parsing for transcript bodies. In base (not [serve]) because the
-    # terminal query/peek/show views render markdown too, not just the HTML serve
-    # UI — both human-facing surfaces share this one parser (output/markdown_render
-    # for the terminal, output/narrative HtmlEmitter for serve). Pure-Python, no
-    # compiled deps (same philosophy as httpx above).
     "mistune>=3.0",
-    # Vector math for semantic search scoring (brute-force cosine + MMR). In base (not
-    # [embed-local]) so a remote-backend user gets hybrid search without the local ONNX stack;
-    # the [embed-local] extra adds only the fastembed inference chain. Import stays lazy on hot
-    # non-search paths for startup latency, not because it might be absent.
-    "numpy",
+    "numpy>=2.0",
+    "litestar",
+    "uvicorn",
+    "PyJWT[crypto]",
+    "mcp>=1.30,<2",
 ]
 
 [project.scripts]
 siftd = "siftd.cli:main"
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.12,<2"]
 embed-local = [
     "fastembed",
     "onnxruntime",
     "tokenizers",
     "huggingface-hub",
 ]
-# Deprecated alias for embed-local; removed in 1.0.0 (see siftd.api.compat.EMBED_EXTRA_REMOVAL).
 embed = [
     "fastembed",
     "onnxruntime",
     "tokenizers",
     "huggingface-hub",
 ]
-serve = [
-    "litestar[standard]",
-    "uvicorn",
-    # PyJWT[crypto] is server-only: serve/auth.py validates RS256 tokens against
-    # the issuer's JWKS. The client never decodes JWTs (credentials.py reads the
-    # exp claim with a hand-rolled base64 parse, no PyJWT), so the cryptography
-    # chain stays out of the base install. httpx moved to base deps.
-    "PyJWT[crypto]",
-]
+# Names of 0.17 for what is in siftd itself now. An install by them goes on working until 1.0.0.
+serve = []
+mcp = []
 dev = [
+    "archpin>=0.2.0",
+    "codehygiene",
+    "hypothesis>=6.100",
     "pytest>=8.0",
     "pytest-xdist",
-    "prysk",
-    "pytest-prysk",
-    "syrupy",
     "ruff>=0.4",
     "ty",
     "chardet<6",
+    "mutmut",
 ]
 browser = [
-    # Client only: remote T3 connects to an existing browser and never installs one.
     "playwright==1.63.0",
 ]
+
+[tool.uv.sources]
+codehygiene = { git = "https://github.com/brianbell-x/codehygiene.git", rev = "c14c3cd9b120af89f417ba24e91aae960806cedc" }
+
+[tool.hatch.build]
+# The web page, which `./dev ui` builds and git ignores. Both archives have it: Homebrew installs from the sdist.
+artifacts = ["/src/siftd/serve/page/"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/siftd"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"plugin" = "siftd/plugin"
+[tool.hatch.build.targets.sdist]
+# Named one by one: hatch takes everything else that lies in the folder, but for what the .gitignore at the top names.
+only-include = ["src/siftd", "CHANGELOG.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -106,11 +101,37 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
-ignore = ["E501"]
-
-[tool.ty.src]
-exclude = ["bench/**"]
 
 [tool.ty.rules]
 # Ignore unresolved imports for optional dependencies
 unresolved-import = "ignore"
+
+[tool.mutmut]
+# Slow, on-demand judge of test quality for the PURE modules. Run via `./dev mutate`.
+source_paths = ["src/siftd"]
+only_mutate = [
+    "src/siftd/ids.py",
+    "src/siftd/annotations.py",
+    "src/siftd/pricing.py",
+    "src/siftd/index/folds.py",
+    "src/siftd/index/_rules.py",
+    "src/siftd/index/changes.py",
+    "src/siftd/index/ledger.py",
+    "src/siftd/index/lineage.py",
+    "src/siftd/index/projects.py",
+    "src/siftd/index/stamp.py",
+    "src/siftd/index/tags.py",
+    "src/siftd/index/workspaces.py",
+    "src/siftd/surface/current.py",
+]
+mutants_dir = "mutants"
+also_copy = ["tests", "src/siftd/data", "README.md"]
+pytest_add_cli_args = ["-n", "0", "-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_contracts.py",
+    "tests/test_index_folds.py",
+    "tests/test_index_properties.py",
+    "tests/test_index_oracle.py",
+    "tests/test_legacy.py",
+    "tests/test_surface.py",
+]

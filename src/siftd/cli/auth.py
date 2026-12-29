@@ -1,137 +1,64 @@
-"""CLI for client-side token acquisition: `siftd auth login/status/logout`.
-
-These commands ACQUIRE and manage a bearer the CLI presents to a remote
-`siftd serve`. serve itself only validates tokens — see credentials.py and
-docs/dev/plans/2026-05-27-serve-auth-direction.md.
-"""
+"""``siftd auth``: sign in to a remote siftd, see how the sign-in stands, sign out."""
 
 from __future__ import annotations
 
-import sys
+import argparse
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO
 
-from siftd.output import status
+from siftd.surface.credentials import Credential, Issuer, SignInError, current, forget, sign_in
+from siftd.surface.remote import Remote, RemoteError
+from siftd.surface.render import render_json
 
 
-def _require_issuer() -> str | None:
-    from siftd.config import get_config
-
-    issuer = get_config("auth.issuer")
-    if not issuer:
-        from painted import print_block
-
-        from siftd.output.listing import lines
-        from siftd.output.terminal import should_use_ansi
-
-        # An enumerated-remedy error: the two `config set` commands ride a
-        # lines() block — a callout's hint flattens newlines and can't carry a
-        # multi-line body. All to stderr so a piped stdout stays clean.
-        status.error(
-            "No [auth].issuer configured.",
-            hint="Configure device-code login first:",
+def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.ArgumentParser) -> None:
+    parser = subparsers.add_parser("auth", help="Sign in to a remote siftd, or check the sign-in", parents=[shared])
+    commands = parser.add_subparsers(dest="auth_command", metavar="COMMAND", required=True)
+    for name, what in (
+        ("login", "Sign in through the browser, on this machine or another"),
+        ("status", "Show the sign-in, renewing it if it is time; fails when it has ended"),
+        ("logout", "Forget the sign-in on this machine"),
+    ):
+        commands.add_parser(name, help=what, parents=[shared]).add_argument(
+            "remote",
+            nargs="?",
+            metavar="NAME",
+            help="A server with a sign-in of its own, [sync.remotes.NAME.auth] in config.toml (default: [auth])",
         )
-        print_block(
-            lines(
-                [
-                    "siftd config set auth.issuer https://idp.example.com/...",
-                    "siftd config set auth.client_id <public-device-code-client-id>",
-                ]
-            ),
-            sys.stderr,
-            use_ansi=should_use_ansi(sys.stderr),
-        )
-        return None
-    return str(issuer)
 
 
-def _fmt_expiry(expires_at: float | None) -> str:
-    if expires_at is None:
-        return "unknown expiry"
-    import datetime
-
-    when = datetime.datetime.fromtimestamp(expires_at).astimezone()
-    return f"expires {when:%Y-%m-%d %H:%M %Z}"
+def _until(credential: Credential) -> str:
+    if credential.expires_at is None:
+        return "with no end the issuer named"
+    return f"until {datetime.fromtimestamp(credential.expires_at).astimezone():%Y-%m-%d %H:%M %Z}"
 
 
-def cmd_login(args) -> int:
-    from siftd.credentials import AuthLoginError, device_login
+def run(ns: argparse.Namespace, config_path: Path | None, *, stdout: TextIO, stderr: TextIO) -> int:
+    def tell(visit: str, code: str, direct: str | None) -> None:
+        stderr.write(f"To sign in, visit {visit}\nand enter the code {code}\n")
+        if direct:
+            stderr.write(f"or open {direct}\n")
+        stderr.write("Waiting...\n")
+        stderr.flush()
 
-    issuer = _require_issuer()
-    if not issuer:
-        return 1
+    as_json = bool(ns.out_json)
     try:
-        cred = device_login(issuer)
-    except AuthLoginError as e:
-        status.error(f"Login failed: {e}")
+        issuer = Remote.configured(ns.remote, config_path).issuer if ns.remote else Issuer.configured(config_path)
+        if ns.auth_command == "logout":
+            existed = forget(issuer.key)
+            said = f"Signed out of {issuer.url}" if existed else f"Not signed in to {issuer.url}"
+            stdout.write((render_json({"issuer": issuer.url, "signed_out": existed}) if as_json else said) + "\n")
+            return 0
+        credential, problem = (sign_in(issuer, tell), None) if ns.auth_command == "login" else current(issuer)
+    except (SignInError, RemoteError) as exc:
+        stderr.write(f"error: {exc}\n")
         return 1
-    status.confirm(f"Logged in to {issuer} ({_fmt_expiry(cred.expires_at)}).")
-    return 0
-
-
-def cmd_status(args) -> int:
-    from siftd.credentials import load
-
-    issuer = _require_issuer()
-    if not issuer:
-        return 1
-    cred = load(issuer)
-    if cred is None:
-        status.error(f"Not logged in to {issuer}.", hint="Run `siftd auth login`.")
-        return 1
-    state = "stale (will refresh on next use)" if cred.is_stale() else "valid"
-    has_refresh = "yes" if cred.refresh_token else "no"
-    from siftd.output.listing import StatusReport
-    from siftd.paths import credential_file
-
-    report = StatusReport()
-    report.preamble(
-        {
-            "Issuer": issuer,
-            "Status": f"{state} ({_fmt_expiry(cred.expires_at)})",
-            "Refreshable": has_refresh,
-            "Stored at": str(credential_file(issuer)),
-        }
-    )
-    report.render()
-    return 0
-
-
-def cmd_logout(args) -> int:
-    from siftd.credentials import delete
-
-    issuer = _require_issuer()
-    if not issuer:
-        return 1
-    if delete(issuer):
-        status.confirm(f"Logged out of {issuer}.")
+    if problem:
+        stderr.write(f"warning: could not renew the sign-in: {problem}\n")
+    if as_json:
+        out = {"issuer": issuer.url, "expires_at": credential.expires_at, "renewable": bool(credential.refresh_token)}
+        stdout.write(render_json({**out, "problem": problem}) + "\n")
     else:
-        status.info(f"No stored credential for {issuer}.")
+        stdout.write(f"Signed in to {issuer.url} {_until(credential)}\n")
     return 0
-
-
-def build_auth_parser(subparsers) -> None:
-    """Register the `auth` subcommand group (login / status / logout)."""
-    parser = subparsers.add_parser(
-        "auth",
-        help="Acquire and manage a bearer token for a remote siftd serve",
-        description=(
-            "Client-side token acquisition. `login` runs the OAuth device-code "
-            "flow against the configured [auth].issuer; the resulting token is "
-            "stored and presented automatically to a remote siftd serve."
-        ),
-    )
-    sub = parser.add_subparsers(dest="auth_command")
-
-    p_login = sub.add_parser("login", help="Authorize via OAuth device-code flow")
-    p_login.set_defaults(func=cmd_login)
-
-    p_status = sub.add_parser("status", help="Show stored credential status")
-    p_status.set_defaults(func=cmd_status)
-
-    p_logout = sub.add_parser("logout", help="Delete the stored credential")
-    p_logout.set_defaults(func=cmd_logout)
-
-    def _auth_default(args) -> int:
-        parser.print_help()
-        return 0
-
-    parser.set_defaults(func=_auth_default)

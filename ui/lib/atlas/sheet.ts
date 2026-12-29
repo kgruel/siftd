@@ -51,16 +51,16 @@ export const covers = (c: Cut, v: View): boolean => {
 };
 
 
-const backs = new WeakMap<readonly string[], { seq: number; of: Int32Array }>();
+const backs = new WeakMap<readonly string[], { index: AtlasData['index']; of: Int32Array }>();
 
 /** For each point, its conversation's index in the corpus (the field's `Targets`), or -1 when the corpus lacks it. */
 export function corpusOf(a: AtlasData, t: Targets): Int32Array {
   const hit = backs.get(t.ids);
-  if (hit && hit.seq === a.seq) return hit.of;
+  if (hit && hit.index === a.index) return hit.of;
   const at = pointsOf(a, t.ids);
   const of = new Int32Array(a.n).fill(-1);
   for (let i = 0; i < at.length; i++) if (at[i]! >= 0) of[at[i]!] = i;
-  backs.set(t.ids, { seq: a.seq, of });
+  backs.set(t.ids, { index: a.index, of });
   return of;
 }
 

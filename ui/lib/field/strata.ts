@@ -1,5 +1,5 @@
 import type { Ctx2D } from '../../app.contract.d.ts';
-import { BAND_BASE_AT, PAPER_ALPHA, channelsOf, p3OfHex, rampsOf, withAlpha, type Paint, type Ramp } from './palette';
+import { BAND_BASE_AT, PAPER_ALPHA, QUIET, mixed, rampsOf, withAlpha, type Paint, type Ramp } from './palette';
 import type { Sky, Strata } from './store';
 
 type C = Ctx2D;
@@ -90,9 +90,7 @@ function over(colour: string, ground: string, a: number): string {
   const key = `${colour}|${ground}|${a.toFixed(3)}`;
   let v = mixes.get(key);
   if (v) return v;
-  const p3 = !colour.startsWith('#'), g = p3 ? p3OfHex(ground) : channelsOf(ground), o = channelsOf(colour);
-  const m = [0, 1, 2].map((c) => lerp(g[c]!, o[c]!, a));
-  v = p3 ? `color(display-p3 ${m.map((x) => x.toFixed(4)).join(' ')})` : `rgb(${m.map((x) => Math.round(x * 255)).join(', ')})`;
+  v = mixed(colour, ground, a);
   mixes.set(key, v);
   return v;
 }
@@ -119,15 +117,12 @@ function trace(c: C, s: Strata, l: number, fromBase: boolean) {
 /** A band thinner than this (px) holds no contour of its own. */
 export const CONTOUR_MIN = 5;
 /**
- * A bay's bedding line along each contact (by Day) and its contour, read as a section's lines: the slate
- * ink by Day, blueprint chalk by Night. Their alphas and widths are set so each reads at 1x (the bedding
- * about 9% against its band, the contour about half that), sediment, never stripes. By Night a contact is
- * its band's ore instead (HELD_LINE).
+ * A band's own lines, in all of its ore over the quiet body: the crest over it (the pan's, by Day `pan` px wide; a
+ * bay's, `held` px at `crest`) and the contact where another lab's band lies on it.
  */
-export const BEDDING = { light: 0.3, width: 1.1, lightInk: '19, 31, 46', darkInk: '234, 240, 246' } as const;
-export const CONTOUR = { light: 0.12, dark: 0.16, width: 0.95 } as const;
-/** By Night a bay's lab is in its lines: each band's crest and its top contact, this wide, in its ore at these alphas. */
-export const HELD_LINE = { width: 1, crest: 0.9, contact: 0.7 } as const;
+export const LINE = { pan: 1.5, held: 1, crest: 0.9, contact: 0.7 } as const;
+/** A bay's contour, half way up a band: slate by Day, chalk by Night, at an alpha that reads at 1x as sediment, never stripes. */
+export const CONTOUR = { light: 0.12, dark: 0.16, width: 0.95, lightInk: '19, 31, 46', darkInk: '234, 240, 246' } as const;
 /** By Night the horizon's crest is drawn again as a chalk line this far above it (px), at this alpha. */
 export const CHALK_CREST = { lift: 1.5, alpha: 0.5, width: 0.75 } as const;
 
@@ -163,7 +158,8 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   const ground = s.ground === 1 ? P.t.sunk : P.t.page;
   const a = s.alpha, bay = s.bay >= 0;
   const ramps = rampsOf(P), paper = bay && P.dark;
-  const flat = (ramp: Ramp) => (paper ? over(P.t.ink, ground, PAPER_ALPHA * a) : over(ramp.base, ground, a));
+  const Q = P.dark ? QUIET.dark : QUIET.light, q = Q.pan * a;
+  const flat = (ramp: Ramp) => (paper ? over(P.t.ink, ground, PAPER_ALPHA * a) : over(ramp.base, ground, (bay ? Q.held : Q.pan) * a));
   c.save();
   c.globalAlpha = 1;
   c.globalCompositeOperation = 'source-over';
@@ -185,36 +181,28 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
       ? (s.side === 0 ? c.createLinearGradient(0, s.base - top, 0, s.base) : c.createLinearGradient(s.base - top, 0, s.base, 0))
       : null;
     if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
-      g.addColorStop(0, over(ramp.tint, ground, a));
-      g.addColorStop(P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
-      g.addColorStop(1, over(ramp.shade, ground, a));
+      g.addColorStop(0, over(ramp.tint, ground, q));
+      g.addColorStop(P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, q));
+      g.addColorStop(1, over(ramp.shade, ground, q));
       c.fillStyle = g;
     } else c.fillStyle = flat(ramp);
     c.beginPath();
     trace(c, s, l, true);
     c.fill();
     if (texture && l < L - 1) {
-      if (!bay || paper) {
-        c.save();
-        c.clip();
-        c.beginPath();
-        trace(c, s, l, false);
-        c.strokeStyle = paper ? rgbaHex(ramp.base, HELD_LINE.contact * a) : rgbaHex(ramp.tint, (P.dark ? 0.5 : 0.45) * a);
-        c.lineWidth = paper ? 2 * HELD_LINE.width : 2.5;
-        c.stroke();
-        c.restore();
-      } else {
-        c.beginPath();
-        trace(c, s, l, false);
-        c.strokeStyle = `rgba(${BEDDING.lightInk}, ${Math.round(BEDDING.light * a * 1000) / 1000})`;
-        c.lineWidth = BEDDING.width;
-        c.stroke();
-      }
+      c.save();
+      c.clip();
+      c.beginPath();
+      trace(c, s, l, false);
+      c.strokeStyle = rgbaHex(ramp.base, LINE.contact * a);
+      c.lineWidth = 2 * LINE.held;
+      c.stroke();
+      c.restore();
     }
     if (bay && texture) {
       c.beginPath();
       if (traceMid(c, s, l)) {
-        c.strokeStyle = `rgba(${P.dark ? BEDDING.darkInk : BEDDING.lightInk}, ${Math.round((P.dark ? CONTOUR.dark : CONTOUR.light) * a * 1000) / 1000})`;
+        c.strokeStyle = `rgba(${P.dark ? CONTOUR.darkInk : CONTOUR.lightInk}, ${Math.round((P.dark ? CONTOUR.dark : CONTOUR.light) * a * 1000) / 1000})`;
         c.lineWidth = CONTOUR.width;
         c.stroke();
       }
@@ -260,11 +248,11 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     c.clip();
     c.beginPath();
     trace(c, s, L - 1, false);
-    if (paper) {
-      c.strokeStyle = rgbaHex(ramp.base, HELD_LINE.crest * a);
-      c.lineWidth = HELD_LINE.width;
+    if (bay || !P.dark) {
+      c.strokeStyle = rgbaHex(ramp.base, (bay ? LINE.crest : 1) * a);
+      c.lineWidth = bay ? LINE.held : LINE.pan;
       c.stroke();
-    } else if (P.dark) {
+    } else {
       c.globalCompositeOperation = 'lighter';
       c.strokeStyle = rgbaHex(ramp.base, 0.06 * a);
       c.lineWidth = 4.5;
@@ -276,16 +264,6 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
       c.strokeStyle = rgbaHex(ramp.tint, 0.95 * a);
       c.lineWidth = 1;
       c.stroke();
-    } else {
-      c.strokeStyle = rgbaHex(ramp.shade, 0.9 * a);
-      c.lineWidth = 1;
-      c.stroke();
-      if (!bay) {
-        c.translate(s.side === 0 ? 0 : 1, s.side === 0 ? 1 : 0);
-        c.strokeStyle = rgbaHex(ramp.tint, 0.55 * a);
-        c.lineWidth = 0.75;
-        c.stroke();
-      }
     }
     c.restore();
   }
@@ -294,7 +272,7 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     c.translate(0, -CHALK_CREST.lift);
     c.beginPath();
     trace(c, s, L - 1, false);
-    c.strokeStyle = `rgba(${BEDDING.darkInk}, ${Math.round(CHALK_CREST.alpha * a * 1000) / 1000})`;
+    c.strokeStyle = `rgba(${CONTOUR.darkInk}, ${Math.round(CHALK_CREST.alpha * a * 1000) / 1000})`;
     c.lineWidth = CHALK_CREST.width;
     c.stroke();
     c.restore();

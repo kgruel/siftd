@@ -1,0 +1,239 @@
+size 1440x900
+
+// Saying which project a conversation is in (project.contract, lib/project.ts): of it alone, of all that ran where it did, taken
+// back, and who may. The stand-in keeps what is said (server.ts `saidOf`) until `/__fixture`; 01E ran in no repository, and
+// 01B's project is a guess, once that is told of projects.
+
+test "a conversation is put in a project by its name: the head, its agent and the list say so at once, and it is taken back"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree missing "project-ask"
+  tap "project"
+  clock data
+  expect text "project-head" == "Which project is it in?"
+  expect text "project-is" == "It is in siftd. By the repository it ran in."
+  expect text "project-agents" == "The sub-agent it sent goes with it."
+  expect text "project-place" == "2 conversations ran in /home/ada/code/siftd or below it."
+  expect tree has "project-pick-portal"
+  expect tree missing "project-back"
+  type "project-name" "arc"
+  clock data
+  expect tree has "project-pick-archive"
+  expect tree missing "project-pick-portal"
+  expect tree has "project-fresh"
+  tap "project-pick-archive"
+  clock data
+  expect state projectDraft == "archive"
+  expect tree missing "project-fresh"
+  tap "project-it"
+  clock data
+  clock settle
+  expect tree missing "project-ask"
+  expect text "project-said" == "It is in archive now, and 1 other moved with it."
+  expect text "reader-workspace" == "archive"
+  type "field" "in:archive"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "3"
+  tap "project"
+  clock data
+  expect tree missing "project-said"
+  expect text "project-is" == "It is in archive. Somebody said so."
+  tap "project-back"
+  clock data
+  clock settle
+  expect text "project-said" == "Taken back. It is in siftd now, and 1 other moved with it."
+  expect text "reader-workspace" == "siftd"
+  expect text "kept" == "1"
+  request POST "/__fixture" {"n": 0}
+
+test "Return in the box says it of this one alone; a letter there is no key of the page's; Escape and the key leave it as it is"
+  at "/c/01C"
+  clock data
+  clock settle
+  tap "project"
+  clock data
+  type "project-name" key "Enter"
+  clock data
+  expect tree has "project-ask"
+  type "project-name" "jkx?"
+  expect tree missing "legend"
+  expect state turnSet == -1
+  type "project-name" key "Escape"
+  expect tree missing "project-ask"
+  expect state projectTyping == false
+  tap "project"
+  expect state projectDraft == ""
+  tap "project-leave"
+  expect tree missing "project-ask"
+  tap "erase"
+  tap "project"
+  expect tree missing "erase-ask"
+  tap "erase"
+  expect tree missing "project-ask"
+  tap "project"
+  clock data
+  type "project-name" "reading room"
+  type "project-name" key "Enter"
+  clock data
+  clock settle
+  expect text "project-said" == "It is in reading room now."
+  expect text "reader-workspace" == "reading room"
+  request POST "/__fixture" {"n": 0}
+
+test "all that ran where one did is put in a project, though it was in none, and that is taken back as a rule"
+  at "/c/01E"
+  request POST "/__fixture" {"n": 40, "projects": true}
+  reload
+  clock data
+  clock settle
+  expect tree missing "reader-workspace"
+  // The question is open before siftd has gone over all there is, and says so.
+  request POST "/__erase" {"way": "slow"}
+  tap "project"
+  clock settle
+  expect text "project-is" == "In no project that siftd knows of."
+  expect text "project-place" == "Counting what ran in /home/ada/code/archive or below it."
+  expect tree has "project-all"
+  request POST "/__fault" {}
+  request POST "/__erase" {}
+  clock data
+  expect text "project-place" == "11 conversations ran in /home/ada/code/archive or below it, 10 of them in archive now."
+  type "project-name" "attic"
+  tap "project-all"
+  clock data
+  clock settle
+  expect text "project-said" == "11 conversations moved to attic. What runs there later goes to attic too."
+  expect text "reader-title" == "attic"
+  tap "project"
+  clock data
+  expect text "project-is" == "It is in attic. By a rule for /home/ada/code/archive."
+  tap "project-back"
+  clock data
+  clock settle
+  expect text "project-said" == "Taken back. It is in no project now, and 10 others moved with it."
+  expect tree missing "reader-workspace"
+  request POST "/__fixture" {"n": 0}
+
+test "a guess stands in the box, so one press makes it known; a repository is the place wherever it is checked out"
+  at "/c/01B"
+  request POST "/__fixture" {"n": 0, "projects": true}
+  reload
+  clock data
+  clock settle
+  tap "project"
+  clock data
+  expect text "project-is" == "It is in siftd. A guess: the conversation that sent it is in it."
+  expect tree missing "reader-came"
+  expect state projectDraft == "siftd"
+  tap "project-it"
+  clock data
+  clock settle
+  expect text "project-said" == "It is in siftd, as you say."
+  tap "project"
+  clock data
+  expect text "project-is" == "It is in siftd. Somebody said so."
+  tap "row-01C"
+  clock data
+  clock settle
+  expect tree missing "project-ask"
+  // Nobody but a server for some projects says that this one took place.
+  expect text "reader-came" == "from work, which says it is laptop’s"
+  tap "project"
+  clock data
+  expect text "project-place" == "2 conversations ran in a repository at github.com/ada/portal. One would go."
+  request POST "/__fixture" {"n": 0}
+
+test "where people sign in one says it of their own, and an admin of nobody else's; a refusal is told where it was asked"
+  at "/c/01A"
+  request POST "/__fixture" {"n": 0, "people": true}
+  request POST "/__erase" {"name": "ada", "erase": "any", "project": "own"}
+  reload
+  clock data
+  clock settle
+  tap "project"
+  clock data
+  type "project-name" "work"
+  request POST "/__erase" {"name": "ada", "erase": "any", "project": "none"}
+  tap "project-it"
+  clock data
+  clock settle
+  expect tree has "project-ask"
+  expect text "project-error" == "Nothing was said. siftd refused it: this caller may read and nothing else"
+  expect state projectDraft == "work"
+  tap "row-01C"
+  clock data
+  clock settle
+  expect tree has "erase"
+  expect tree missing "project"
+  request POST "/__fixture" {"n": 0}
+  request POST "/__erase" {}
+
+test "a narrow window has the same question under its head"
+  at "/c/01C"
+  size 390x844
+  clock data
+  clock settle
+  tap "project"
+  clock data
+  type "project-name" "lamp"
+  tap "project-it"
+  clock data
+  clock settle
+  expect text "project-said" == "It is in lamp now."
+  request POST "/__fixture" {"n": 0}
+
+test "the map calls a place by the project that was said since it was opened, and the filter by that place stands"
+  at "/atlas"
+  clock data
+  clock +1500
+  expect text "gaz-term-2" == "archive"
+  type "gaz-2" key "Shift"
+  clock data
+  tap "atlas-card-ex-01E"
+  clock data
+  clock settle
+  tap "project"
+  clock data
+  type "project-name" "attic"
+  tap "project-it"
+  clock data
+  clock settle
+  expect text "project-said" == "It is in attic now."
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  clock data
+  clock +1500
+  expect text "gaz-term-2" == "attic"
+  expect state mapsSeen == 1
+  request POST "/__fixture" {"n": 0}
+
+test "one that was put in a project which does not come here says so, and is not called one of none; it is put in another as any is"
+  at "/c/01D"
+  request POST "/__fixture" {"n": 0, "projects": true, "unheard": "lamp"}
+  reload
+  clock data
+  clock settle
+  expect tree missing "reader-workspace"
+  expect text "reader-folder" == "/home/ada/code/portal"
+  tap "project"
+  clock data
+  expect text "project-is" == "It is in another project, one that does not come here. Somebody said so."
+  expect state projectDraft == ""
+  expect tree has "project-back"
+  type "project-name" "attic"
+  tap "project-all"
+  clock data
+  clock settle
+  expect text "project-said" == "1 conversation moved to attic. This one stays in another project, one that does not come here. What runs there later goes to attic too."
+  tap "project"
+  clock data
+  tap "project-back"
+  clock data
+  clock settle
+  expect text "project-said" == "Taken back. It is in attic now."
+  expect text "reader-workspace" == "attic"
+  request POST "/__fixture" {"n": 0}

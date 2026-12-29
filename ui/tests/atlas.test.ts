@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAtlas, toSheet } from '../lib/atlas/data';
+import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAtlas } from '../lib/atlas/data';
+import { toSheet } from '../lib/atlas/view';
 import { atlasLens, atlasProbe, placesOf, sayOf, sheetView } from '../lib/atlas/sources';
 import { atlasSurfaces, drawAtlas } from '../lib/atlas';
-import { blankTargets } from '../lib/field/store';
-import { configure, seedCorpus } from '../lib/corpus';
+import { blankTargets, HELD } from '../lib/field/store';
+import { seedCorpus } from '../lib/corpus';
+import { configure } from '../lib/http';
 import { ATLAS_WIRE as WIRE, shapeFields } from './fixtures';
 
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
@@ -43,8 +45,8 @@ test('the wire is read into columns in sheet units: (v + 1) × 500, to a thousan
 });
 
 test('not ready, or malformed, is read as nothing on the sheet, never half a sheet', () => {
-  const none = toAtlas({ status: 'no_index', hint: 'siftd embed', points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [] }, 3);
-  expect([none.status, none.hint, none.n, none.clusters.length]).toEqual(['no_index', 'siftd embed', 0, 0]);
+  const none = toAtlas({ status: 'no_index', hint: 'siftd rebuild', points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [] }, 3);
+  expect([none.status, none.hint, none.n, none.clusters.length]).toEqual(['no_index', 'siftd rebuild', 0, 0]);
   const short = toAtlas({ ...WIRE, points: { ...WIRE.points, x: [0] } }, 4);
   expect([short.status, short.n]).toEqual(['missing', 0]);
   expect(toAtlas(null, 5).status).toBe('missing');
@@ -54,20 +56,20 @@ test('the sheet says what to do when there is nothing on it, and nothing when th
   expect(sayOf('ready', '')).toEqual({ said: '', run: '' });
   expect(sayOf('', '')).toEqual({ said: '', run: '' });
   // The server's hint is shown as it was sent, a command or a sentence; "run" is the UI's own, for no hint.
-  expect(sayOf('no_index', 'siftd embed')).toEqual({ said: 'Nothing is surveyed:', run: 'siftd embed' });
-  expect(sayOf('no_index', "configure embed.backend and run 'siftd embed'")).toEqual({ said: 'Nothing is surveyed:', run: "configure embed.backend and run 'siftd embed'" });
-  expect(sayOf('needs_rebuild', 'siftd embed --rebuild')).toEqual({ said: 'The index is out of date:', run: 'siftd embed --rebuild' });
-  expect(sayOf('missing', '')).toEqual({ said: 'Nothing is surveyed: run', run: 'siftd embed' });
-  expect(sayOf('needs_rebuild', '')).toEqual({ said: 'The index is out of date: run', run: 'siftd embed' });
-  expect(sayOf('empty', ' ')).toEqual({ said: 'The index holds nothing yet: run', run: 'siftd embed' });
-  expect(sayOf('building', '')).toEqual({ said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' });
+  expect(sayOf('no_index', 'siftd rebuild')).toEqual({ said: 'There is no map yet:', run: 'siftd rebuild' });
+  expect(sayOf('no_index', "configure embed.backend and run 'siftd rebuild'")).toEqual({ said: 'There is no map yet:', run: "configure embed.backend and run 'siftd rebuild'" });
+  expect(sayOf('needs_rebuild', 'siftd rebuild')).toEqual({ said: 'The index is out of date:', run: 'siftd rebuild' });
+  expect(sayOf('missing', '')).toEqual({ said: 'There is no map yet: run', run: 'siftd rebuild' });
+  expect(sayOf('needs_rebuild', '')).toEqual({ said: 'The index is out of date: run', run: 'siftd rebuild' });
+  expect(sayOf('empty', ' ')).toEqual({ said: 'The index is empty: run', run: 'siftd rebuild' });
+  expect(sayOf('building', '')).toEqual({ said: 'The map is being drawn; this page asks again every few seconds.', run: '' });
 });
 
 test('a place counts what the sift keeps there and what that cost, ranked by it; before the field answers, all of it', () => {
   const a = toAtlas(WIRE, 1);
   const t = blankTargets(5);
   (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
-  t.bay.set([-1, 0, -1, 0, -1]);
+  t.f.set([0, HELD, 0, HELD, 0]);
   t.cost.set([NaN, 3, 2.5, 1, 9]);
   expect([...pointsOf(a, t.ids)]).toEqual([3, 0, 1, 2, -1]);
   const places = placesOf(a, t);
@@ -87,8 +89,8 @@ test('the view answers exactly its shape, ready or not, with a claim or without'
   exactly(viewOf(toAtlas(WIRE, 3), '0,0,0,1000,1000,1000'), 'AtlasView', 'claimed');
   const v = viewOf(toAtlas(WIRE, 2));
   expect([v.seq, v.status, v.points, v.unplaced, v.places.length, v.neighboursKept]).toEqual([2, 'ready', 6, 1, 2, 0.61]);
-  expect([v.datum, v.kept10]).toEqual(['KNN-FORCE OF 384 DIMS', '61% OF 10 NEAREST KEPT']);
-  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
+  expect(v.flat).toBe('OF THE 10 NEAREST, 61% STAY NEAR');
+  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 'UTC', 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
   seedCorpus(null);
   exactly(atlasProbe([0] as never, undefined as never, undefined as never, undefined as never), 'AtlasProbe', 'probe');
 });
@@ -125,8 +127,8 @@ test('the atlas is loaded once; a seeded one answers without the network', async
   }
 });
 
-test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
-  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13 });
+test('the third family of canvases: the sheet, its overlay, the dots of a moving span and the days; an unknown surface draws nothing', () => {
+  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13, atlasDays: 15, atlasStrip: 11 });
   const cleared: number[][] = [];
   const ctx = {
     clearRect: (...rect: number[]) => { cleared.push(rect); },
@@ -134,7 +136,7 @@ test('the third family of canvases: the sheet and its overlay; an unknown surfac
   const frame = { width: 1000, height: 700 } as Parameters<typeof drawAtlas>[3];
   expect(drawAtlas('none', [], ctx, frame)).toBe(false);
   expect(cleared).toEqual([]);
-  for (const surface of ['atlasSheet', 'atlasOver']) {
+  for (const surface of ['atlasSheet', 'atlasOver', 'atlasStrip']) {
     expect(drawAtlas(surface, [0], ctx, frame)).toBe(false);
     expect(cleared.splice(0)).toEqual([[0, 0, 1000, 700]]);
   }

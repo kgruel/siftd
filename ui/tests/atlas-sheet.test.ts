@@ -3,12 +3,11 @@ import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX
 import { LIT, PLAIN, SHADE, spansOf, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, precede, segmentInBox, segmentsCross, termLines, titleSettings, titled, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
-import { keptPx, placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
+import { keptPx, placeLineOf, ringsOf, sheetView, veilBox } from '../lib/atlas/sources';
 import { underNames } from '../lib/atlas/place';
-import { isPreamble } from '../lib/opening';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
-import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
+import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/filter';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
 import { blot, claimsIn, clearingsIn, drawAttention, drawGrains, drawSheet, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
@@ -488,7 +487,7 @@ test('a name’s figure follows its term at one word space; the room kept for th
   expect(wordSpace(11)).toBeCloseTo(monoWidth(' ', 11), 9);
   expect(wordSpace(15)).toBeCloseTo(0.65 * 15, 9);
   expect(nameBlock('', 'lean / interop', figureRoom(663), 0).w).toBe(Math.ceil(monoWidth('lean / interop', 11) + wordSpace(11) + monoWidth('663/663', 11)) + 2 * (4 + 1.5));
-  expect(nameBlock('', 'warmup / ready', figureRoom(1056), 0, 11, 15).w).toBe(Math.ceil(monoWidth('warmup / ready', 15) + wordSpace(15) + monoWidth('1056/1056', 11)) + 2 * (4 + 1.5));
+  expect(nameBlock('', 'warmup / ready', figureRoom(1056), 0, 11, 15).w).toBe(Math.ceil(monoWidth('warmup / ready', 15) + wordSpace(15) + monoWidth('1,056/1,056', 11)) + 2 * (4 + 1.5));
   const a = toAtlas(WIRE, 26);
   const labels = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').labels.filter((l) => l.kind === 'place');
   expect(labels.length).toBeGreaterThan(0);
@@ -521,7 +520,7 @@ test('the place of attention: every one of its grains in view ringed in pyrite, 
   const nb = [Math.round(toPxX(v, name.x)) - 2, Math.round(toPxY(v, name.y)) - 2, Math.round(toPxX(v, name.x)) + 42, Math.round(toPxY(v, name.y)) + 16];
   for (const [x, y, w, h] of rects) expect(x! + w! < nb[0]! || x! > nb[2]! || y! + h! < nb[1]! || y! > nb[3]!).toBe(true);
   expect(ringsOf(a, v, 1, 1, [name]).under).toBe(1);
-  const card = { id: 1, head: '', term: 'x', square: 'A1', kept: '3 of 3', cost: '–', workspace: '', workspaceShare: '', harness: '', harnessShare: '', agents: '', opens: '', opensShare: '', first: 0, last: 0, under: '', exemplars: [{ id: 'b2', title: 't', cost: '–', bottom: 100 }] };
+  const card = { id: 1, head: '', term: 'x', square: 'A1', kept: '3 of 3', cost: '–', workspace: '', workspaceShare: '', harness: '', harnessShare: '', agents: '', opens: '', opensShare: '', days: '', under: '', exemplars: [{ id: 'b2', title: 't', cost: '–', bottom: 100 }] };
   expect(underNames([card], 1, 5)[0]!.under).toBe('5 under names');
   expect(underNames([card], 1, 5)[0]!.exemplars[0]!.bottom).toBe(117);
   expect(underNames([card], 1, 0)).toEqual([card]);
@@ -615,19 +614,6 @@ test('a narrow sift’s kept bead is whole: no kept bead’s disc meets a printe
   expect(meets(veilBox(held, v, g))).toBe(false);
 });
 
-test('the sheet says how much of the archive is on it: the surveyed of all, the kept it can show, the rest', () => {
-  const a = toAtlas(WIRE, 24);
-  const t = blankTargets(5);
-  (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
-  t.f.set([0, HELD, 0, 0, 0]);
-  const v = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '', '');
-  expect([v.surveyed, v.unsurveyed, v.shown]).toEqual(['6 OF 7 SURVEYED', 1, 3]);
-  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').shown).toBe(6);
-  const whole = toAtlas({ ...WIRE, index: { ...WIRE.index, conversations_total: 6 } }, 25);
-  expect([sheetView(whole, t, null, 1000, 700, -1, -1, 1, '', '', '').surveyed]).toEqual(['']);
-  expect(shownOf(whole, t)).toBe(3);
-});
-
 test('a claim is closed and simplified to at most 24 vertices, and its token survives canon() and reads back', () => {
   const raw: number[] = [];
   for (let k = 0; k < 400; k++) { const t = (k / 400) * Math.PI * 2; raw.push(500 + 100 * Math.cos(t) + (k % 3) * 0.01, 400 + 60 * Math.sin(t)); }
@@ -689,8 +675,6 @@ test("the legend draws the contours with the sheet's own tokens and widths, Day 
   expect(block).toContain(`stroke="var(--${D.highlight})" stroke-width=1`);
   expect(block).toContain(`stroke="var(--${D.tokens[0]})" stroke-width=${D.widths[0]}`);
   expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[2]})" : "var(--${D.tokens[2]})") stroke-width=(dark ? ${N.widths[2]} : ${D.widths[2]})`);
-  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[3]})" : "var(--${D.tokens[3]})") stroke-width=(dark ? ${N.widths[3]} : ${D.widths[3]})`);
-  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[5]})" : "var(--${D.tokens[5]})") stroke-width=(dark ? ${N.widths[5]} : ${D.widths[5]})`);
   for (const K of [D, N]) for (const w of K.widths) expect(w).toBeGreaterThanOrEqual(1);
   expect(D.tokens.includes('raised' as never)).toBe(false);
   for (const K of [D, N]) for (let s = 0; s < 3; s++) expect(K.widths[s + 3]!).toBeGreaterThan(K.widths[s]!);
@@ -764,7 +748,8 @@ test('the place of attention prints its name, on a clearing if need be, and no g
   const ctx = {
     fillStyle: '', strokeStyle: '', lineWidth: 1,
     arc(x: number, y: number) { centers.push([x, y]); },
-    fillRect(x: number, y: number, w: number, h: number) { centers.push([x + w / 2, y + h / 2]); },
+    // What is as large as a name's box is the page laid over the contours there, and no grain.
+    fillRect(x: number, y: number, w: number, h: number) { if (w < 20) centers.push([x + w / 2, y + h / 2]); },
     beginPath: noop, clearRect: noop, clip: noop, fill: noop, fillText: noop,
     lineTo: noop, moveTo: noop, rect: noop, restore: noop, save: noop, stroke: noop,
   } as Parameters<typeof drawSheet>[0];
@@ -811,7 +796,7 @@ test('a closed ring under three strokes across is not drawn; a larger ring and a
   expect([...span]).toEqual([4, 0]);
 });
 
-test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a harness preamble is no title', () => {
+test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a bare command or a word or two is no title', () => {
   expect(titleSettings('short').map((t) => t.text)).toEqual(['short']);
   expect(titleSettings('word '.repeat(80))).toEqual([]);
   const two = titleSettings('Excited to try working with the new survey sheet on the whole archive today');
@@ -820,14 +805,7 @@ test('a title is fitted to the room found for it: whole, or its first words whol
   expect(two[0]!.text.replace('\n', ' ')).toBe('Excited to try working with the new survey sheet on the whole archive today');
   for (const line of two[0]!.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
   expect(two[0]!.h).toBe(2 * 15 + 4);
-  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan',
-    '[Request interrupted by user for tool use]', '# Eval Context You are working in an Obsidian vault', '{ "file": "a.md" }',
-    '<teammate-message teammate_id="team-lead" color="blue"> the plan is', '  <environment_context cwd="/x">']) {
-    expect(isPreamble(p)).toBe(true);
-    expect(titled(p)).toBe(false);
-  }
-  expect(isPreamble('<teammate-messages> plural')).toBe(false);
-  expect(isPreamble('<div class="x"> hello there friend')).toBe(false);
+  for (const p of ['Warmup', '/clear', 'fix the css', '/review the whole adapter again']) expect(titled(p)).toBe(false);
   expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });
 

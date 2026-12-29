@@ -1,13 +1,18 @@
 import type { Result } from '../app.contract.d.ts';
+import { whoSaid } from './people';
 import { HARNESS_MARKS, vendorMark } from './marks';
-import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
+import { PERIODS, exactly, inProject, isOwnTag, spanAt, spanOn, tagSaid, type FilterSpec, type Period, type Span } from './filter';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
-import { massOf } from './field/sim';
-import { MONO_EM } from './type';
+import { isSpan, massOf } from './field/sim';
+import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
+import { compact, dollars, group, plural, shortWhen } from './format';
+import { toLocal, toMoment } from './zone';
+import { calledOf, projectSaid, sentAs } from './columns';
+import type { Conversation } from './corpus';
 
 type Sieve = Result<'sift'>;
 export type Geo = Sieve['geo'];
@@ -20,11 +25,10 @@ export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
-const hopperFigure = (n: number): string => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
 /** The hopper's key (ruling K1): its count in Martian Mono 12 (0.65 em a figure, whole px) with 3 px of air inside each
  *  1.5 px border, never under 44; app.contract `hopperKeyW` is the same rule, so it holds 21,094 and 1,000,000 whole. */
 export function hopperKeyW(total: number): number {
-  return Math.max(44, Math.ceil(hopperFigure(total).length * 0.65 * 12) + 9);
+  return Math.max(44, Math.ceil(group(total).length * 0.65 * 12) + 9);
 }
 /** The hopper's column: `HOPPER`, or its key with 6 px a side once the key outgrows that. */
 export function hopperOf(total: number): number {
@@ -33,7 +37,7 @@ export function hopperOf(total: number): number {
 export const UNIT_MIN = 72;
 /** The widest a bay stands. A nameplate is the unit less 19 (its insets), its border and padding take 13 more: at 124 it has 92 px, the 13 stamped letters of `not used tool` (91) whole. */
 export const UNIT_MAX = 124;
-/** A mesh's strip, at its unit's right edge. */
+/** A filter's strip, at its unit's right edge. */
 export const SCREEN = 10;
 export const PAD = 28;
 /** The pan's head in the stage: the tally and its controls on one line. */
@@ -53,14 +57,32 @@ export const SLOT_W = 18;
 export const STAGE_FOOT = 4;
 /** On the assay and in a conversation the stage is a ribbon of chips this tall. */
 export const RIBBON_H = 48;
-/** A bay's pile starts under its nameplate. */
-export const BAY_TOP = 92;
+/**
+ * The list's rows, as RowLine (parts.contract) sets them, so the list can be laid without being
+ * mounted (lib/list.ts): a dense row, the side list's row, and the line a word filter's passage adds
+ * under the title once it has arrived (a 16 px line, 3 px under it, less the 2 px the mark's box
+ * stood taller than the title's; 6 px under it in the narrow window's taller row).
+ * `narrow` is about what one of those takes, to say how many make a page; `narrowRow` counts each.
+ * A row's padding or line height changed there is changed here. `step` is how far the list scrolls before other
+ * rows are mounted, `over` how far past the box they are.
+ */
+export const ROW = { dense: 37, rail: 35, narrow: 92, passage: 17, passageNarrow: 22, step: 222, over: 259 } as const;
+/** The list's head, over its rows: app.contract `listHead` is the same. */
+export const LIST_HEAD = 28;
+/** A bay's pile starts under its nameplate, and lower by a second line of the name (lib/sift.ts `plateLines`) and by a note that takes two. */
+export const BAY_TOP = 92, PLATE_LINE = 16, NOTE_LINE = 12;
 export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
+/**
+ * Past this wide a conversation has the page it reads best at (920 px, reader.contract) and room over, so the side list,
+ * which cuts most names at RAIL_MAX, takes most of what more there is, up to RAIL_WIDE.
+ */
+const RAIL_GROWS = 1640;
+export const RAIL_WIDE = 500;
+export const railWidth = (W: number): number =>
+  Math.min(RAIL_WIDE, clamp(RAIL_MIN, Math.round(W * 0.24), RAIL_MAX) + Math.max(0, Math.round((W - RAIL_GROWS) * 0.7)));
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
 export const PITCHES = [12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5] as const;
-/** A bay's pitch, largest first. */
-export const BAY_PITCHES = [6, 5, 4, 3, 2.5, 2, 1.5] as const;
 /** A strand taller than this folds into the next column. */
 export const FOLD = 8;
 /** Past this many kept the stones are a size smaller. */
@@ -70,9 +92,6 @@ export const SIDES = [2, 3, 4, 6] as const;
 export const SIDES_MANY = [1.5, 2, 3, 4] as const;
 /** Held: 60% size, 50% alpha; 35% when the draft holds it. */
 export const HELD_SIZE = 0.6, HELD_ALPHA = 0.5, DRAFT_ALPHA = 0.35;
-/** A bay's floor is this far above the table's bottom; a pile stops this far under `head`. */
-export const FLOOR_GAP = 14;
-export const PILE_GAP = 40;
 /** Workspaces named in the field before the rest are `other`. */
 export const WS_NAMED = 12;
 /** The plate: trails at least this long (12 past MANY), at most this many (the dearest). */
@@ -127,16 +146,16 @@ export const READ_H = 14, MOUND_ROOM = 34;
  * never lower than that. A mound's lab layers waver at most DRAPE_WAVER before normalising (±8% after).
  */
 export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
-/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4). */
+/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4), and never under the floor. */
 export const PLATE_SLIDE = 14;
-/** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a mesh: A10). */
+/** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a filter: A10). */
 export const FRESH_GAP = 18, FRESH_TOKEN = '+new';
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
-export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
+export const STRIP_H = 96, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
-/** Where a narrow window's mesh chips sit, seen from the strip: up and to the left of it. */
+/** Where a narrow window's filter chips sit, seen from the strip: up and to the left of it. */
 export const STRIP_CHIP_X = 40, STRIP_CHIP_W = 110, STRIP_CHIP_UP = 30;
 
 export type Arrange = 'when' | 'plate' | 'ws' | 'via' | 'by';
@@ -176,38 +195,44 @@ export interface TableInput {
   /** The viewport. */
   width: number;
   height: number;
-  /** Committed meshes. */
+  /** Committed filters. */
   committed: number;
-  /** A draft is being typed: it is the slot's mesh, and what it holds rests in the slot's bay. */
+  /** A draft is being typed: it is the slot's filter, and what it holds rests in the slot's bay. */
   drafting: boolean;
   /** The corpus, newest first: every one is drawn. */
   items: readonly Item[];
-  /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all. */
+  /** The number the hopper is sized for, when it is not the items' own (the frame before they come). */
+  total?: number;
+  /** Per item: the index of the filter that holds it, or the filter count when it passes them all; `SET_ASIDE` (lib/corpus.ts) for one set aside, which is in no bay. */
   band: readonly number[];
   openId: string;
   arrange: string;
-  offset: number;
+  zone: string;
   epoch: number;
   /** Unused: sizes are classed per corpus here. Kept so callers need not change. */
   sizeOf?: (tokens: number) => number;
-  /** Each mesh's test (committed, then the draft): the weave its screen shows. */
-  specs?: readonly MeshSpec[];
+  /** Each filter's test (committed, then the draft): the weave its screen shows. */
+  specs?: readonly FilterSpec[];
   /** The stack and the draft as written, so the field can tell a commit from a keystroke. */
   stack?: string;
   draft?: string;
+  /** The stack and the draft the field is told, when a filter still waits: the last whole answer's, so the grains fly when the answer lands. */
+  whole?: { stack: string; draft: string };
   /** A tray is out beside the list (a solid wall to the grains), on the assay page (the pan is covered). */
   tray?: boolean;
   weighing?: boolean;
-  /** Per item held by a mesh: the next mesh that would hold it were that one lifted (the mesh count: none, the pan). */
+  /** Per item held by a filter: the next filter that would hold it were that one lifted (the filter count: none, the pan). */
   route?: readonly number[];
-  /** Per committed mesh: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
+  /** Per committed filter: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
   readW?: readonly number[];
+  /** Per filter: how far its nameplate and what is noted under it reach past one line each, px. */
+  drops?: readonly number[];
 }
 
 export interface Table {
   geo: Geo;
-  /** Each unit's left edge, committed meshes then the slot. */
-  meshX: number[];
+  /** Each unit's left edge, committed filters then the slot. */
+  filterX: number[];
   bins: Bin[];
   decades: Decade[];
   arrange: Arrange;
@@ -219,7 +244,7 @@ export interface Table {
   /** The field's answer, by sequence number (lib/field/store.ts). */
   seq: number;
   targets: Targets;
-  /** Per mesh (committed, then the draft): its readout's top, in table px. */
+  /** Per filter (committed, then the draft): its readout's top, in table px. */
   readY: number[];
 }
 
@@ -292,6 +317,8 @@ function factsOf(items: readonly Item[]): Facts {
 
 
 interface Stratum {
+  /** What its conversations share, where that is a name. */
+  key?: string;
   token: string;
   name: string;
   label: string;
@@ -327,17 +354,17 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
   const rankOf = new Map(ranked.map(([k], r) => [k, r]));
   for (let i = 0; i < n; i++) if (base[i] !== 0) rankOfItem[i] = rankOf.get(keys[i]!)!;
   const describe = (key: string) => arrange === 'ws'
-    ? { token: `ws:${key}`, name: key, mark: '' }
+    ? { token: inProject(key), name: projectSaid(key), mark: '' }
     : arrange === 'via'
-      ? { token: `via:${key}`, name: harnessName(key), mark: harnessKey(key) }
-      : { token: `by:${key}`, name: vendorMark(key).name, mark: key };
+      ? { token: exactly('via', key), name: harnessName(key), mark: harnessKey(key) }
+      : { token: exactly('by', key), name: vendorMark(key).name, mark: key };
   const total = ranked.length;
   const named: number[] = [];
   const first = Math.min(total, arrange === 'ws' ? WS_NAMED : total);
   for (let k = first; k >= 1; k--) if (!(k === total - 1 && first === total)) named.push(k);
   if (total === 0) named.push(0);
   return named.map((k) => {
-    const bins: Stratum[] = ranked.slice(0, k).map(([key, count]) => ({ ...describe(key), label: '', lead: '', month: -1, count }));
+    const bins: Stratum[] = ranked.slice(0, k).map(([key, count]) => ({ key, ...describe(key), label: '', lead: '', month: -1, count }));
     if (k < total) {
       bins.push({ token: '', name: 'other', mark: arrange === 'ws' ? '' : 'unknown', label: '', lead: '', month: -1, count: ranked.slice(k).reduce((m, [, c]) => m + c, 0) });
     }
@@ -354,9 +381,43 @@ const MARK_W = 15;
 
 const roomFor = (w: number, mark: string, pitch: number) => Math.floor((w + pitch - LABEL_GAP - (mark === '' ? 0 : MARK_W)) / LABEL_CHAR);
 
+/** Where a name parts from those that begin as it does, at a separator; 0 for one that shares its first word with none. */
+function partsAt(name: string, others: readonly string[]): number {
+  let from = 0;
+  for (const other of others) {
+    if (other === name) continue;
+    let d = 0;
+    while (d < name.length && name[d] === other[d]) d++;
+    if (d === name.length) continue;
+    while (d > 0 && !/[\s\-_./:]/.test(name[d]!) && !/[\s\-_./:]/.test(name[d - 1]!)) d--;
+    if (d > 0 && /[\s\-_./:]/.test(name[d]!)) d++;
+    from = Math.max(from, d);
+  }
+  return from;
+}
+
+/**
+ * Names side by side, each cut to its room, no two alike where any cut tells them apart. With room for both ends a name
+ * is cut in the middle, as a plate cuts one; with less, one that begins as another does is said from where they part
+ * (`siftd-docs` and `siftd-wt`: `…docs`, `…wt`), and any other by how it begins.
+ */
+export function cutApart(names: readonly string[], rooms: readonly number[]): string[] {
+  const taken = new Set(names.filter((name, i) => name.length <= rooms[i]!));
+  return names.map((name, i) => {
+    const room = rooms[i]!, from = partsAt(name, names), rest = name.slice(from), half = (room - 1) >> 1;
+    if (name.length <= room) return name;
+    if (room < 4) return '';
+    const end = `${name.slice(0, room - 1)}…`, middle = `${name.slice(0, room - 1 - half)}…${name.slice(-half)}`;
+    const parted = from === 0 ? end : rest.length < room || room < 7 ? `…${rest.slice(0, room - 1)}` : `…${rest.slice(0, room - 2)}…`;
+    const said = [...(room >= 12 ? [middle] : []), parted, middle, end].find((text) => !taken.has(text)) ?? end;
+    taken.add(said);
+    return said;
+  });
+}
+
 /**
  * Which strata are named, so no name runs into the next. A facet's name is cut
- * to the room its stratum has. Dates keep their text and give way to each
+ * to the room its stratum has (`cutApart`). Dates keep their text and give way to each
  * other: the ones that say a month go first, then every other one by its
  * number; within each, the stratum that keeps the most goes first, then the
  * one with the most in it, then the later. So a stratum that keeps anything
@@ -366,11 +427,7 @@ export function fitLabels(
   bins: readonly { x: number; w: number; label: string; mark: string; kept: number; total: number }[], arrange: Arrange, pitch: number,
 ): string[] {
   if (arrange !== 'when' && arrange !== 'plate') {
-    return bins.map((b) => {
-      const room = roomFor(b.w, b.mark, pitch);
-      if (b.label.length <= room) return b.label;
-      return room >= 4 ? `${b.label.slice(0, room - 1)}…` : '';
-    });
+    return cutApart(bins.map((b) => b.label), bins.map((b) => roomFor(b.w, b.mark, pitch)));
   }
   const out = bins.map(() => '');
   const taken: [number, number][] = [];
@@ -413,19 +470,6 @@ function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: n
 const columnsAt = (counts: readonly number[], minw: number, rows: number) =>
   counts.reduce((n, c) => n + Math.max(minw, Math.ceil(c / rows)), 0) + Math.max(0, counts.length - 1);
 
-/** The fewest rows at which a grouping fits `avail` columns, or Infinity. */
-export function rowsToFit(counts: readonly number[], minw: number, avail: number): number {
-  if (counts.length === 0) return 1;
-  let hi = Math.max(1, ...counts);
-  if (columnsAt(counts, minw, hi) > avail) return Infinity;
-  let lo = 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (columnsAt(counts, minw, mid) <= avail) hi = mid; else lo = mid + 1;
-  }
-  return lo;
-}
-
 function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number, reserve: (p: number) => number = () => 0): { pick: number; pitch: number; rows: number } {
   for (let g = 0; g < groupings.length; g++) {
     const counts = groupings[g]!.bins.map((b) => b.count);
@@ -440,10 +484,10 @@ function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: numbe
 
 /**
  * The new-strata zone at a pitch: its gap from the last compartment (A10) and its own width, room
- * for its label `new` and two columns of the pile a lifted mesh would start there (R2).
+ * for its label `+new` and two columns of the pile a lifted filter would start there (R2).
  */
 export const freshGap = (pitch: number) => Math.max(3 * pitch, FRESH_GAP);
-export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 3 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
+export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 4 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
 
 
 interface Heap {
@@ -521,13 +565,13 @@ function heapOf(items: readonly Item[], f: Facts, base: Uint8Array, clock: Clock
 }
 
 const sameSet = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
-let groupMemo: { items: readonly Item[]; base: Uint8Array; arrange: string; offset: number; groupings: Grouping[] } | null = null;
+let groupMemo: { items: readonly Item[]; base: Uint8Array; arrange: string; groupings: Grouping[] } | null = null;
 let heapMemo: { items: readonly Item[]; base: Uint8Array; key: string; heap: Heap } | null = null;
 
-function groupingsFor(items: readonly Item[], base: Uint8Array, arrange: 'ws' | 'via' | 'by', offset: number): Grouping[] {
-  if (groupMemo && groupMemo.items === items && groupMemo.arrange === arrange && groupMemo.offset === offset && sameSet(groupMemo.base, base)) return groupMemo.groupings;
+function groupingsFor(items: readonly Item[], base: Uint8Array, arrange: 'ws' | 'via' | 'by'): Grouping[] {
+  if (groupMemo && groupMemo.items === items && groupMemo.arrange === arrange && sameSet(groupMemo.base, base)) return groupMemo.groupings;
   const groupings = facetGroupings(items, base, arrange);
-  groupMemo = { items, base, arrange, offset, groupings };
+  groupMemo = { items, base, arrange, groupings };
   return groupings;
 }
 
@@ -540,7 +584,7 @@ function heapFor(items: readonly Item[], f: Facts, base: Uint8Array, clock: Cloc
 }
 
 
-function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: number, y0: number, y1: number, offset: number): Clock {
+function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: number, y0: number, y1: number, zone: string): Clock {
   let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < base.length; i++) {
     if (!base[i]) continue;
@@ -552,26 +596,25 @@ function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: numbe
   const pad = (hi - lo) * 0.02;
   const t0 = lo - pad, t1 = hi + pad;
   const minor = minorFor((t1 - t0) / Math.max(1, x1 - x0));
-  const c: Clock = { x0, x1, y0, y1, t0, t1, offset, minor, days: minor >= DAY, ticks: new Float32Array(0) };
+  const c: Clock = { x0, x1, y0, y1, t0, t1, zone, minor, days: minor >= DAY, ticks: new Float32Array(0) };
   c.ticks = ticksOf(c);
   return c;
 }
 
 function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => boolean, c: Clock): { bins: Stratum[]; x: number[]; w: number[]; kept: number[] } {
-  const off = c.offset * 60_000;
-  const xOf = (s: number) => c.x0 + ((s - off - c.t0) / (c.t1 - c.t0)) * (c.x1 - c.x0);
+  const xOf = (local: number) => c.x0 + ((toMoment(c.zone, local) - c.t0) / (c.t1 - c.t0)) * (c.x1 - c.x0);
   let unit: Period = 'year';
   for (const u of PERIODS) {
-    const s = spanAt(u, c.t0 + (c.t1 - c.t0) / 2, c.offset);
+    const s = spanAt(u, c.t0 + (c.t1 - c.t0) / 2, c.zone);
     if (xOf(s.end) - xOf(s.start) >= 16) { unit = u; break; }
   }
   const spans: Span[] = [];
-  let s = spanAt(unit, c.t0, c.offset);
-  while (s.start - off < c.t1 && spans.length < 400) { spans.push(s); s = spanAt(unit, s.end - off + 1, c.offset); }
+  let s = spanAt(unit, c.t0, c.zone);
+  while (toMoment(c.zone, s.start) < c.t1 && spans.length < 400) { spans.push(s); s = spanOn(unit, s.end); }
   const counts = new Array(spans.length).fill(0), keptN = new Array(spans.length).fill(0);
   for (let i = 0; i < base.length; i++) {
     if (!base[i]) continue;
-    const at = items[i]!.at + off;
+    const at = toLocal(c.zone, items[i]!.at);
     let lo = 0, hi = spans.length - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (spans[mid]!.start <= at) lo = mid; else hi = mid - 1; }
     if (spans[lo] && at >= spans[lo]!.start && at < spans[lo]!.end) { counts[lo]++; if (kept(i)) keptN[lo]++; }
@@ -621,7 +664,7 @@ const decadeLabel = (e: number) => (e <= -1 ? `$.${"0".repeat(-e - 1)}1` : e < 3
 const decadeToken = (e: number) => `$>${e <= -1 ? (10 ** e).toFixed(-e) : 10 ** e}`;
 
 
-function weaveOf(spec: MeshSpec | undefined): number {
+function weaveOf(spec: FilterSpec | undefined): number {
   if (!spec) return WEAVE.words;
   switch (spec.kind as string) {
     case 'text': return WEAVE.words;
@@ -636,14 +679,38 @@ function weaveOf(spec: MeshSpec | undefined): number {
 }
 
 
+/**
+ * A row of the narrow window's list: its title wraps to a second line and its facts to as many as
+ * they need, so it is counted from the type's own advances (lib/type.ts). The count places the rows
+ * that are not mounted; one that is mounted takes the height it has, and the browser holds what is
+ * on the screen where it is if the two differ.
+ */
+export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch: number, zone: string): number {
+  const when = monoWidth(shortWhen(c.at, epoch, zone), 11.5);
+  const room = width - 2 * 16 - (gutter ? 22 : 0) - 16 - 2 * 12 - when;
+  const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
+  const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(group(c.errors), 11) : 0;
+  const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
+  const facts = [monoWidth(projectSaid(c.name), 10), monoWidth(harnessName(c.harness), 10)], who = c.kin === 'subagent' ? '' : whoSaid(c);
+  if (who !== '') facts.unshift(monoWidth(who, 10));
+  if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
+  facts.push(monoWidth(plural(c.turns, 'turn'), 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? 'unpriced' : dollars(c.cost), 10));
+  let factLines = 1, x = -10;
+  for (const tag of c.tags) if (isOwnTag(tag)) facts.push(monoWidth(tagSaid(tag), 10));
+  for (const w of facts) { if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; }
+  let tall = 0;
+  for (const tag of c.tags) { if (isOwnTag(tag)) continue; const w = Math.min(192, stampWidth(tag) + 10); if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; tall = 4; }
+  return 29 + lines * 22.1 + 6 + factLines * 12 + (factLines - 1) * 10 + tall;
+}
+
 export function layoutTable(input: TableInput): Table {
   const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
   const reading = input.openId !== '';
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
-  const meshCount = input.committed + (input.drafting ? 1 : 0);
-  const HOPPER = hopperOf(input.items.length);
-  const unit = unitWidth(W, Math.max(0, meshCount - 1), HOPPER);
+  const filterCount = input.committed + (input.drafting ? 1 : 0);
+  const HOPPER = hopperOf(input.total ?? input.items.length);
+  const unit = unitWidth(W, Math.max(0, filterCount - 1), HOPPER);
   const slotW = input.drafting ? unit : SLOT_W;
   const panX = wide ? HOPPER + input.committed * unit + slotW : 0;
   const panW = W - panX;
@@ -663,50 +730,55 @@ export function layoutTable(input: TableInput): Table {
   const geo: Geo = {
     wide, width: W, height: tableH, hopper: HOPPER, unit, screen: SCREEN, panX, panW, pad: PAD, head: HEAD,
     assayY, assayH, fieldY, fieldH, axisH, listY,
-    railW: clamp(RAIL_MIN, Math.round(W * 0.24), RAIL_MAX),
+    railW: railWidth(W),
     spineX: panX + 9,
     stripH: STRIP_H,
     stageH, slotW, ribbonH: RIBBON_H,
   };
-  const meshX = Array.from({ length: n }, (_, m) => (wide ? HOPPER + m * unit : 0));
+  const filterX = Array.from({ length: n }, (_, m) => (wide ? HOPPER + m * unit : 0));
 
   const base = new Uint8Array(N);
   let keptN = 0;
   for (let i = 0; i < N; i++) {
     if (band[i]! >= input.committed) base[i] = 1;
-    if (band[i] === meshCount) keptN++;
+    if (band[i] === filterCount) keptN++;
   }
-  const isKept = (i: number) => band[i] === meshCount;
+  const isKept = (i: number) => band[i] === filterCount;
+  /** Held back in a bay: not kept, and not set aside, which waits out of sight where conversations come in. */
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < filterCount;
   const sides = keptN > MANY ? SIDES_MANY : SIDES;
   let baseN = 0;
   for (let i = 0; i < N; i++) baseN += base[i]!;
-  const beads = wide && baseN <= NORMAL;
+  // What is typed counts once it leaves few enough, so Return changes nothing in the pan but its place. A span being
+  // dragged does not: what is in it would pour again at every move of the hand.
+  const typed = input.drafting && arrange === 'when' && keptN <= NORMAL && !isSpan(input.whole?.draft ?? input.draft ?? '');
+  const beads = wide && (baseN <= NORMAL || typed);
 
   const t = blankTargets(N);
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
-  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || band[i]! >= meshCount ? -1 : r; }
+  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? filterCount; t.route[i] = r >= filterCount || !isHeld(i) ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
-  t.stack = input.stack ?? ''; t.draft = input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
+  t.stack = input.whole?.stack ?? input.stack ?? ''; t.draft = input.whole?.draft ?? input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
   for (let i = 0; i < N; i++) {
     t.c[i] = f.colour[i]!;
     t.f[i] = f.flags[i]! | (isKept(i) ? 0 : HELD) | (input.drafting && band[i] === input.committed ? DRAFT : 0);
-    t.bay[i] = isKept(i) ? -1 : band[i]!;
+    t.bay[i] = isHeld(i) ? band[i]! : -1;
   }
 
   if (!wide) {
     const sw = Math.max(1, W - 2 * STRIP_GUTTER), sh = STRIP_H;
     const floorY = sh - STRIP_AXIS;
-    const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.offset);
+    const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.zone);
     const ruler = rulerOf(items, base, isKept, clock);
-    const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept` }));
+    const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${group(ruler.kept[i]!)} of ${group(b.count)} kept` }));
     const dense = baseN > NORMAL;
     const heap = placeHeap(t, items, f, base, isKept, clock, dense ? Math.floor((floorY - 4) * HORIZON_FILL) : floorY - 4, STRIP_PITCHES, keptN > MANY ? SIDES_MANY : SIDES, 1, floorY);
     if (dense) horizonOf(t, f, isKept, clock, heap, floorY, 4, JEWEL_SCALE * 0.75);
     for (let i = 0; i < N; i++) {
       if (isKept(i)) continue;
-      t.x[i] = Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W);
-      t.y[i] = -STRIP_CHIP_UP;
+      t.x[i] = isHeld(i) ? Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W) : 0;
+      t.y[i] = isHeld(i) ? -STRIP_CHIP_UP : sh / 2;
       t.r[i] = 1;
       t.a[i] = 0;
     }
@@ -714,7 +786,7 @@ export function layoutTable(input: TableInput): Table {
     t.screens = [];
     t.grid = buildGrid(t.x, t.y, t.r, N, sw, sh, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED));
     const seq = keepTargets(t);
-    return { geo, meshX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t, readY: [] };
+    return { geo, filterX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t, readY: [] };
   }
 
   const floorY = fieldY + bandH;
@@ -723,14 +795,14 @@ export function layoutTable(input: TableInput): Table {
   let plateY: ((cost: number) => number) | null = null;
   let decades: Decade[] = [];
   let rows = 0, pitch = 12;
-  const clock = clockOf(items, base, fieldX, fieldX1, fieldY, floorY, input.offset);
+  const clock = clockOf(items, base, fieldX, fieldX1, fieldY, floorY, input.zone);
   t.clock = clock; t.fieldY = fieldY; t.fieldH = bandH;
 
   if (arrange === 'when' || arrange === 'plate') {
     const ruler = rulerOf(items, base, isKept, clock);
     bins = ruler.bins.map((b, i): Bin => ({
       token: b.token, x: ruler.x[i]!, w: ruler.w[i]!, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count,
-      title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept`,
+      title: `${b.name} · ${group(ruler.kept[i]!)} of ${group(b.count)} kept`,
     }));
     if (arrange === 'when' && beads) {
       if (!reading) { const m = placeMounds(t, items, f, isKept, clock, bandH); pitch = m.pitch; rows = m.rows; }
@@ -754,13 +826,13 @@ export function layoutTable(input: TableInput): Table {
       pitch = 0; rows = 0;
     }
   } else {
-    const groupings = groupingsFor(items, base, arrange, input.offset);
+    const groupings = groupingsFor(items, base, arrange);
     const fieldW = fieldX1 - fieldX;
     const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
     const present = new Set<string>();
     for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
     let opens = false;
-    for (let i = 0; i < N && !opens; i++) if (band[i]! < meshCount && !present.has(keyOf(items[i]!))) opens = true;
+    for (let i = 0; i < N && !opens; i++) if (isHeld(i) && !present.has(keyOf(items[i]!))) opens = true;
     const reserve = (p: number) => (opens && !reading ? freshGap(p) + freshWidth(p) : 0);
     const choice = chooseFacet(groupings, fieldW, bandH, reserve);
     const grouping = groupings[choice.pick]!;
@@ -777,7 +849,7 @@ export function layoutTable(input: TableInput): Table {
       binCol.push(col);
       const x = fieldX + col * pitch, w = cols * pitch;
       col += cols + 1;
-      return { token: b.token, x, w, label: b.name, mark: b.mark, kept: kept[index]!, total: b.count, title: `${b.name} · ${kept[index]!} of ${b.count} kept` };
+      return { token: b.token, x, w, label: b.name, mark: b.mark, kept: kept[index]!, total: b.count, title: `${b.name} · ${group(kept[index]!)} of ${group(b.count)} kept` };
     });
     t.boxes = Float32Array.from(bins.flatMap((b) => [b.x, b.w]));
     t.boxFill = Int32Array.from(kept);
@@ -785,9 +857,8 @@ export function layoutTable(input: TableInput): Table {
     const last = bins[bins.length - 1];
     t.freshX = Math.min(opens ? fieldX1 - freshWidth(pitch) : fieldX1 - 24, last ? last.x + last.w + freshGap(pitch) : fieldX);
     t.freshW = opens ? freshWidth(pitch) : 0;
-    const prefix = `${arrange}:`;
     const named = new Map<string, number>();
-    grouping.bins.forEach((b, k) => { if (b.token.startsWith(prefix)) named.set(b.token.slice(prefix.length), k); });
+    grouping.bins.forEach((b, k) => { if (b.key !== undefined) named.set(b.key, k); });
     const otherAt = grouping.bins.findIndex((b) => b.token === '');
     for (let i = 0; i < N; i++) {
       if (grouping.of[i]! >= 0) { t.facet[i] = grouping.of[i]!; continue; }
@@ -809,8 +880,8 @@ export function layoutTable(input: TableInput): Table {
       }
     }
     let fresh = 0;
-    for (let i = 0; i < N; i++) if (band[i]! < meshCount && t.facet[i] === -1) fresh++;
-    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
+    for (let i = 0; i < N; i++) if (isHeld(i) && t.facet[i] === -1) fresh++;
+    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: '+new', mark: '', kept: 0, total: fresh, title: `Not a ${arrange === 'ws' ? 'project' : arrange === 'via' ? 'harness' : 'lab'}: ${group(fresh)} held back, which would stand in columns of their own` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
@@ -848,8 +919,8 @@ export function layoutTable(input: TableInput): Table {
   const written0 = (input.stack ?? '') === '' ? [] : input.stack!.split('|');
   const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
   const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
-  const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
-    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
+  const readY = pileBays(t, f, band, filterCount, input.drafting, input.committed,
+    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP + (input.drops?.[b] ?? 0), y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
     arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
   if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
 
@@ -875,6 +946,7 @@ export function layoutTable(input: TableInput): Table {
   solids.push({ x0: 0, y0: floorY, x1: W, y1: big });
   t.solids = solids;
   t.hopperX = HOPPER / 2; t.hopperY = fieldY + bandH / 2;
+  for (let i = 0; i < N; i++) if (band[i]! < 0) { t.x[i] = t.hopperX; t.y[i] = t.hopperY; t.r[i] = 1; }
 
   if (!t.horizon) {
     const priced: number[] = [];
@@ -887,7 +959,7 @@ export function layoutTable(input: TableInput): Table {
   for (let i = 0; i < N; i++) if (t.y[i]! < floorY && t.y[i]! + t.r[i]! > floorY) t.y[i] = floorY - t.r[i]! - 0.01;
   t.grid = buildGrid(t.x, t.y, t.r, N, W, tableH, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED) && !under(i));
   const seq = keepTargets(t);
-  return { geo, meshX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t, readY };
+  return { geo, filterX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t, readY };
 }
 
 function placeHeap(
@@ -1272,15 +1344,29 @@ const fract = (v: number) => v - Math.floor(v);
 export const hash01 = (i: number, salt: number) => fract(Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453);
 const hashKey = (k: string) => { let h = 7; for (let q = 0; q < k.length; q++) h = (h * 31 + k.charCodeAt(q)) | 0; return (h >>> 0) / 4294967296; };
 
-/** The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first. */
+/**
+ * The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first.
+ * A keystroke asks for sixty of 20,000, so a list much longer than `k` is read once, keeping the
+ * best so far in order; almost every grain is turned away by the last of them.
+ */
 export function costliest(list: readonly number[], cost: Float32Array, tokens: Float64Array, k: number): number[] {
   if (k <= 0) return [];
-  return [...list].sort((a, b) => {
+  const order = (a: number, b: number) => {
     const pa = Number.isNaN(cost[a]!) ? 0 : 1, pb = Number.isNaN(cost[b]!) ? 0 : 1;
     if (pa !== pb) return pb - pa;
     if (pa === 1 && cost[a] !== cost[b]) return cost[b]! - cost[a]!;
     return tokens[b]! - tokens[a]! || a - b;
-  }).slice(0, k);
+  };
+  if (list.length < 8 * k) return [...list].sort(order).slice(0, k);
+  const best: number[] = [];
+  for (const i of list) {
+    if (best.length === k && order(i, best[k - 1]!) >= 0) continue;
+    let lo = 0, hi = best.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (order(i, best[mid]!) < 0) hi = mid; else lo = mid + 1; }
+    best.splice(lo, 0, i);
+    if (best.length > k) best.pop();
+  }
+  return best;
 }
 
 /** How many jewels a dense pan of `kept` carries. */
@@ -1411,6 +1497,7 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
   return Math.round(clamp(y0 + 2, top - 5 - READ_H, y1 - READ_H - 2));
 }
 
+/** A bay's room in the stage: its foot, `y1`, is 1 px over the floor. */
 interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string; readW?: number }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
@@ -1543,43 +1630,50 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   return { body, sky, jewels: isJewel.size };
 }
 
+/** The two keys under a bay's nameplate end here, their offset too, from the bay's first dot; its pile starts under them (BAY_TOP). */
+const KEYS_W = 56;
 const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.readW !== undefined ? Math.min(a.x1, a.x0 + 2 + a.readW + 2) : a.x0 + Math.min(a.x1 - a.x0, 78) });
 
 function seatAtHeights(
   t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
   reach: (y: number) => number, rMin: number, sink: number, slide = 0,
 ): void {
-  const box = plateRead(a);
+  const box = plateRead(a), floor = a.y1 + 1;
+  /** How far left a dot at `y` may reach: not over the readout, nor over the keys above it. */
+  const edge = (y: number, r: number) =>
+    (y + r > box.y - 1 && y - r < box.y + READ_H + 1 ? Math.max(box.x1, a.x0 + KEYS_W) : y - r < a.y0 ? Math.min(a.x1, a.x0 + KEYS_W) : a.x0);
+  const under = (y: number, r: number) => edge(y, r) > a.x0;
+  const seatAt = (y: number, r: number) => Math.min(a.x1 - r, a.x1 - reach(y) - r + sink * r);
+  /** The free seat within `slide` of height y that is least off it and off the outline, no lower than `foot`. */
+  const slid = (placed: readonly Placed[], y: number, r: number, foot = Infinity): Placed | null => {
+    let best: Placed | null = null, bestCost = Infinity;
+    for (let d = -slide; d <= slide && y + d + r <= foot; d += 0.5) {
+      const yy = y + d, s = seatAt(yy, r);
+      let xx = s;
+      while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
+      if (xx - r < edge(yy, r)) continue;
+      const cost = Math.abs(d) + (s - xx);
+      if (cost < bestCost) { bestCost = cost; best = { x: xx, y: yy, r }; }
+    }
+    return best;
+  };
   for (let k = 1; ; k *= 0.9) {
     const placed: Placed[] = [];
     let fits = true;
     for (const i of order) {
       const r = Math.max(rMin, r0.get(i)! * k);
       let y = ys.get(i)!;
-      const under = (yy: number) => yy + r > box.y - 1 && yy - r < box.y + READ_H + 1;
-      const seatAt = (yy: number) => Math.min(a.x1 - r, a.x1 - reach(yy) - r + sink * r);
-      if (slide > 0 && !clear(placed, seatAt(y), y, r, 1)) {
-        let best = y, bestCost = Infinity;
-        for (let d = -slide; d <= slide; d += 0.5) {
-          const yy = y + d, s = seatAt(yy);
-          let xx = s;
-          while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-          if (xx - r < a.x0 || (under(yy) && xx - r < box.x1)) continue;
-          const cost = Math.abs(d) + (s - xx);
-          if (cost < bestCost) { bestCost = cost; best = yy; }
-        }
-        y = best;
-      }
+      if (slide > 0 && !clear(placed, seatAt(y, r), y, r, 1)) y = slid(placed, y, r)?.y ?? y;
       const seatOf = (yy: number) => {
-        const u = under(yy);
-        let x = seatAt(yy);
-        while (x - r >= a.x0 && (!clear(placed, x, yy, r, 1) || (u && x - r < box.x1))) x -= 0.5;
-        return x - r >= a.x0 ? x : NaN;
+        const left = edge(yy, r);
+        let x = seatAt(yy, r);
+        while (x - r >= left && !clear(placed, x, yy, r, 1)) x -= 0.5;
+        return x - r >= left ? x : NaN;
       };
       let x = seatOf(y);
       const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
       const below = box.y + READ_H + 1 + r + 0.01, lowest = slide > 0 ? ys.get(i)! + slide : Infinity;
-      if (Number.isNaN(x) && least && under(y)) {
+      if (Number.isNaN(x) && least && under(y, r)) {
         for (let yy = below; yy <= Math.min(below + 2 * READ_H, lowest) && yy + r <= a.y1; yy += 0.5) {
           const xx = seatOf(yy);
           if (!Number.isNaN(xx)) { y = yy; x = xx; break; }
@@ -1588,19 +1682,29 @@ function seatAtHeights(
       if (Number.isNaN(x)) {
         fits = false;
         if (!least) break;
-        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
-        const off = under(y) && below <= lowest ? freeAt(below, a.x0) : NaN;
+        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy, r); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
+        // Beside the keys there may be no room at all: then the nearest height with some, so that none lies on a key.
+        for (let d = 0.5; y - r < a.y0 && d <= 3 * READ_H && Number.isNaN(x); d += 0.5) for (const yy of [y - d, y + d]) if (Number.isNaN(x) && yy + r <= a.y1) { x = seatOf(yy); if (!Number.isNaN(x)) y = yy; }
+        if (!Number.isNaN(x)) { placed.push({ x, y, r }); continue; }
+        const off = under(y, r) && below <= lowest ? freeAt(below, a.x0) : NaN;
         if (!Number.isNaN(off)) { y = below; x = off; } else {
-          const seat = seatAt(y);
+          const seat = seatAt(y, r);
           x = Math.max(a.x0 + r, seat);
-          const X = under(y) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
+          const X = under(y, r) ? freeAt(y, edge(y, r)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
           if (!Number.isNaN(Y)) x = Y;
         }
       }
       placed.push({ x, y, r });
-      t.x[i] = x; t.y[i] = y; t.r[i] = r;
     }
-    if (fits || k * Math.max(...r0.values()) <= rMin + 1e-6) return;
+    if (!fits && k * Math.max(...r0.values()) > rMin + 1e-6) continue;
+    order.forEach((i, q) => {
+      let at = placed[q]!;
+      // A crowded outline can slide a jewel under the floor, a wall it would bounce on for good: that one is seated
+      // again above it, round the others, which keep their seats.
+      if (at.y + at.r > floor) at = placed[q] = slid(placed.filter((_, p) => p !== q), ys.get(i)!, at.r, floor) ?? { ...at, y: floor - at.r };
+      t.x[i] = at.x; t.y[i] = at.y; t.r[i] = at.r;
+    });
+    return;
   }
 }
 
@@ -1655,25 +1759,26 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
 }
 
 function pileBays(
-  t: Targets, f: Facts, band: readonly number[], meshCount: number, drafting: boolean, committed: number,
+  t: Targets, f: Facts, band: readonly number[], filterCount: number, drafting: boolean, committed: number,
   area: (bay: number) => BayArea, plate: { yOf: (i: number) => number; top: number; gutterY: number } | null,
 ): number[] {
   const N = band.length;
   const LABS = Math.max(4, f.rankOre.length);
-  const startOf = new Int32Array((meshCount + 1) * LABS + 1);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
+  const startOf = new Int32Array((filterCount + 1) * LABS + 1);
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < filterCount;
+  for (let i = 0; i < N; i++) if (isHeld(i)) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
   for (let k = 0; k < startOf.length - 1; k++) startOf[k + 1]! += startOf[k]!;
   const fill = startOf.slice(), order = new Int32Array(startOf[startOf.length - 1]!);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
+  for (let i = 0; i < N; i++) if (isHeld(i)) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
   const readY: number[] = [];
   t.bays = [];
-  for (let b = 0; b < meshCount; b++) {
+  for (let b = 0; b < filterCount; b++) {
     const list = Array.from(order.subarray(startOf[b * LABS]!, startOf[(b + 1) * LABS]!));
     const a = area(b);
     const draftBay = drafting && b === committed;
     const g: BayGrains = { alpha: draftBay ? DRAFT_ALPHA : 1, beadAlpha: draftBay ? DRAFT_ALPHA : BEAD_HELD_ALPHA, heldAlpha: draftBay ? DRAFT_ALPHA : HELD_ALPHA };
     const flat: Sky = { x0: a.x0, top: new Float32Array(Math.max(1, Math.ceil(a.x1 - a.x0) + 1)).fill(a.y1) };
-    const bay: Bay = { mode: 'none', held: list.length, jewels: 0, x0: a.x0, x1: a.x1, floor: a.y1, sky: flat, readY: a.y1 - READ_H - 4, drift: null };
+    const bay: Bay = { mode: 'none', held: list.length, jewels: 0, x0: a.x0, x1: a.x1, top: a.y0, floor: a.y1, sky: flat, readY: a.y1 - READ_H - 4, drift: null };
     if (list.length > 0 && plate) {
       if (list.length <= BAY_BEADS) {
         plateBeads(t, f, list, a, g, plate.yOf);

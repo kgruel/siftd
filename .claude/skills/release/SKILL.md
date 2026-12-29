@@ -1,133 +1,55 @@
 ---
 name: release
-description: Cut and publish a siftd release (changelog, version bump, tag, push, CI/PyPI monitor, local reinstall). Use when the user says to release/ship/tag siftd, cut a version, or asks "let's release 0.x.0".
+description: Cut and publish a siftd release or release candidate (prices, changelog, version, tag, CI and PyPI, local reinstall, the homelab). Use when the user says to release, ship or tag siftd, cut a version, or asks "let's release 0.x.0".
 ---
 
-# siftd Release
+# siftd release
 
-Precondition: `CHANGELOG.md` already has a filled-out `[Unreleased]` section
-(added incrementally during development, per repo convention) and
-`./dev check` is green on `main`. If `[Unreleased]` is empty, stop and ask
-what belongs in the release — don't invent changelog content.
+`CHANGELOG.md` has a filled `[Unreleased]` section, written as the work landed, and `./dev check --all` is green on
+`main`. Where the section is empty, ask what belongs in the release; do not invent it.
+
+A **tag is public and permanent.** Pushing `v*` publishes to PyPI, and on GitLab builds the image. Ask the user before
+each push of a tag, unless they said so for that very version.
+
+## A release candidate: `X.Y.Zrc1`
+
+For a release that changes what is on people's disks. Only whoever asks for it gets it: pip, uv and `siftd upgrade`
+pass a candidate over, the Homebrew formula stays as it is, and the image is `:vX.Y.Zrc1` alone, without `:latest` and
+without a deploy to `dev`. Steps 1, 3, 4 and 6 to 9 as below, with the changelog left at `[Unreleased]`.
 
 ## Steps
 
-1. **Pricing sync**: run `./dev pricing-sync` and read its summary: added,
-   changed (old -> new), kept-unlisted, pin disagreements, and the tiered count.
-   It fetches models.dev live. If the fetch fails, `--from FILE` takes a saved
-   copy; say so to the user. Review every changed price, since a repriced model
-   changes the cost of history users already have. Pin a value you verified by
-   hand, or leave it, before tagging. If the summary says `file changed`, commit
-   the data on its own, with its changelog line in the same commit:
+1. **Prices:** run `./dev pricing-sync` and show the user its summary: added, changed (old -> new), and where a pin
+   disagrees. A changed price changes what past conversations cost, in the next index of everybody. Pin what was checked
+   by hand (`pinned = true`). Commit the file by itself, with its changelog line. This is no CI step: a tag publishes
+   what a person has looked at.
+2. **Changelog:** `## [Unreleased]` becomes `## [X.Y.Z] - DATE`. At the foot, `[Unreleased]:` compares
+   `vX.Y.Z...HEAD`, and a line for `[X.Y.Z]:` goes above that of the version before.
+3. **Version:** `version` under `[project]` in `pyproject.toml` and `__version__` in `src/siftd/__init__.py`, which a test
+   holds equal, then `uv lock`.
+4. **Check:** `./dev check --all`, `./dev perf` and `./dev review`, on the commit that is to be tagged. Green on another
+   commit, or before a merge, does not count.
+5. **An upgrade:** where `FOLD_VERSION`, `INDEX_SCHEMA_VERSION` or anything in the vault's form changed, install the
+   release before this one into a folder of its own, let it make its files from made-up logs, and upgrade that.
+6. **Commit and push `main`:** `chore(release): X.Y.Z`, with a sentence on what it is. CI and the publishing are on
+   GitHub (the remote with `github.com/kgruel/siftd`); the GitLab remote does not mirror it, so push to both, GitHub
+   first. A push of any other branch runs no CI: open a pull request to `main` for that.
+7. **Wait for CI on the pushed commit:** `gh run watch ID --exit-status`. It has other Pythons, macOS, the package with
+   its page, and the formula. A tag on a red commit is burned.
+8. **Tag:** `git tag -a vX.Y.Z -m "vX.Y.Z - TAGLINE"`, and push it to GitHub, then to GitLab.
+9. **Watch `publish.yml`:** its own CI, `publish`, `update-homebrew` (passed over for a candidate). Then see that
+   `https://pypi.org/pypi/siftd/X.Y.Z/json` answers.
 
-   ```bash
-   git add src/siftd/data/pricing.toml CHANGELOG.md
-   git commit -m "chore(pricing): sync from models.dev"
-   ```
+## After it
 
-   The `[Unreleased]` line names the models added or repriced. If the summary
-   says `file unchanged`, skip the commit. `./dev pricing-sync --check` gives the
-   same answer without writing.
+- `uv tool install --force 'siftd[embed-local]==X.Y.Z'` on this machine, `siftd --version`, `siftd doctor`.
+- **The homelab:** the GitLab tag of a release builds `:latest` and has `dev` run it at once. Where the release needs
+  something new in `config.toml`, that has to be there before the tag; the config, the compose file and the backup hook
+  are in the `gruel.network` repository (`hosts/dev/siftd`, `hosts/dev/docker-compose.yml`).
 
-   This is a release step, not a CI step. A tag must publish exactly what a
-   person reviewed, and the publish path must not depend on a third-party fetch.
-   A CI job that rewrote prices would make a tag's contents depend on whatever
-   models.dev served when CI happened to run.
+## When something goes wrong
 
-2. **Changelog**: rename `## [Unreleased]` to `## [X.Y.Z] - <today's date>`
-   (check `currentDate` context, don't guess). Leave the rest of the section
-   content as-is. Then fix the link footer: point `[Unreleased]:` at
-   `compare/vX.Y.Z...HEAD` and add `[X.Y.Z]: …/compare/v<previous>...vX.Y.Z`
-   above the previous version's line. `tests/test_changelog.py` fails until
-   both are right.
-
-3. **Version bump**: `pyproject.toml` `[project].version = "X.Y.Z"`.
-
-4. **Lockfile**: `uv lock` (updates the `siftd` version pin inside).
-
-5. **Docs regen**: `./dev docs` — regenerates `docs/reference/*.md`
-   (version string is embedded in `cli.md`'s `--help` capture) and the
-   generated spans of the managed per-folder READMEs. Note: the tracked
-   pre-commit hook (`.githooks/pre-commit`, wired by `./dev setup`) lints
-   and re-runs this on commit, auto-staging `docs/reference/` (READMEs are
-   not auto-staged; stage those yourself if their spans changed).
-
-6. **Full check**: `./dev check` (lint + test). Must be green before
-   proceeding — do not tag on red. After the bump, `tests/test_compat_ledger.py` fails on any
-   `siftd.api.compat` entry whose removal version this release reaches: remove
-   the surface with its entry, or restate the entry with a later version.
-
-7. **Confirm with the user before pushing** — pushing the tag to GitHub
-   triggers a public PyPI publish. Use AskUserQuestion if not already
-   explicitly authorized in this conversation.
-
-8. **Remotes**: CI and the publish run on **GitHub**. `git remote -v` — the
-   remote pointing at `github.com/kgruel/siftd` is the publish remote
-   (named `github` here); `origin` is the self-hosted forge, which does
-   **not** mirror to GitHub. Push both, publish remote first.
-
-9. **Commit, push `main`, wait for green, then tag**:
-   ```bash
-   git add CHANGELOG.md docs/reference/*.md pyproject.toml uv.lock
-   git commit -m "chore(release): X.Y.Z\n\n<1-2 sentence summary of the release>"
-   git push github main && git push origin main
-   gh run watch "$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId -q '.[0].databaseId')" --exit-status
-   git tag -a vX.Y.Z -m "vX.Y.Z - <short tagline>"
-   git push github vX.Y.Z && git push origin vX.Y.Z
-   ```
-   Tag only after `ci.yml` is green on the pushed `main`: CI covers what a
-   local run can miss (other Python versions, a clean environment), and a
-   tag pushed onto a red commit is burned. Leave unrelated dirty files (e.g.
-   `.loops/data/project.db`) out of the release commit unless the user asked
-   for them.
-
-## Monitor CI/PyPI
-
-Two **separate** CI runs fire: one on the `main` push (`ci.yml`), one on the
-tag push (`publish.yml`, which runs its own `ci` job gate before `publish`
-and `update-homebrew`). Check both:
-
-```bash
-gh run list --branch main --limit 1
-gh run list --workflow publish.yml --limit 1
-gh run watch <publish-run-id> --exit-status
-```
-
-**Known flake**: `tests/cli/test_upgrade.py::TestCache::test_fresh_within_interval`
-occasionally fails in CI (real-clock timing, not mocked) but passes locally
-and on rerun. If *only* that test fails, don't rework code — just
-`gh run rerun <run-id> --failed`. Any other failure is a real regression;
-stop and investigate, don't rerun past it.
-
-Once `publish` and `update-homebrew` jobs are green, confirm PyPI actually
-has the new version (propagation can lag ~30s):
-
-```bash
-curl -s https://pypi.org/pypi/siftd/json | python3 -c \
-  "import json,sys; print(json.load(sys.stdin)['info']['version'])"
-```
-
-## Local reinstall
-
-The `siftd` binary on PATH is a `uv tool` snapshot — it does **not**
-auto-update. Reinstall after every release before dogfooding
-([[uv-tool-install-drift]] in project memory):
-
-```bash
-uv tool uninstall siftd
-uv tool install "siftd[embed,serve]"
-siftd --version   # confirm it matches the tag
-siftd doctor      # sanity check, pre-existing warnings are fine
-```
-
-## Scope notes
-
-- Never `--force` push or rewrite a pushed tag once PyPI has the version —
-  publishes are permanent per version; if a published release is broken, ship
-  a new patch version. The one exception: the `publish` job never ran (CI
-  gate failed) and `https://pypi.org/pypi/siftd/json` lacks the version.
-  Then, with the user's go-ahead, land the fix on `main`, delete the tag on
-  both remotes (`git push <remote> :refs/tags/vX.Y.Z`), and re-tag the fixed
-  commit.
-- `update-homebrew` runs automatically off the `publish` job; no manual tap
-  step needed.
+- A failed job: find out why. Run a job again only when the network or the runner was at fault.
+- Never force a push, nor move a tag whose version PyPI has. A broken release is mended by the next patch version.
+- Where `publish` never ran and PyPI lacks the version: with the user's yes, mend `main`, delete the tag on both
+  remotes, and tag the mended commit.

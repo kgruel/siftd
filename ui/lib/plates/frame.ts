@@ -38,22 +38,20 @@ export function cropMarks(c: C2, p: Palette, w: number, h: number): void {
 export interface Tick { at: number; len: number }
 
 /**
- * A drafted scale in the margin along the figure's top edge (`edge` 'top') or its left (`edge`
- * 'left'): each tick rises `len` px from the trim toward the canvas's edge, at `at` px along the
- * figure. Ticks are whole pixels.
+ * A drafted scale in the margin along the figure's top edge: each tick rises `len` px from the trim
+ * toward the canvas's edge, at `at` px along the figure. Ticks are whole pixels.
  */
-export function scale(c: C2, p: Palette, ticks: readonly Tick[], edge: 'top' | 'left' | 'bottom', h = 0): void {
+export function scale(c: C2, p: Palette, ticks: readonly Tick[]): void {
   if (ticks.length === 0) return;
   c.save();
   c.strokeStyle = tickInk(p);
   c.lineWidth = 1;
   c.beginPath();
   for (const t of ticks) {
-    if (t.at < ARM || t.at > (edge === 'left' ? h : Infinity)) continue;
-    const len = Math.min(CROP - 2, t.len);
-    if (edge === 'top') { const x = px(CROP + t.at); c.moveTo(x, CROP - 1); c.lineTo(x, CROP - 1 - len); }
-    else if (edge === 'bottom') { const x = px(CROP + t.at); c.moveTo(x, CROP + h + 1); c.lineTo(x, CROP + h + 1 + len); }
-    else { const y = px(CROP + t.at); c.moveTo(CROP - 1, y); c.lineTo(CROP - 1 - len, y); }
+    if (t.at < ARM) continue;
+    const x = px(CROP + t.at);
+    c.moveTo(x, CROP - 1);
+    c.lineTo(x, CROP - 1 - Math.min(CROP - 2, t.len));
   }
   c.stroke();
   c.restore();

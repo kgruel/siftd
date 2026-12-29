@@ -36,6 +36,29 @@
       ]
     }
   },
+  "data": [
+    "at",
+    "fail",
+    "hand",
+    "laid",
+    "lit",
+    "moment",
+    "place",
+    "rows",
+    "seek",
+    "words"
+  ],
+  "hatches": {
+    "place": [
+      "web"
+    ],
+    "places": [
+      "web"
+    ],
+    "words": [
+      "web"
+    ]
+  },
   "deploy": {
     "store": {
       "web": "0"

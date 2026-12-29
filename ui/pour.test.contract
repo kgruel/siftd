@@ -1,0 +1,179 @@
+size 1440x900
+
+// How the corpus comes, and comes again (README, "Nothing goes blank"). `/__fault` steers the stand-in: "hold" keeps an
+// answer back until the next call, "fail" refuses it. `/__fixture` puts more conversations in the archive.
+
+test "before the archive answers the page is its frame, and says it is pouring"
+  request POST "/__fault" {"list": "hold"}
+  reload
+  expect tree has "pouring"
+  expect tree has "field-band"
+  expect tree has "lines"
+  expect tree missing "nothing"
+  expect tree missing "unreachable"
+  request POST "/__fault" {"list": ""}
+  clock data
+  expect tree missing "pouring"
+  expect tree missing "lines"
+  expect text "kept" == "5"
+
+test "a word the server is slow to answer: the last answer stays whole, and the waiting filter says so on its plate"
+  request POST "/__fault" {"search": "hold"}
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock +400
+  expect text "filter-1-waits" == "searching"
+  expect tree missing "filter-1-held"
+  expect text "kept" == "5"
+  expect tree has "line-01B"
+  request POST "/__fault" {"search": ""}
+  clock data
+  expect tree missing "filter-1-waits"
+  expect text "filter-1-held" == "−3"
+  expect text "kept" == "2"
+  expect tree missing "line-01B"
+
+test "a search that fails lifts nothing off the screen, and its plate says so"
+  request POST "/__fault" {"search": "fail"}
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "5"
+  expect text "filter-1-held" == "0"
+  expect tree has "filter-1-failed"
+  request POST "/__fault" {"search": ""}
+
+test "on a narrow window a failed search says so on its chip, where the count would be"
+  size 420x900
+  request POST "/__fault" {"search": "fail"}
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "5"
+  expect text "filter-1-held-failed" == "failed"
+  expect tree missing "filter-1-held"
+  request POST "/__fault" {"search": ""}
+
+test "what the archive takes in while the page is up pours in by itself"
+  clock data
+  expect text "kept" == "5"
+  request POST "/__fixture" {"n": 2}
+  clock +20100
+  clock data
+  expect text "kept" == "7"
+  expect text "total" == "of 7"
+  expect tree missing "news"
+  tap "field-probe"
+  clock data
+  expect state probed.trigger == "news"
+  expect state probed.n == 7
+  request POST "/__fixture" {"n": 0}
+
+test "under a hand nothing moves: the hopper says how many wait, and a press lets them in"
+  clock data
+  tap "line-01B" hover
+  request POST "/__fixture" {"n": 3}
+  clock +20100
+  clock data
+  expect text "news-count" == "3"
+  expect text "kept" == "5"
+  tap "news"
+  clock data
+  expect text "kept" == "8"
+  expect tree missing "news"
+  request POST "/__fixture" {"n": 0}
+
+test "a tag put on while newer conversations wait is still on once they are let in, and one that somebody else put on is there too"
+  at "/c/01B"
+  clock data
+  clock settle
+  request POST "/__fixture" {"n": 3}
+  request POST "/api/v1/tag" {"action": "apply", "tags": ["seen"], "entity_type": "conversation", "entity_id": "01B"}
+  clock +20100
+  clock data
+  expect text "news-count" == "3"
+  tap "label-open"
+  type "label-field" "keep"
+  type "label-field" key "Enter"
+  clock data
+  expect tree has "label-keep"
+  expect tree missing "label-seen"
+  expect text "news-count" == "3"
+  tap "news"
+  clock data
+  expect tree missing "news"
+  expect tree has "label-keep"
+  expect tree has "label-seen"
+  type "field" "tag:=keep tag:=seen"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "1"
+  tap "unlabel-keep"
+  clock data
+  tap "unlabel-seen"
+  clock data
+  expect text "kept" == "0"
+  request POST "/__fixture" {"n": 0}
+
+test "a later ask that fails leaves the last answer up and says so; a press asks again"
+  clock data
+  request POST "/__fault" {"list": "fail"}
+  clock +20100
+  clock data
+  expect tree has "trouble"
+  expect tree missing "unreachable"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": ""}
+  tap "trouble"
+  clock data
+  expect tree missing "trouble"
+  expect text "kept" == "5"
+
+test "served by a siftd from before the columns, the page says which is older, and reads the list once it is updated"
+  request POST "/__fault" {"list": "rows"}
+  reload
+  clock data
+  expect tree missing "pouring"
+  expect tree has "unreachable"
+  expect text "unreachable-why" == "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again."
+  request POST "/__fault" {"list": ""}
+  tap "retry"
+  clock data
+  expect tree missing "unreachable"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": "rows"}
+  clock +20100
+  clock data
+  expect tree has "trouble"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": ""}
+
+test "who may not read is told so, not that siftd is silent, and reads once they may"
+  request POST "/__fault" {"list": "barred"}
+  reload
+  clock data
+  expect tree missing "pouring"
+  expect tree missing "signin"
+  expect text "unreachable-head" == "You may not read this siftd."
+  expect text "unreachable-why" == "It answered, and refused to show its conversations. Ask whoever runs it for access."
+  request POST "/__fault" {"list": ""}
+  tap "retry"
+  clock data
+  expect tree missing "unreachable"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": "barred"}
+  clock +20100
+  clock data
+  expect text "trouble" == "noaccess"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": ""}
+
+test "on a narrow window the same is said over the foot of the list"
+  size 420x900
+  clock data
+  expect tree missing "trouble"
+  request POST "/__fault" {"list": "fail"}
+  clock +20100
+  clock data
+  expect tree has "trouble"
+  request POST "/__fault" {"list": ""}

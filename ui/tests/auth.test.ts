@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { bearerFor, enter, leave, mend, signin, settled, useAuth, type PageAuth } from '../lib/auth';
-import { configure, getJson, postJson, Refusal } from '../lib/corpus';
+import { configure, getJson, postJson, Refusal } from '../lib/http';
+import { saved } from '../lib/reader';
 
 /** The page's sign-in (`/static/oidc.js`), as a stand-in: a token, a refresh that hands out the next one. */
 function stand(over: Partial<PageAuth> & { tokens?: string[]; renew?: boolean } = {}) {
@@ -71,6 +72,28 @@ test('a request carries the token in its header, never in its address', async ()
   ]);
 });
 
+test('a conversation is saved as a file with the sign-in a link could not carry, under the name siftd gave it; one that is not says why', async () => {
+  const { auth } = stand();
+  useAuth(auth);
+  const given: unknown[] = [], none = undefined as never;
+  const native = { available: true, later: async (request: unknown) => { given.push(request); return { saved: true }; } } as never;
+  reply = (authorization) => (authorization === 'Bearer t2'
+    ? new Response('# Mend the lock\n', { headers: { 'content-disposition': "attachment; filename*=UTF-8''2026-11-20%20Caf%C3%A9%2C%20mended.md" } })
+    : new Response('', { status: 401 }));
+  expect(await saved(['01 A'], none, none, native)).toMatchObject({ line: '2026-11-20 Café, mended.md', said: 'saved' });
+  expect(given).toEqual([{ save: { name: '2026-11-20 Café, mended.md', text: '# Mend the lock\n' } }]);
+  const url = `${PAGE}/api/v1/conversations/01%20A?format=md`;
+  expect(sent).toEqual([{ url, authorization: 'Bearer t1' }, { url, authorization: 'Bearer t2' }]);
+  reply = () => Response.json({ error: 'conversation not found' }, { status: 404 });
+  expect(await saved(['01A'], none, none, native)).toMatchObject({ line: 'siftd answered 404 for /api/v1/conversations/01A', said: 'not saved' });
+  // A siftd that knows no `format` answers the conversation as the reader asks for it.
+  reply = () => Response.json({ conversation: {} });
+  expect(await saved(['01A'], none, none, native)).toMatchObject({ line: 'This siftd is older than its page, and has no file to give.', said: 'not saved' });
+  globalThis.fetch = (async () => { throw new TypeError('Failed to fetch'); }) as unknown as typeof fetch;
+  expect(await saved(['01A'], none, none, native)).toMatchObject({ line: 'siftd did not answer.', said: 'not saved' });
+  expect(given).toHaveLength(1);
+});
+
 test('without the page sign-in a request goes out as it always did', async () => {
   useAuth(null);
   await getJson('/api/v1/conversations');
@@ -124,14 +147,14 @@ test('a token another request renewed meanwhile is tried as it is, without refre
   expect(calls.refresh).toBe(0);
 });
 
-test('other refusals keep their words and carry no reason', async () => {
+test('other refusals keep their words; the one that says who may not read has a reason of its own', async () => {
   useAuth(stand().auth);
   reply = () => Response.json({ error: 'no matching entities found' }, { status: 404 });
   const posted = await postJson('/api/v1/tag', {}).catch((e) => e);
   expect([posted.status, posted.reason, posted.message]).toEqual([404, '', 'no matching entities found']);
   reply = () => Response.json({ status_code: 403, detail: 'Insufficient scope for write operation' }, { status: 403 });
   const read = await getJson('/api/v1/stats').catch((e) => e);
-  expect([read.status, read.reason, read.message]).toEqual([403, '', 'siftd answered 403 for /api/v1/stats']);
+  expect([read.status, read.reason, read.message]).toEqual([403, 'barred', 'siftd answered 403 for /api/v1/stats']);
 });
 
 test('the first request waits out a callback, and carries the token it brought', async () => {

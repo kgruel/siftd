@@ -1,4 +1,4 @@
-use Row, Quote, Lens from "./shapes.contract"
+use Row, List, Lens from "./shapes.contract"
 use Mark from "./marks.contract"
 
 
@@ -35,9 +35,8 @@ style Display
   font-weight=700
   font-style="normal"
 
-// Exact's `:active` takes paint only (no translate, no shadow), so a press darkens the face here;
-// the travel down the shadow is `KeyButton`'s and `KeySwitch`'s, below (their pointer handlers
-// replace the `:active` paint).
+// Exact's `:active` takes paint only (no translate, no shadow), so a press darkens the face here, under
+// ink that reads on it; the travel down the shadow is `KeyButton`'s and `KeySwitch`'s, below.
 style Key
   appearance="none"
   cursor="pointer"
@@ -62,6 +61,7 @@ style Key
   white-space="nowrap"
   :active
     background-color="sunk"
+    color="ink.soft"
   :checked
     background-color="key.on"
     color="key.on.ink"
@@ -113,7 +113,14 @@ component PanMark
       if state == "kept"
         circle cx=24 cy=40 r=6.2 fill="var(--kept)"
 
-fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+// A path is told from another by its end, so one too long for its room (9rem) is cut at its start, at a segment.
+fn fromSlash(tail: string): string = tail.includes("/") ? tail.slice(tail.indexOf("/")) : tail
+fn whySaid(why: string): string = why.startsWith("/") and why.length > 19 ? `…${fromSlash(why.slice(why.length - 18))}` : why
+
+// A count, grouped by thousands (lib/format.ts `group`).
+fn grouped(n: number): string = formatNumber(n, "decimal")
+// The filter that keeps those with this tag and no other: lib/filter.ts `exactly`, for a tag.
+fn tagToken(name: string): string = `tag:=${name.split("%").join("%25").split("|").join("%7C")}`
 fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
 fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 
@@ -198,6 +205,9 @@ component KeyPick
         background-color="kept.wash"
         border-color="kept"
         color="kept.ink"
+      :active
+        background-color="sunk"
+        color=(on ? "kept.ink" : "ink.soft")
       children
 
 component KeyOpen
@@ -222,8 +232,11 @@ component KeyOpen
     button id=name press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said title=tip testId=tid
       translate=(down or open ? "2px 2px" : "0px 0px")
       box-shadow=(down or open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      border-color=(open ? "key.on" : "line.strong") background-color=(open ? "key.on" : "raised") color=(open ? "key.on.ink" : "ink.soft") data-lit=(open ? "on" : "off")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      :active
+        background-color=(open ? "key.on" : "sunk")
+        color=(open ? "key.on.ink" : "ink.soft")
       children
 
 component KeyAim
@@ -324,6 +337,22 @@ component Rivets
       view position="absolute" bottom=2 left=2 width=2 height=2 background-color=tone
       view position="absolute" bottom=2 right=2 width=2 height=2 background-color=tone
 
+fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
+
+// The mark of failed calls, and how many.
+component Notched
+  props
+    n: number
+  view
+    row align-items="center" gap=4 flex="none" role="img" aria-label=plural(n, "failed call", "failed calls") title=plural(n, "failed call", "failed calls")
+      view width=8 height=8 flex="none" background-image=notchHatch("ink")
+      text grouped(n) class=Fact font-size=11 color="ink.soft"
+
+// What a row is called. Under the session that sent it, its task first and then its own title, which gives way.
+fn rowName(r: Row): string = r.task == "" ? r.opening : r.task
+fn rowCalled(r: Row): string =
+  rowName(r) == "" ? r.workspace : r.task != "" and r.opening != "" ? `${r.task}. ${r.opening.slice(0, 90)}` : rowName(r).slice(0, 90)
+
 component RowLine
   props
     r: Row
@@ -333,15 +362,15 @@ component RowLine
     hot: bool
     current: bool
     href: string
-    quote: Quote
-    quoted: bool
     wide: bool
     room: number
     over: action
     aim: action
+  inject
+    shared: bool
   slot
   view
-    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}` position="relative"
+    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) data-at=`${r.at}` testId=`line-${r.id}` position="relative"
       border-top="1px solid var(--line.soft)"
       background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
       box-shadow=(current or selected ? "inset 3px 0 0 var(--kept)" : "none")
@@ -350,37 +379,57 @@ component RowLine
         view flex="none" width=22 margin="0 0 0 0" aria-hidden=true
           view width=1 height="100%" margin="0 0 0 8px" background-color="ink.faint"
       link id=`row-${i}` href=href display="flex" gap=12 color=(current or selected ? "ink.soft" : "ink.mute") text-decoration="none" hover=over focus=aim flex="1 1 0px" min-width=0 testId=`row-${r.id}`
-        aria-label=`${r.child ? "Sub-agent. " : ""}${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}${r.why == "" ? "" : `. ${r.why}`}${r.said == "" ? "" : `. ${r.said}`}`
+        aria-label=`${r.child and not r.run ? "Sub-agent. " : ""}${rowCalled(r)}. ${r.who == "" ? "" : `${r.who}, `}${r.viaName}, ${r.workspace}, ${r.when}${r.failed == 0 ? "" : `. ${plural(r.failed, "failed call", "failed calls")}`}${r.own == "" ? "" : `. ${r.own}`}${r.why == "" or r.why == "–" ? "" : `. ${r.why.replaceAll(", ◆", ", its nearest sub-agent, ").replaceAll(", ×", ", the nearest of the batch, ")}`}${r.said == "" ? "" : `. ${r.said}`}`
         align-items=(level == "rows" or level == "rail" ? "center" : "flex-start")
         padding=(level == "rail" ? "7px 12px 7px 0" : level == "rows" ? "8px 0" : level == "tall" ? "14px 0" : "22px 0")
-        aria-current=(current ? "true" : "false")
-        row flex="none" width=16 height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) align-items="center" justify-content="center" color=r.ore title=(r.child ? `Sub-agent, ${r.viaName}` : r.viaName)
-          if r.child
+        aria-current=(current ? "true" : "false") title=(level != "rail" ? "" : r.ghost != "" ? r.said : r.who)
+        // The row says it is under the pointer (`hot`), its fold and all; a ground of the link's own would be a second one, from the fold on.
+        :hover
+          background-color="transparent"
+        row flex="none" width=16 height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) align-items="center" justify-content="center" color=r.ore title=(r.child and not r.run ? `Sub-agent, ${r.agent == "" ? "" : `${r.agent}, `}${r.viaName}` : r.viaName)
+          if r.child and not r.run
             text "◆" font-size=11
           else
             Mark(name=r.via, size=(level == "rail" ? 13 : 15))
         column flex="1 1 12rem" min-width=0 gap=(level == "slabs" ? 10 : level == "tall" ? 6 : 3)
           row align-items="baseline" gap=10 min-width=0
-            if r.child and r.agent != ""
-              text r.agent class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`agent-${r.id}`
-            text (r.opening == "" ? r.workspace : r.opening) testId=`title-${i}`
-              font-size=(level == "rail" ? 13 : level == "rows" ? 14 : level == "tall" ? 17 : 21)
-              line-height=(level == "slabs" ? 1.22 : 1.3)
-              letter-spacing=(level == "slabs" ? "-0.01em" : level == "tall" ? "-0.005em" : "0")
-              font-weight=500
-              font-style=(r.opening == "" or r.ghost ? "italic" : "normal") color=(r.ghost ? "ink.mute" : r.opening == "" ? "ink.soft" : "ink")
-              overflow="hidden" text-overflow="ellipsis" min-width=0
-              line-clamp=(level == "rows" or level == "rail" ? 1 : level == "slabs" ? 3 : 2)
+            // An agent's type gives way before its name does: with no room beside it, it wraps to a line out of sight. A
+            // taller row has it among the facts; the side list and a narrow window, on the ◆ alone.
+            row min-width=0 align-items="baseline" column-gap=10 overflow="hidden" max-height=(level == "rows" ? 18 : "none") flex-wrap=(level == "rows" ? "wrap" : "nowrap")
+              text testId=`title-${i}`
+                font-size=(level == "rail" ? 13 : level == "rows" ? 14 : level == "tall" ? 17 : 21)
+                line-height=(level == "slabs" ? 1.22 : level == "rows" ? "18px" : 1.3)
+                letter-spacing=(level == "slabs" ? "-0.01em" : level == "tall" ? "-0.005em" : "0")
+                font-weight=500
+                font-style=(rowName(r) == "" or r.ghost != "" ? "italic" : "normal") color=(r.ghost != "" ? "ink.mute" : rowName(r) == "" ? "ink.soft" : "ink")
+                overflow="hidden" text-overflow="ellipsis" min-width=0
+                line-clamp=(level == "rows" or level == "rail" ? 1 : level == "slabs" ? 3 : 2)
+                text (rowName(r) == "" ? r.workspace : rowName(r))
+                if r.task != "" and r.opening != ""
+                  text `\u{2002}${r.opening}` color="ink.soft" font-weight=400
+              if r.agent != "" and level == "rows"
+                text r.agent class=Meta flex="none" white-space="nowrap" testId=`agent-${r.id}`
+            if r.failed > 0
+              Notched(n=r.failed)
             if r.swarm > 0
-              text (r.swarmOf != r.swarm ? `◆${r.swarm}/${r.swarmOf}` : `◆${r.swarm}`) class=Fact flex="none" color=(r.ghost ? "ink.mute" : "ink.soft") title=r.said testId=`swarm-${r.id}`
-            if r.ghost
-              text "held" class=Stamp flex="none" testId=`ghost-${r.id}`
+              text `${r.run ? "×" : "◆"}${r.swarm}${r.swarmOf != r.swarm ? `/${r.swarmOf}` : ""}` class=Fact flex="none" color=(r.ghost != "" ? "ink.mute" : "ink.soft") title=r.said testId=`swarm-${r.id}`
+            // In the side list its italic and its count say so, and its tip in words: there it left the name two letters.
+            if r.ghost != "" and level != "rail"
+              text r.ghost class=Meta flex="none" white-space="nowrap" testId=`ghost-${r.id}`
             if level == "rows"
+              // A narrow window has it among the facts under the title.
+              if r.own != "" and wide
+                text r.own class=Meta flex="none" white-space="nowrap" testId=`own-${r.id}`
               for tag in r.tags key=tag
                 text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if level == "tall" or level == "slabs" or (level == "rows" and not wide)
             row align-items="center" gap=10 min-width=0 flex-wrap="wrap"
+              // A sub-agent is whose the conversation that sent it is, and says so nowhere but in its column.
+              if r.who != "" and (not r.child or r.run)
+                text r.who class=Meta flex="none" max-width="12rem" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=(r.owner == r.who ? "" : r.owner) testId=`who-${r.id}`
               text r.workspace class=Meta flex="none" color="ink.soft"
+              if r.agent != "" and wide
+                text r.agent class=Meta flex="none" color="ink.soft" testId=`agent-${r.id}`
               text r.viaName class=Meta flex="none" color="currentColor"
               if r.model != "unknown"
                 row align-items="center" gap=5 flex="none" color="currentColor"
@@ -391,34 +440,102 @@ component RowLine
               if r.cost != ""
                 text (r.sum ? `Σ ${r.cost}` : r.cost) class=Meta flex="none" color="ink" font-weight=500
               else
-                text "–" class=Meta flex="none" color="currentColor" title="unpriced" testId=`cost-${r.id}`
+                text "unpriced" class=Meta flex="none" color="currentColor" testId=`cost-${r.id}`
+              if r.own != ""
+                text r.own class=Meta flex="none" testId=`own-${r.id}`
               if level != "rows"
                 for tag in r.tags key=tag
                   text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-          if (quote.id != "" or quoted) and level != "rail"
-            text font-size=12 line-height="16px" min-height=16 color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
-              text quote.before
-              text quote.hit color="kept.ink" font-weight=600
-              text quote.after
+          if r.hit != "" or r.before != ""
+            text font-size=12 line-height="16px" min-height=16 color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId=`passage-${r.id}`
+              text r.before
+              text r.hit color="kept.ink" font-weight=600
+              text r.after
         if wide and level == "rows" and room >= 0
+          if shared
+            text r.who class=Meta flex="0 0 5rem" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=(r.owner == r.who and monoW(r.who, 10) <= 80 ? "" : r.owner) testId=`who-${r.id}`
           text r.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if room >= 1
             row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color="currentColor"
               if r.model != "unknown"
                 Mark(name=r.by, size=11)
                 text r.model class=Meta color="currentColor" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
-          if room >= 2
+          // Under the list's head the column says what is counted, and the row only how many.
+          if room >= 3
+            text r.turns.slice(0, r.turns.indexOf(" ")) class=Fact flex="0 0 3rem" text-align="right" color="currentColor"
+          else if room == 2
             text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="currentColor"
+          if room >= 2
             text (r.sum ? `Σ${r.tokens}` : r.tokens) class=Fact flex="0 0 3.25rem" text-align="right"
           if r.cost == ""
             text "–" class=Fact flex="0 0 4rem" text-align="right" color="currentColor" title="unpriced" testId=`cost-${r.id}`
           else
-            text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink" font-weight=500
-        if r.why != "" and r.why != "no mention"
-          text r.why class=Fact font-size=11 color="ink.soft" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
+            text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink"
+        if r.why != "" and wide and level == "rows"
+          text r.why.slice(r.why.indexOf(",") + 1).trim() class=Fact flex="0 0 3rem" text-align="right" white-space="nowrap" color="currentColor" title=(r.why.includes("◆") ? "Of the nearest of its sub-agents" : r.why.includes("×") ? "Of the nearest of the batch" : "") testId=`score-${r.id}`
+        else if r.why != "" and r.why != "no mention" and r.why != "–"
+          text whySaid(r.why) class=Fact font-size=11 color="ink.soft" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis" title=(whySaid(r.why) == r.why ? "" : r.why)
         text r.when class=Fact color="currentColor" text-align="right" white-space="nowrap"
           flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
           padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")
+
+// The list's head: what orders it, what it leaves out, and the name of each column over the column. It is a caption, so
+// nothing in it is boxed but its keys. Each name has the box its column has in RowLine, under the same condition
+// (tests/chrome.test.ts), and it lies in the box the rows scroll in, as wide as they are.
+fn listHead(): number = 28
+component ListHead
+  props
+    // The rows are dense ones, in columns; `scored`: what the column of their nearness is called, or ''.
+    columns: bool
+    scored: string
+    room: number
+    wide: bool
+    gutter: bool
+    // "best" or "newest" where there is a choice of the two, else ''.
+    order: string
+    best: action
+    newest: action
+  inject
+    still: bool
+    stale: bool
+    shared: bool
+  // What it leaves out: the caller's key.
+  slot
+  view
+    row position=(wide ? "sticky" : "static") top=0 z-index=1 height=(listHead() + 1) margin-bottom=-1 box-sizing="border-box" flex="none" align-items="center" background-color="page" border-bottom="1px solid var(--line)" testId="list-names"
+      if wide and gutter
+        view flex="none" width=22
+      row flex=1 min-width=0 gap=12 align-items="center"
+        if wide
+          view flex="none" width=16
+        row flex="1 1 12rem" min-width=0 gap=8 align-items="center"
+          if order != ""
+            row gap=4 align-items="center" flex="none" padding="0 2px 2px 0" role="group" aria-label="Order the list" testId="order"
+              KeySwitch(label="best", said="Order the list by the best match", tip="The best match first", tid="order-best", on=(order == "best"), still=still, press=best)
+              KeySwitch(label="newest", said="Order the list by date", tip="The last one begun first", tid="order-newest", on=(order == "newest"), still=still, press=newest)
+            if not stale
+              text "first" class=Meta flex="none" aria-hidden=true
+          else if not stale
+            text "newest first" class=Meta flex="none" white-space="nowrap" testId="ordered"
+          // Until the answer is here the rows are not it (`stale`, app.contract).
+          if stale
+            text "searching: these are the rows from before" class=Meta color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" role="status" testId="list-stale"
+          children
+        if wide
+          if columns and room >= 0
+            if shared
+              text "who" class=Meta flex="0 0 5rem" title="Whose it is, by the name their sign-in gives" aria-hidden=true
+            text "project" class=Meta flex="0 0 7rem" aria-hidden=true
+            if room >= 1
+              text "model" class=Meta flex="0 0 10.5rem" aria-hidden=true
+            if room >= 3
+              text "turns" class=Meta flex="0 0 3rem" text-align="right" title="A turn is one prompt and all that answers it" aria-hidden=true
+            if room >= 2
+              text "tokens" class=Meta flex="0 0 3.25rem" text-align="right" title="Σ: with all that is folded into the row" aria-hidden=true
+            text "cost" class=Meta flex="0 0 4rem" text-align="right" title="At API prices, never a bill. –: no known price. Σ: with all that is folded into the row" aria-hidden=true
+          if columns and scored != ""
+            text scored class=Meta flex="0 0 3rem" text-align="right" title=(scored == "near" ? "How near it is to what you wrote, less for being like those above it. ◆: of its nearest sub-agent" : "How well its words match") aria-hidden=true
+          text "started" class=Meta flex="0 0 5.25rem" text-align="right" aria-hidden=true
 
 component Caret
   props
@@ -429,10 +546,43 @@ component Caret
     if r.fold != ""
       button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self=(level == "rail" ? "center" : "flex-start") display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1 -exact-hit-slop="2px"
         height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rail" ? "0" : level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
-        aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
+        aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${r.run ? plural(r.swarm, "conversation", "conversations") : plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
         text (r.fold == "open" ? "▾" : "▸") class=Fact font-size=12 color="ink.soft"
     else
       view flex="none" width=22
+
+// The list, in the box it scrolls in: the rows the data module answered (lib/list.ts), between two
+// empty boxes as tall as the rows that are not mounted. The rows' boxes are siblings in a column of
+// their own, so a spacer's new height restyles none of them. `places` (modules/web/list.js) numbers
+// the rows for a screen reader, which otherwise counts only what is mounted, and keeps the row under
+// the hand where it is when passages arrive above it.
+component RowList
+  props
+    near: List
+    count: number
+    level: string
+    sel: number
+    hot: string
+    lit: string
+    open: string
+    query: string
+    wide: bool
+    room: number
+    gutter: bool
+    over: action
+    aim: action
+    fold: action
+  inject
+    still: bool
+    stale: bool
+  view
+    view height=near.above aria-hidden=true testId="list-above"
+    column role="list" opacity=(stale ? 0.45 : 1) transition=(still ? "none" : "opacity 160ms ease-out") hatch="places" data-rows=`${count}` data-laid=near.laid data-hand=`${sel}`
+      for r in near.rows key=r.id
+        RowLine(r=r, i=r.at, level=level, selected=(sel == r.at), hot=(hot == r.id or lit == r.id), current=(open == r.id), href=(path("conv", r.id) + query), wide=wide, room=room, over=over(r.id, ""), aim=aim(r.at))
+          if gutter
+            Caret(r=r, level=level, toggle=fold(r.id, r.fold == "closed"))
+    view height=near.below aria-hidden=true
 
 component LoupeCard
   props
@@ -445,14 +595,12 @@ component LoupeCard
       class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
       animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
       row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
-        text "loupe" class=Stamp color="kept.ink" flex="none"
-        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.viaName != "" ? "block" : "none")
-        text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
-        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.model != "" ? "block" : "none")
+        text lens.viaName class=Stamp color="ink.soft" flex="none" display=(lens.viaName != "" ? "block" : "none")
+        text "·" class=Fact font-size=9 line-height="10px" color="ink.soft" flex="none" width=6 text-align="center" display=(lens.viaName != "" and lens.model != "" ? "block" : "none")
         row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
           row color=lens.ore flex="none"
             Mark(name=lens.by, size=10)
-          text lens.model class=Stamp color="kept.ink"
+          text lens.model class=Stamp color="ink.soft"
       text lens.title font-size=14 font-weight=600 line-height="18px" height=(18 * lens.lines) flex="none" margin-top=6 color="ink" line-clamp=lens.lines overflow="hidden" testId="loupe-title"
       column gap=2 margin-top=5 flex="none" class=Meta font-size=factPx
         row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
@@ -468,5 +616,5 @@ component LoupeCard
           text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
           text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
       row align-items="baseline" gap=6 margin-top=4 flex="none" display=(lens.place != "" ? "flex" : "none") testId="loupe-place"
-        text "in" class=Stamp color="kept.ink" flex="none"
+        text "in" class=Stamp color="ink.soft" flex="none"
         text lens.place class=Fact font-size=11 line-height="13px" height=(13 * lens.placeLines) white-space="pre-line" color="ink.soft" min-width=0

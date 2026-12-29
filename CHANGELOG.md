@@ -5,6 +5,132 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+siftd now keeps your agents' logs themselves, in a vault of its own, and makes from them the index it searches. The index can be made anew at any time, and a conversation stays when its harness deletes the log. With that come a new web page, projects by their names, erasing for good, and servers that several people push to. The `siftd.db` of 0.17 is only read.
+
+### Upgrading from 0.17
+
+In this order; the README has [the details](https://github.com/kgruel/siftd#upgrading-from-017).
+
+1. **Copy `config.toml` and, if you have prices of your own, `pricing.toml`** from `~/.config/siftd`. Both go on being read, and `siftd db backup` leaves them out. `siftd.db` needs no copy: no command writes to it.
+2. **Upgrade a server before the machines that push to it,** and settle 3 and 4 before you start it. Between 0.17 and 0.18 nothing is sent, and `siftd db push` says which end is behind.
+3. **A server with sign-in does not start until it says who reads and what it is called:** `read_scopes` under `[serve.auth]`, in the place of `read_all_scopes`, and `name` under `[device]`. Whoever may read now reads every conversation there, where 0.17 showed them their own, so tell the people who push to it. It shows the sessions running on it only with `serve.live = true`.
+4. **A server without sign-in answers only to names it knows,** as since 0.17.1: list others under `serve.hosts`.
+5. **Say what each server gets that you push to:** `push = "everything"`, or projects such as `push = ["siftd", "notes"]`, under `[sync.remotes.NAME]`. Without it `siftd db push` fails, also in a timer. `path` has to be an `http(s)` address, and `filters` and `host` have to go.
+6. **Run `siftd ingest`.** The first run captures the logs and makes the index from them and from `siftd.db`, which takes minutes: about 5 for 1,800 conversations. With `embed.backend` set, it takes over the vectors in the old `embeddings.db` and embeds only what is not there.
+7. **Run `siftd db import`, once;** on a server that others push to, after each of them has pushed with 0.18 (`siftd db push NAME`), or it keeps twice what they push after that. It takes into the vault what only `siftd.db` has: conversations whose logs are gone, your tags, and the old IDs. A tag with a space in it has a dash there now: `two words` is `two-words`. Until then those conversations can be read, but not erased or pushed. Do it before the first push to a server that gets projects by name: of some old conversations only `siftd.db` says which project they are in, and until it is imported such a push holds them back. At the end it says whether siftd still needs `siftd.db`.
+8. **Run `siftd doctor`.** It names what your `config.toml` sets and siftd no longer has, and what took its place. Such a key stops nothing, but for those in 3 and 5.
+9. **Look at the scripts that read what siftd prints.** The printed text is another. With `--json`, `query` has its list under `conversations` (it was `result`), `show` has the conversation under `conversation`, `export` its list under `conversations`, and `search` lists conversations where it listed passages; `peek`, `doctor` and `ingest` have other fields. `siftd db backup` writes a folder, not a file. `siftd export` without an ID writes the newest 10 conversations, not one (`-n 1`), and leaves out what tools did and what the model thought (`--tools --thinking`); in the place of `-o FILE` comes `> FILE`, which empties the file also when nothing is found. `-t` is a tag, not a tool. `siftd query` leaves out warm-ups and prompts without an answer, and `--set-aside` lists them.
+10. **If you had the plugin for Claude Code,** remove it: `claude plugin uninstall siftd@siftd`, or delete `~/.claude/plugins/siftd` if `siftd install plugin` put it there. Its hooks call commands that are gone. `siftd install skill` takes its place.
+
+**To go back,** install 0.17.2 again. As long as you keep `siftd.db`, it goes on from there and takes in the logs since. It does not know what you tagged or erased with 0.18.
+
+### Added
+
+- **A new web page,** at `/` of `siftd serve` in every install; 0.17 had an early form of it behind `--ui`. What you type filters: words, meanings, projects, harnesses, models, people, days, tags, and files that were read or changed. Each filter shows what it holds back, and `?` lists them all.
+- The page opens a conversation at the passage it was found for, steps through the matches, goes between an agent and the one that sent it, and copies the command that resumes the session.
+- The page shows the sessions running on this machine as they grow, and says when one waits for you. It has a map of all conversations by meaning, where `embed.backend` is set, and a sheet of what they cost, when and on what.
+- `siftd serve` takes in this machine's logs by itself, at its start and every 5 minutes. `--ingest-every` says how often, and 0 turns it off. When siftd is upgraded, it starts itself anew.
+- `siftd erase ID` erases a conversation for good, in every copy siftd has. The next push and pull take that to your servers and your other machines. The page has it as `ERASE`.
+- `siftd db push` and `siftd db pull` compare the two ends and send only what is missing, erasures too. A server that gets projects by name hears of no other. A conversation whose project siftd only guesses is held back, and so is one whose project such a server would not know, since what says which that is does not go there. `--dry-run` says which these are, and what would go. Each server can have a sign-in of its own, with `siftd auth login NAME`.
+- A server keeps what each person pushed in an account of their own, and indexes all of it as one pool. `admin_scopes` under `[serve.auth]` says who may erase what others pushed.
+- A project goes by its name everywhere, and its worktrees and the folders in it count as the project.
+- `siftd project NAME ID` says which project a conversation is in, where siftd does not know or you know better; `--folder` and `--repo` say it of all that runs there. `siftd tag --project NAME TAG` tags a whole project. On the page, `PROJECT` over a conversation says it.
+- `siftd query --wrote core/retry.py` lists the conversations that changed a file.
+- `siftd skill` prints how an agent finds, reads and tags with siftd.
+- `siftd mcp` lets an agent tag as well as read, say which project a conversation is in, and ask whether a log is missing. `--read-only` leaves the first two out.
+- `siftd config keys` lists every key of `config.toml`, with what it means and takes. `--config FILE` goes by another file for one command.
+- siftd takes in the sessions of Pi Roam.
+- `~/.local/state/siftd/siftd.log` has a line for each run that changed something, and how it ended. Nothing that was said is in it.
+- `siftd capture` keeps the logs without making the index, and `siftd rebuild` makes the index anew.
+
+### Changed
+
+- `siftd search` lists conversations, each with the turn that says it, what was replied, and the command that reads on. A search by words lists those where one question or one answer has all of them, if there are any, and reads a `"phrase"` and `prefix*`. An agent's own searches of siftd are found too, and come last.
+- `siftd query` lists what each conversation is called. Where it or `search` finds nothing, it says how many logs are not taken in yet.
+- `siftd show ID` prints a long conversation as an outline, and `--full` all of it. `--turns 4:9` works by itself, `--around` finds the turn that says it best, and the ID of an event shows the turn it is in.
+- `siftd tag --current NAME` needs no plugin, and tags the session it runs in also before siftd has seen it. Where it cannot tell which that is, it fails; 0.17 tagged the newest conversation it had.
+- `siftd tag remove ID NAME` takes the place of `--remove`. `siftd tag rename` and `delete` on a server reach everybody's conversations.
+- `--since` and `--before` mean the days of this machine, and let through what went on in that time, not only what began in it.
+- IDs begin with `s_`. An old one still finds its conversation.
+- At a terminal, `siftd ingest`, `siftd rebuild` and `siftd db import`, `push` and `pull` say how far they are.
+- `siftd doctor` is one report: what could not be read, what is set and not read, what siftd did last. It changes nothing and exits with 0; a script reads `ok` in `--json`.
+- When whoever makes the vectors for search by meaning takes no key or cannot be reached, `siftd ingest` finishes, says so, and goes on from there the next time. A command can print the key: `embed.api_key_command`. No key goes over `http://` any more, except to this machine and your own network.
+- `siftd config` shows a secret as `(set)`, and `siftd config get auth.token` the secret itself. `set` refuses a value of the wrong kind, and writes a list whole: `siftd config set serve.hosts '["siftd.lan"]'`.
+- `siftd db backup FOLDER` copies the vault, the tags and `siftd.db`, while siftd runs, and adds what is new when it runs again.
+- `[adapters.NAME]` with a value of the wrong kind stops the ingest, and so does `enabled = false` for a harness siftd does not know; 0.17 passed over both.
+- `siftd install skill`, which 0.17 meant to remove, stays, and writes for every harness at once.
+- `siftd upgrade` brings that skill up to date too. siftd no longer looks for a newer version by itself; `siftd upgrade --check` does.
+- One install has what `siftd serve` and `siftd mcp` need. `siftd[serve]` and `siftd[mcp]` add nothing any more, and go in 1.0.0.
+- `brew services start siftd` keeps `siftd serve` running.
+- Pricing synced from models.dev: `gemini-3.5-flash` output moves from $9.00 to $7.50 per Mtok.
+
+### Removed
+
+What 0.17 announced:
+
+| Gone | In its place |
+|---|---|
+| the old web page, `siftd search --format` | the new page, which opens the links to a conversation in the old one; `--json` |
+| custom adapters, `siftd adapters` | the harnesses siftd knows, read by [harnesslog](https://github.com/kgruel/harnesslog) |
+| custom formatters, `siftd report` and `.sql` reports, `siftd copy` | `--json` |
+| `siftd backfill`, `siftd id` | `siftd rebuild`, `siftd show ID` |
+| `siftd install plugin`, `siftd register`, `siftd session-id` | `siftd install skill`, `siftd tag --current` |
+| sync over SSH or to a file; `siftd db send`, `siftd db receive`, `siftd db process`, `siftd db sync-status`, `siftd db merge`, `siftd db slice` | a siftd server; `siftd db backup` |
+| `--recall`, `--threshold`, `--no-diversity`, `--lambda`, `--recency` and its two, `--select` | nothing |
+
+What it did not:
+
+- `siftd ingest --import`, for the exports of ChatGPT, Claude and Gemini. It is to come back in 0.19: keep the export files and `~/.local/share/siftd/mirror`. What was imported stays.
+- A server that shows callers only their own conversations.
+- `serve.url` and `serve.delegate`: every command answers from this machine's index. `siftd db pull NAME` brings what a server has of yours.
+- `serve.rate_limit_per_minute`, `serve.trusted_proxies` and `serve.request_max_body_size`: a proxy in front of siftd can set limits.
+- `siftd embed`, `siftd migrate`, `siftd db vacuum`, `--reparse`, `--rebuild-fts` and `--rebuild-rollups`: `siftd ingest --embed` makes the vectors that are missing, `siftd rebuild` everything.
+- `--db`: `--index`, or `--legacy-db` for a `siftd.db`. `siftd db restore`: `siftd db backup --help` says how, and `siftd --legacy-db FILE db import` takes in a backup made by 0.17.
+- `siftd db info`, `siftd db stats` and `siftd db workspaces`: `siftd stats`. `siftd db path` and `siftd db schema-version`: nothing.
+- `siftd db remote`: `siftd config set sync.remotes.NAME.path URL`. `siftd config append` and `siftd config remove`: `siftd config set` with the whole list.
+- The keys under `[ui]`, `[query]` and `[tag_prefixes]`, themes among them, and `siftd config tag-prefixes`: `siftd doctor` says what is there instead.
+- The filters `--tool`, `--tool-tag` and `--on`, and `--oldest`, `--sort`, `--raw-fts` and `--refs`. `-t shell:vcs` still finds the conversations with such calls.
+- Tags on folders, prompts, replies and tool calls, and pins. Those you have stay in `siftd.db`. `siftd tag --last`, `--session` and its filters: an ID, or `--current`. `siftd tag list --prefix` and `--by-workspace`: nothing.
+- `search.log` and `siftd search --history`: siftd does not keep what is searched for.
+- `--brief`, `--chars`, `--tool-chars`, `--verbose`, `--summary` and `--neighbors`: `siftd show` shortens by itself. `--full`, `--thinking` and `--tools` of `siftd query`, `siftd search` and `siftd peek`, and `siftd search --around` and `--turns`: `siftd show` has them.
+- `--limit` of `siftd query` and `siftd search`: `-n`. `siftd query --stats`: `siftd stats`. `siftd show --exchanges`: `--turns`.
+- `siftd export --last`, `--full`, `--search`, `--owner`, `--view`, `--no-header` and `-o`: IDs, or `-w`, `-t` and `--since` with `-n`, and `> FILE`.
+- `siftd peek --main-only`, `--children` and `--tail`.
+- `siftd ingest --path`: `locations` under `[adapters.NAME]`. `siftd ingest --adapter`: `--harness`.
+- The filters, `--since`, `--all` and `--strategy` of `siftd db push` and `siftd db pull`: `push =` says which projects go, and only what is missing goes over.
+- `siftd doctor fix`, `run`, `list`, `--strict` and its other options: an ingest mends what they mended.
+- `--scope`, `--harness` and `--dry-run` of `siftd install`: `siftd install skill --to DIR`.
+- The Python module `siftd.api`, and the pages in `docs/`.
+
+### Fixed
+
+- A sign-in to a server is renewed from the middle of its life. 0.17 waited for its last two minutes, when the renewal had often run out as well, and a push in a timer then failed until somebody signed in again.
+- A log that moved, as when a home folder has a new name, goes on with what was said after that. 0.17 left it out.
+- A conversation whose log counts no tokens shows no cost, where it showed `$0.00`.
+- Files that Codex changes through its shell with `apply_patch` count as changed.
+
+### HTTP API
+
+`GET /schema` describes every route. A parameter that a route does not have is refused with 400 and the names it takes; 0.17 passed over it. Fields that are not named here are as they were.
+
+| Route | New, unless it says gone |
+|---|---|
+| `/api/v1/conversations` | `file`, `wrote`, `files_recorded`; `visible=remote`, and a `title` with `visible=opening`; `shape=columns`, with an `ETag`; `fields=id,touched`; `project` in each row |
+| `/api/v1/conversations/{id}` | `format=md`, in the place of `/api/v1/export`; `title`, `project`, `resume`, `turn_count`, and the number of each `turn` |
+| `/api/v1/conversations/{id}/erase` | `GET` says what an erasure would meet, `POST` erases |
+| `/api/v1/conversations/{id}/files` | `file`, `wrote` |
+| `/api/v1/search` | lists conversations unless `view=chunks` asks for passages; `view=passages`, `hits`, `files`, `wrote`; `ids`, `file`, `wrote`; `event_id`, `turn` and `project` in each result |
+| `/api/v1/live`, `/api/v1/live/{id}` | the sessions running on the server's machine |
+| `/api/v1/me` | who the caller is, and what they may do |
+| `/api/v1/stats`, `/api/v1/tags`, `/api/v1/workspaces` | `top_projects` and `counts.projects`; `auto` where siftd puts the tag on; `project` |
+| `/api/v1/atlas` | `dial`; an ingest makes the map, and a request never does |
+| `/api/v1/health` | `logs_left_out`, `update_failed`, `restart`, where there is something to say |
+| `/api/v1/sync/…` | in the place of `/api/v1/push` and `/api/v1/pull`, which are gone |
+| `/api/v1`, `/api/v1/sessions/{id}/tags` | gone |
+| any | gone: `tool`, `tool_tag`, `tag_kind`, `oldest`, `sort`, `view=thread`, the tuning options of the search, and `caveats` and `block_id` in answers |
+
 ## [0.17.2] - 2026-12-25
 
 ### Changed

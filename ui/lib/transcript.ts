@@ -1,5 +1,10 @@
-import { compact, dollars, longWhen, clock } from './format';
-import { cleanOpening } from './opening';
+import { compact, dollars, group, longWhen, clock, plural } from './format';
+import { spokenIn, type Spoken } from './opening';
+import { tagSaid } from './filter';
+import { folderSaid } from './folders';
+import { momentKey, type Moment, type Sought } from './search';
+import { partsOf, type Part } from './prose';
+import { found } from '../modules/web/words.js';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
 export type Family = (typeof FAMILIES)[number];
@@ -17,7 +22,10 @@ export function familyOf(name: string): Family {
   return 'other';
 }
 
-export const isFailure = (status: unknown): boolean => status != null && status !== 'success';
+/** A call that came back with an error: what siftd counts as one (`error_count`), so the head, the core and the field say the same. */
+export const isFailure = (status: unknown): boolean => status === 'error';
+/** A call nothing has come back from: it runs still, or nothing ever will. */
+export const isOpen = (status: unknown): boolean => status === 'pending';
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 const cutLine = (s: string) => {
@@ -204,46 +212,54 @@ export function summarizeInput(input: unknown): string {
   return cutLine(objectSummary(value as Record<string, unknown>));
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export interface Item {
-  index: number;
-  part: number;
+  /** Its place in the turn, each call counted: one name for a thing, whether the turn came with its calls or a run of them as one line. */
+  at: number;
   kind: 'said' | 'thought' | 'call';
   name: string;
   family: string;
   body: string;
   count: number;
   failed: number;
+  /** Of its calls, those with no answer. */
+  open: number;
   callId: string;
+  /** The event it is of: a reply's, or a single call's own. '' for a run of calls. */
+  event: string;
 }
 
 /** The text of a fold: `12 tool calls · shell.execute ×5 · file.read ×4 · 2 thoughts`. */
-export function foldSummary(items: Item[]): { body: string; count: number; failed: number } {
+export function foldSummary(items: Item[]): { body: string; count: number; failed: number; open: number } {
   const byName = new Map<string, number>();
-  let calls = 0, thoughts = 0, failed = 0;
+  let calls = 0, thoughts = 0, failed = 0, open = 0;
   for (const it of items) {
     if (it.kind === 'call') {
       calls += it.count;
       failed += it.failed;
+      open += it.open;
       byName.set(it.name, (byName.get(it.name) ?? 0) + it.count);
     } else if (it.kind === 'thought') thoughts += 1;
   }
   const ranked = [...byName].sort((a, b) => b[1] - a[1]);
   const parts: string[] = [];
   if (calls > 0) parts.push(plural(calls, 'tool call', 'tool calls'));
-  for (const [name, n] of ranked.slice(0, 4)) parts.push(n > 1 ? `${name} ×${n}` : name);
+  for (const [name, n] of ranked.slice(0, 4)) parts.push(n > 1 ? `${name} ×${group(n)}` : name);
   if (ranked.length > 4) parts.push(`+${ranked.length - 4} more`);
   if (thoughts > 0) parts.push(plural(thoughts, 'thought', 'thoughts'));
-  return { body: parts.join(' · '), count: calls + thoughts, failed };
+  return { body: parts.join(' · '), count: calls + thoughts, failed, open };
 }
 
-export interface Show { thought: boolean; calls: boolean; failed: boolean; families: Set<string> }
+export interface Show { thought: boolean; calls: boolean; failed: boolean; families: Set<string>; /** The folded lines opened by themselves, each by its first thing's key (`t3-5`). */ lines: Set<string> }
 
 export function parseShow(show: string): Show {
   const keys = new Set(show.split(',').map((k) => k.trim()).filter(Boolean));
-  return { thought: keys.has('thought'), calls: keys.has('calls'), failed: keys.has('failed'), families: new Set(FAMILIES.filter((f) => keys.has(f))) };
+  return { thought: keys.has('thought'), calls: keys.has('calls'), failed: keys.has('failed'), families: new Set(FAMILIES.filter((f) => keys.has(f))), lines: new Set([...keys].filter((k) => LINE.test(k))) };
 }
+
+const LINE = /^t(\d+)-\d+$/;
+/** The turns that have a line opened in them. */
+export const turnsOpened = (show: string): number[] => [...parseShow(show).lines].map((k) => Number(k.match(LINE)![1]));
 
 /** Whether a call (of this family, failed or not) passes the layers that are on. */
 export function callPasses(s: Show, family: string, failed: boolean): boolean {
@@ -262,14 +278,17 @@ export interface Helpers {
   show: string;
   /** how many turns to include; the rest only count in `total` */
   shown: number;
-  offset: number;
+  /** Where the sift's words are in it (`lib/search.ts`), and which of them it is at: an index of `sought.moments`, -1 for none. */
+  sought?: Sought;
+  at?: number;
+  zone: string;
+  /** What the conversation is called (`calledOf`): it is not made from its turns. */
+  title: string;
   via: string;
   viaName: string;
   by: string;
   ore: string;
 }
-
-const baseName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
 /**
  * A reply often links to a file on the machine it ran on. Followed in a
@@ -280,31 +299,36 @@ export function unlinkLocal(markdown: string): string {
   return markdown.replace(/\[([^\]\n]+)\]\((?!https?:|mailto:|tel:|#)[^)\s]*\)/g, (_, label: string) => (label.includes('`') ? label : `\`${label}\``));
 }
 
-const placeOf = (it: Item) => (it.part === 0 ? `${it.index}` : `${it.index}.${it.part}`);
-
 export function itemsOf(narrative: any[]): Item[] {
   const items: Item[] = [];
-  narrative.forEach((block, index) => {
+  let at = 0;
+  for (const block of narrative) {
+    const here = at;
     if (block?.type === 'text' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, callId: '' });
+      items.push({ at: here, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'thinking' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, callId: '' });
+      items.push({ at: here, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'tool_call') {
       const name = String(block.name ?? 'tool');
       const count = Math.max(1, Number(block.count ?? 1) || 1);
+      at += count - 1;
       items.push({
-        index, part: 0, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
-        failed: isFailure(block.status) ? count : 0,
+        at: here, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
+        failed: isFailure(block.status) ? count : 0, open: isOpen(block.status) ? count : 0,
         callId: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
+        event: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
       });
     } else if (block?.type === 'tool_calls' && Array.isArray(block.tools)) {
-      block.tools.forEach((tool: any, part: number) => {
+      for (const tool of block.tools) {
         const name = String(tool?.name ?? 'tool');
         const count = Math.max(1, Number(tool?.count ?? 1) || 1);
-        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, callId: '' });
-      });
+        items.push({ at, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, open: isOpen(tool?.status) ? 1 : 0, callId: '', event: '' });
+        at += count;
+      }
+      continue;
     }
-  });
+    at += 1;
+  }
   return items;
 }
 
@@ -366,7 +390,7 @@ function bedOf(w: Weights, first: number, last: number, tick: string, label: str
 }
 
 const bedWords = (w: Weights) =>
-  [w.calls > 0 ? plural(w.calls, 'tool call', 'tool calls') : '', w.failed > 0 ? `${w.failed} failed` : '', w.thought > 0 ? 'thought' : '']
+  [w.calls > 0 ? plural(w.calls, 'tool call', 'tool calls') : '', w.failed > 0 ? `${group(w.failed)} failed` : '', w.thought > 0 ? 'thought' : '']
     .filter(Boolean).join(', ');
 
 /** How many turns share a bed, and every how many turns the depth is stamped, for a core of `n` turns. */
@@ -388,7 +412,7 @@ export function coreOf(weights: Weights[], whens: string[]): Bed[] {
     const crossed = Math.floor(last / step) * step;
     const tick = crossed > 0 && crossed >= first && crossed <= last ? String(crossed) : '';
     const what = bedWords(sum);
-    const name = first === last ? `Turn ${first + 1}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first + 1} to ${last + 1}`;
+    const name = first === last ? `Turn ${first}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first} to ${last}`;
     beds.push(bedOf(sum, first, last, tick, what ? `${name}: ${what}` : name));
   }
   const floor = (BED_FLOOR * beds.reduce((s, b) => s + b.weight, 0)) / Math.max(1, beds.length);
@@ -444,8 +468,151 @@ export function coreArt(beds: Bed[], thoughtLit: boolean): string[] {
   return layers;
 }
 
+/**
+ * What the head says of the matches: `match 3 of 7`, `7 matches` when it stands at none of them, `match` while
+ * only the row's own passage is known, `nearest passage` for a meaning's; '' when there are none.
+ */
+export function matchSaid({ moments, all, near }: Sought, at: number): string {
+  if (moments.length === 0) return '';
+  if (near && moments.every((m) => m.kind === 'passage')) return 'nearest passage';
+  if (!all) return 'match';
+  return at < 0 ? plural(moments.length, 'match', 'matches') : `match ${group(at + 1)} of ${group(moments.length)}`;
+}
+
+/** How thick a match's tick is, as a share of the core. */
+const TICK = 0.004;
+
+/**
+ * The ticks beside the core, painted as the core is (`coreArt`): one at the middle of every bed that holds a
+ * match, however many there are, in one element.
+ */
+export function tickArt(beds: readonly Bed[], moments: readonly Moment[]): string[] {
+  const turns = new Set(moments.map((m) => m.turn));
+  const ticks: [number, number][] = [];
+  for (const b of beds) {
+    let hit = false;
+    for (let t = b.first; t <= b.last && !hit; t++) hit = turns.has(t);
+    if (hit) { const from = Math.min(1 - TICK, Math.max(0, b.top + (b.span - TICK) / 2)); ticks.push([from, from + TICK]); }
+  }
+  const layers: string[] = [], each = ART_STOPS / 2;
+  for (let i = 0; i < ticks.length; i += each) {
+    const stops: string[] = [];
+    let at = 0;
+    for (const [from, to] of ticks.slice(i, i + each)) {
+      stops.push(`transparent ${at3(at)} ${at3(from)}`, `kept ${at3(from)} ${at3(to)}`);
+      at = to;
+    }
+    stops.push(`transparent ${at3(at)} 100%`);
+    layers.push(stops.join(', '));
+  }
+  return layers;
+}
+
+/** What a person pasted into a prompt, as Claude Code wraps it: the wrapper ends with the name it began with. */
+const PASTED = /<pasted_content([^>]*)>([\s\S]*?)<\/pasted_content\1>/g;
+/** Stand for a wrapper's two ends while the harness's own tags come off, so neither is read as the other's. */
+const OPENS = '\uE000', ENDS = '\uE001';
+
+/** A turn's prompt, told apart (`spokenIn`), and what was typed cut where something was pasted. */
+export interface Asked extends Spoken { parts: { text: string; pasted: boolean }[] }
+export function askedIn(turn: any): Asked {
+  const prompt = typeof turn?.prompt === 'string' ? turn.prompt : '';
+  const { typed, harness } = spokenIn(prompt.replace(PASTED, (_: string, _name: string, inside: string) => `${OPENS}${inside}${ENDS}`));
+  const parts = typed.split(ENDS).flatMap((run) => {
+    const [own, pasted = ''] = run.split(OPENS);
+    return [{ text: own!, pasted: false }, { text: pasted, pasted: true }];
+  });
+  // One piece is as it was written; round a paste the blank lines go.
+  if (parts.length === 2) return { typed, harness, parts: typed === '' ? [] : [parts[0]!] };
+  const kept = parts.map((part) => ({ ...part, text: part.text.replace(/^(?:[ \t]*\n)+|\s+$/g, '') })).filter((part) => part.text !== '');
+  return { typed: kept.map((part) => part.text).join('\n\n'), harness, parts: kept };
+}
+
+/** A command to the harness and nothing after it: nobody said anything to anyone. */
+const COMMAND = /^\/[\w:-]+$/;
+/**
+ * How many turns at the start nobody said anything in: a harness's note, a bare command, and no answer. The last turn
+ * is never one of them, so there is always a turn they come before.
+ */
+export function quietIn(asked: readonly Asked[], items: readonly (readonly Item[])[]): number {
+  const spoke = items.findIndex((all, i) => all.length > 0 || (asked[i]!.typed !== '' && !COMMAND.test(asked[i]!.typed.trim())));
+  return Math.max(0, spoke);
+}
+
+/** What a harness said that is longer than this is laid folded. */
+const TOLD = { lines: 3, chars: CUT_LINE } as const;
+
+interface Told { key: string; line: string; body: string; more: string; moment: string }
+/** What a harness said, as the reader lays it: its first line, or a notice's own summary, for when it is folded; `more` is how much there is, '' when it is shown whole. */
+function toldOf(body: string, key: string, moment: string): Told {
+  const lines = body.split('\n').length, summary = body.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
+  const more = lines > TOLD.lines ? `${lines} lines` : body.length > TOLD.chars ? `${compact(body.length)} characters` : '';
+  return { key, line: cutLine(summary.trim() || body.trim().split('\n')[0]!) || 'no output', body, more, moment };
+}
+
+/** The tags on a conversation, those that come with its project last, the first of these with what it says before them. */
+function wornBy(c: any): { name: string; said: string; given: boolean; lead: string }[] {
+  const of = (list: unknown): string[] => (Array.isArray(list) ? list.map(String) : []);
+  const given = of(c?.project_tags), tags = of(c?.tags), its = tags.filter((name) => given.includes(name));
+  return [...tags.filter((name) => !given.includes(name)), ...its].map((name) => ({
+    name, said: tagSaid(name), given: given.includes(name), lead: name === its[0] ? `from ${String(c?.project ?? '') || 'its project'}` : '',
+  }));
+}
+
+/** That server and whose it says the copy is (`came_from`), as `siftd show` says it. */
+function cameOf(c: any): string {
+  const { server, device } = c?.came_from ?? {};
+  return server ? `from ${server}, which says it is ${device}’s` : '';
+}
+
+/** Somebody has said which project it is in. Where that has no name here, this siftd gets some projects only, and is not to hear of that one. */
+const isSaid = (c: any): boolean => c?.project_by === 'said' || c?.project_by === 'place';
+/** Where a conversation is, as part of a sentence; `now` where that is new. */
+export const placeSaid = (c: any, now = ''): string =>
+  c?.project ? `in ${c.project}${now}` : isSaid(c) ? `in another project${now}, one that does not come here` : `in no project${now}`;
+
+/** By what its project is known (`project_by`, src/siftd/index/projects.py), in words, and whether that is a guess. */
+export function knownBy(c: any): { known: string; guess: boolean } {
+  if (!c?.project && !isSaid(c)) return { known: 'In no project that siftd knows of.', guess: false };
+  // The name goes before this, where there is one to say.
+  const from = c.project_from ?? {}, where = c.project ? '' : `It is ${placeSaid(c)}. `;
+  switch (c.project_by) {
+    case 'said': return { known: `${where}Somebody said so${from.conversation ? ' of the conversation that sent it' : ''}.`, guess: false };
+    case 'place': return { known: `${where}By a rule for ${from.folder ?? from.repository ?? 'its folder'}.`, guess: false };
+    case 'repository': return { known: 'By the repository it ran in.', guess: false };
+    case 'sender': return { known: 'A guess: the conversation that sent it is in it.', guess: true };
+    case 'files': return { known: 'A guess: most of the files it touched are in it.', guess: true };
+    case 'folder': return { known: 'A guess, by the folder it ran in.', guess: true };
+    default: return { known: 'A guess: nothing here says so for certain.', guess: true };
+  }
+}
+
+/**
+ * The matches that are on the page. siftd reads a prompt as the log has it, tags and all, so a word can match in the
+ * name of a tag (`stdout`), or in a command's message, and be nowhere in what the reader shows.
+ */
+export function inSight(sought: Sought, turns: readonly any[]): Sought {
+  if (sought.words.length === 0) return sought;
+  const hidden = (m: Moment): boolean => {
+    const turn = m.kind === 'asked' || m.kind === 'passage' ? turns[m.turn] : undefined;
+    if (!turn || String(turn.prompt_id ?? '') !== m.event) return false;
+    const { typed, harness } = askedIn(turn);
+    return typed !== turn.prompt && ![typed, ...harness].some((text) => found(text, sought.words).length > 0);
+  };
+  const moments = sought.moments.filter((m) => !hidden(m));
+  if (moments.length === sought.moments.length) return sought;
+  const best = moments.indexOf(sought.moments[sought.best]!);
+  return { ...sought, moments, best: best >= 0 || moments.length === 0 ? best : 0 };
+}
+
 export function toTranscript(c: any, h: Helpers) {
   const show = parseShow(h.show);
+  const sought: Sought = h.sought ?? { moments: [], words: [], best: -1, all: true, near: false };
+  const now = sought.moments[h.at ?? -1];
+  const matched = new Map(sought.moments.map((m) => [momentKey(m), m]));
+  const momentOf = (event: string, kind: Moment['kind']): Moment | undefined =>
+    (event === '' ? undefined : matched.get(`${event} ${kind}`) ?? (kind === 'asked' || kind === 'said' ? matched.get(`${event} passage`) : undefined));
+  const lit = (m: Moment | undefined) => (m === undefined ? '' : m === now ? 'now' : 'on');
   const all: any[] = Array.isArray(c?.turns) ? c.turns : [];
   const allItems = all.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
 
@@ -467,35 +634,71 @@ export function toTranscript(c: any, h: Helpers) {
     layer('failed', 'failed', show.failed),
   ];
 
-  const prompts = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : ''));
-  const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
-  const weights = allItems.map((items, i) => weighTurn(prompts[i]!, items, show));
+  const asked = all.map(askedIn);
+  const noted = (i: number): string[] => {
+    const { typed, harness } = asked[i]!, injected = all[i]?.injected;
+    if (typeof injected === 'string' && injected !== '') return [injected];
+    return harness.some((text) => text !== '') || typed !== '' ? harness.filter((text) => text !== '') : harness.slice(0, 1);
+  };
+  const quiet = quietIn(asked, allItems);
+  const inQuiet = asked.slice(0, quiet).flatMap(({ typed }, i) => (typed !== '' ? [typed.trim()] : noted(i).slice(0, 1).map((text) => toldOf(text, '', '').line)));
+  const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.zone) : ''; });
+  const weights = allItems.map((items, i) => weighTurn(asked[i]!.typed, items, show));
   const beds = coreOf(weights, whens);
+  if (sought.moments.length > 0) {
+    for (const b of beds) {
+      const n = sought.moments.filter((m) => m.turn >= b.first && m.turn <= b.last).length;
+      if (n > 0) b.label += `${b.label.includes(':') ? ', ' : ': '}${plural(n, 'match', 'matches')}`;
+    }
+  }
 
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
-    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; callId: string }[] = [];
-    let held: Item[] = [];
+    const events: { key: string; kind: string; family: string; name: string; body: string; parts: Part[]; count: number; failed: number; open: number; callId: string; moment: string; matches: number; match: string; laid: boolean }[] = [];
+    // What the layers hold back is one line, with a match cut out of it. A line opened by itself has what it holds laid
+    // under it, from its first thing to the end of its run.
+    let held: Item[] = [], laid = false;
+    const lay = (it: Item, under = '') => events.push({ key: `${under}t${index}-${it.at}`, kind: it.kind, family: it.family, name: it.name, body: it.body, parts: it.kind === 'said' ? partsOf(it.body) : [], count: it.count, failed: it.failed, open: it.open, callId: it.callId, moment: lit(momentOf(it.event, it.kind)), matches: 0, match: '', laid: false });
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
-      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '' });
+      const within = held.flatMap((it) => momentOf(it.event, it.kind) ?? []);
+      events.push({ key: `t${index}-${held[0]!.at}`, kind: 'fold', family: '', name: '', body: f.body, parts: [], count: f.count, failed: f.failed, open: f.open, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '', laid });
+      if (laid) for (const it of held) lay(it, 'in-');
       held = [];
+      laid = false;
     };
     for (const it of items) {
-      const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0));
-      if (!passes) { held.push(it); continue; }
+      const moment = momentOf(it.event, it.kind);
+      const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0)) || (moment !== undefined && moment === now && !laid);
+      if (!passes) {
+        if (!laid && show.lines.has(`t${index}-${it.at}`)) { flush(); laid = true; }
+        held.push(it);
+        continue;
+      }
       flush();
-      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId });
+      lay(it);
     }
     flush();
+
+    // The prompt as a match: the words are marked in the part they are in.
+    const { typed, parts } = asked[index]!, hit = lit(momentOf(String(turn?.prompt_id ?? ''), 'asked'));
+    const holds = (text: string) => hit !== '' && sought.words.length > 0 && found(text, sought.words).length > 0;
+    const said = noted(index);
+    const marked = holds(typed) || said.some(holds);
+    const typedLit = holds(typed) || (!marked && typed !== '') ? hit : '';
+    const apart = parts.some((part) => holds(part.text));
+    const told = said.map((text, k) => toldOf(text, `turn-${index}-told-${k}`, holds(text) || (!marked && typed === '' && k === 0) ? hit : ''));
 
     const w = weights[index]!;
     return {
       key: `turn-${index}`,
-      n: String(index + 1).padStart(2, '0'),
+      n: group(index).padStart(2, '0'),
       when: whens[index]!,
-      prompt: typeof turn?.prompt === 'string' ? unlinkLocal(turn.prompt) : '',
+      prompt: unlinkLocal(typed),
+      pieces: parts.some((part) => part.pasted) ? parts.map((part, k) => ({ key: `turn-${index}-asked-${k}`, text: unlinkLocal(part.text), pasted: part.pasted, moment: (apart ? holds(part.text) : k === 0) ? typedLit : '' })) : [],
+      told,
+      moment: typedLit,
       events,
       plug: bedOf(w, index, index, '', ''),
       calls: w.calls,
@@ -504,30 +707,38 @@ export function toTranscript(c: any, h: Helpers) {
   });
 
   const path = String(c?.workspace ?? '');
-  const firstPrompt = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : '')).find((p) => p.trim() !== '');
-  const opening = firstPrompt === undefined ? undefined : cleanOpening(firstPrompt);
-  const cleaned = opening === firstPrompt?.replace(/\s+/g, ' ').trim() ? firstPrompt : opening;
-  const firstLine = cleaned?.split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
-  const title = firstLine ? (firstLine.length > 140 ? `${firstLine.slice(0, 139)}…` : firstLine) : baseName(path);
   return {
     id: String(c?.id ?? ''),
-    title,
-    workspace: baseName(path),
+    title: h.title,
+    workspace: String(c?.project ?? ''),
     path,
+    folder: c?.project ? '' : folderSaid(path),
     model: String(c?.model ?? 'unknown'),
     via: h.via,
     viaName: h.viaName,
     by: h.by,
     ore: h.ore,
-    started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.offset),
+    started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.zone),
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
-    tags: Array.isArray(c?.tags) ? c.tags.map(String) : [],
+    ...knownBy(c),
+    came: cameOf(c),
+    tags: wornBy(c),
     turns,
+    quiet,
+    quietSaid: cutLine([...new Set(inQuiet)].join(' · ')),
     layers,
+    fails: allItems.flatMap((items, i) => (items.some((it) => it.kind === 'call' && it.failed > 0) ? [i] : [])),
     total: all.length,
     beds,
     perBed: coreScale(all.length).per,
     art: coreArt(beds, show.thought),
+    resume: typeof c?.resume === 'string' ? c.resume : '',
+    matches: sought.moments.map((m) => ({ key: momentKey(m), turn: m.turn, call: m.kind === 'call' ? m.event : '' })),
+    matchAt: now ? h.at! : -1,
+    matchSaid: matchSaid(sought, now ? h.at! : -1),
+    matchWords: sought.words.length === 0 ? '' : JSON.stringify(sought.words),
+    ticks: tickArt(beds, sought.moments),
+    unanswered: turns.flatMap((t) => t.events.filter((e) => e.open > 0 && e.callId !== '').map((e) => e.callId)),
   };
 }

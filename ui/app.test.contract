@@ -1,33 +1,81 @@
 size 1440x900
 
-test "everything is in the pan until a mesh stands"
+test "everything is in the pan until a filter stands"
   clock data
   expect text "kept" == "5"
   expect text "total" == "of 5"
   expect text "listing" == "in the pan"
   expect text "title-0" == "Review the sqlite migration before we merge it."
   expect tree has "slot"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
 
-test "a word is a mesh: typed, it fills the slot; Return stands it up"
+test "a word is a filter: typed, it fills the slot; Return stands it up"
   type "field" "sqlite"
   clock +200
   clock data
   expect text "kept" == "2"
-  expect text "slot-held" == "3"
+  expect text "slot-held" == "−3"
   type "field" key "Enter"
   clock data
   expect state draft == ""
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "3"
+  expect text "filter-1-held" == "−3"
   expect tree has "slot"
 
-test "a bay pulls out as a tray; its mesh turns over and lifts"
+test "what is typed together is shown as the filters it says, and Return stands them"
+  type "field" "in:siftd sqlite"
+  clock +200
+  clock data
+  expect text "kept" == "1"
+  expect text "draft-1-held" == "−3"
+  expect text "slot-held" == "−1"
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "1"
+  expect tree missing "draft-1"
+  expect text "filter-1-held" == "−3"
+  expect text "filter-2-held" == "−1"
+
+test "Return right after the last letter stands all of it, and the opposite of one that stands turns that one over"
+  at "/?m=ws%3Aportal"
+  clock data
+  type "field" "sqlite -in:Portal by:anthropic"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "1"
+  expect tree has "row-01A"
+  expect tree has "filter-3"
+  expect tree missing "filter-4"
+
+test "a picked suggestion takes the place of the filter the hand is on, and what is written before it stands too"
+  type "field" "$>1 port"
+  clock +200
+  clock data
+  type "field" key "Tab"
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "1"
+  expect tree has "row-01C"
+  expect tree has "filter-2"
+
+test "an empty pan says where words are looked for, and offers the filter whose lift lets something through"
+  at "/?m=ws%3Aportal%7Cmigration"
+  clock data
+  expect text "kept" == "0"
+  expect tree has "nothing-words"
+  tap "without-ws:portal"
+  clock data
+  expect text "kept" == "1"
+  expect tree missing "nothing"
+
+test "a bay pulls out as a tray; its filter turns over and lifts"
   at "/?m=ws%3Asiftd"
   clock data
   clock settle
   expect text "kept" == "2"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   clock settle
   expect text "tray-held" == "3 conversations"
@@ -36,20 +84,20 @@ test "a bay pulls out as a tray; its mesh turns over and lifts"
   clock settle
   expect text "kept" == "3"
   expect tree missing "tray"
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect text "kept" == "5"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
 
-test "what the pan is made of is a row of meshes: a service's mark sifts by it"
+test "what the pan is made of is a row of filters: a service's mark sifts by it"
   clock data
   clock settle
-  tap "share-via:claude_code"
+  tap "share-via:=claude_code"
   clock data
   clock settle
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "3"
-  tap "share-via:claude_code"
+  expect text "filter-1-held" == "−3"
+  tap "share-via:=claude_code"
   clock data
   expect text "kept" == "5"
 
@@ -57,16 +105,17 @@ test "Tab picks a suggestion and Return stands it up"
   type "field" "port"
   clock +200
   clock data
-  expect tree has "hint-ws:portal"
+  expect tree has "hint-ws:=portal"
   type "field" key "Tab"
   expect state hintAt == 0
   type "field" key "Enter"
   clock data
   expect state draft == ""
+  expect state stack == "ws:=portal"
   expect text "kept" == "2"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
-test "writing a mesh's opposite turns it over"
+test "writing a filter's opposite turns it over"
   at "/?m=ws%3Asiftd"
   clock data
   expect text "kept" == "2"
@@ -74,8 +123,8 @@ test "writing a mesh's opposite turns it over"
   type "field" key "Enter"
   clock data
   expect text "kept" == "3"
-  expect tree has "mesh-1"
-  expect tree missing "mesh-2"
+  expect tree has "filter-1"
+  expect tree missing "filter-2"
 
 test "Return on a control does not open a conversation"
   clock data
@@ -105,7 +154,7 @@ test "? opens the key from the well while the draft is empty, and is typed once 
   expect tree missing "legend"
   expect text "field" == "sq?"
 
-test "the hopper sits flush until a mesh stands, and then lifts them all"
+test "the hopper sits flush until a filter stands, and then lifts them all"
   clock data
   expect disabled "hopper"
   type "field" "sqlite"
@@ -116,7 +165,7 @@ test "the hopper sits flush until a mesh stands, and then lifts them all"
   tap "hopper"
   clock data
   expect text "kept" == "5"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
   expect disabled "hopper"
 
 test "the pan and the assay are in the bar on every route, and from a conversation the pan is the way back"
@@ -140,7 +189,7 @@ test "the pan and the assay are in the bar on every route, and from a conversati
   tap "face-assay"
   clock data
   clock settle
-  expect text "listing" == "the assay of the pan"
+  expect text "tally" == "the assay"
   expect tree has "face-pan"
   expect text "kept" == "2"
   tap "face-pan"
@@ -148,18 +197,18 @@ test "the pan and the assay are in the bar on every route, and from a conversati
   expect text "listing" == "in the pan"
   expect tree missing "assay-page"
 
-test "an empty ribbon says no mesh is standing, and a mesh takes its place"
+test "an empty ribbon says no filter is standing, and a filter takes its place"
   at "/assay"
   clock data
   clock settle
-  expect text "ribbon-empty" == "no mesh standing"
+  expect text "ribbon-empty" == "no filters"
   type "field" "sqlite"
   type "field" key "Enter"
   clock data
   expect tree missing "ribbon-empty"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
-test "standing a mesh up strikes it, turning it over strikes it again, and nothing waits for either"
+test "standing a filter up strikes it, turning it over strikes it again, and nothing waits for either"
   clock data
   expect state strikes == 0
   type "field" "sqlite"
@@ -169,12 +218,12 @@ test "standing a mesh up strikes it, turning it over strikes it again, and nothi
   expect state struck == "sqlite"
   expect text "kept" == "2"
   clock settle
-  tap "mesh-1-flip"
+  tap "filter-1-flip"
   clock data
   expect state strikes == 2
   expect state struck == "-sqlite"
   expect text "kept" == "3"
-  tap "mesh-1-flip"
+  tap "filter-1-flip"
   clock data
   expect state struck == "sqlite"
   tap "row-01A"
@@ -187,6 +236,19 @@ test "a sift that keeps nothing says so"
   expect text "kept" == "0"
   expect tree has "nothing"
 
+test "an archive with nothing in it says what fills it, and blames no filter"
+  at "/?m=migration"
+  clock data
+  expect tree missing "nothing"
+  request POST "/__fixture" {"n": 0, "none": true}
+  reload
+  clock data
+  clock settle
+  request POST "/__fixture" {"n": 0}
+  expect text "nothing-said" == "Nothing is kept here yet."
+  expect tree has "nothing-yet"
+  expect tree missing "nothing-words"
+
 test "a conversation opens inside the pan: the sift stays, the next kept is one step, and back returns"
   at "/?m=ws%3Aportal"
   clock data
@@ -195,17 +257,334 @@ test "a conversation opens inside the pan: the sift stays, the next kept is one 
   clock data
   clock settle
   expect text "reader-title" == "Draw the reading room for the portal."
-  expect text "reader-place" == "1 of 2 in the pan"
-  expect tree has "mesh-1"
+  expect text "reader-place" == "1 of 2"
+  expect tree has "filter-1"
   expect tree has "turn-0"
   tap "reader-next"
   clock data
-  expect text "reader-place" == "2 of 2 in the pan"
+  expect text "reader-place" == "2 of 2"
   tap "back"
   clock data
   clock settle
   expect text "kept" == "2"
   expect tree missing "reader"
+
+test "from words half remembered to where they were said: the reader opens at the match, and n and N step through the rest"
+  type "field" "follow"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  expect state turnAt == 1
+  expect tree has "core-ticks"
+  type "reader-scroll" key "n"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 3 of 4"
+  expect state turnAt == 2
+  tap "match-prev"
+  clock data
+  clock settle
+  expect text "match-said" == "match 2 of 4"
+  expect state turnAt == 1
+  tap "filter-1-lift"
+  clock data
+  expect tree missing "reader-match"
+  expect state turnAt == 1
+
+test "the turn on screen is the one you are at: a scroll says it when it rests, j and k go from it, and the address brings it back"
+  at "/c/01A"
+  clock data
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect state placeWord == ""
+  tap "reader-scroll" wheel 0 700
+  clock settle
+  expect state turnAt == 0
+  clock +200
+  expect state turnAt == 5
+  expect state placeWord == "5"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 6
+  clock +500
+  expect state placeWord == "6"
+  reload
+  clock data
+  clock settle
+  expect state turnAt == 6
+  expect tree has "turn-6"
+  tap "ref"
+  clock data
+  expect state given.line == "siftd show 01A --at-turn 6"
+  type "reader-scroll" key "k"
+  clock data
+  clock settle
+  expect state turnAt == 5
+  // A key straight after a scroll goes on from where the scroll ended.
+  tap "reader-scroll" wheel 0 700
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 12
+  request POST "/__long" {"on": false}
+
+test "End goes to the end of a conversation, whatever of it is laid, and Home to its start"
+  at "/c/01A"
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect tree missing "turn-29"
+  type "reader-scroll" key "End"
+  clock data
+  clock settle
+  expect state turnAt == 29
+  expect tree has "turn-29"
+  expect tree missing "turn-0"
+  clock +500
+  expect state placeWord == "29"
+  type "reader-scroll" key "Home"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect tree has "turn-0"
+  expect tree missing "turn-29"
+  // From the end too, j and k go from where it is.
+  type "reader-scroll" key "End"
+  clock data
+  clock settle
+  type "reader-scroll" key "k"
+  clock data
+  clock settle
+  expect state turnAt == 28
+  request POST "/__long" {"on": false}
+
+test "a search still opens at its match, and once you have gone from it a reload brings you back to where you were"
+  // Low enough that the three turns do not all fit: what fits is not scrolled, and stays at its match.
+  size 1440x640
+  at "/c/01A?m=follow"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  expect state placeWord == ""
+  reload
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  tap "reader-scroll" wheel 0 -3000
+  clock settle
+  clock +200
+  expect state turnAt == 0
+  expect state placeWord == "0"
+  reload
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect text "match-said" == "4 matches"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  expect state turnAt == 1
+
+test "an address that names a turn past the last stands at the last, and the keys go on from there"
+  at "/c/01A?t=99"
+  clock data
+  clock settle
+  expect state turnAt == 2
+  expect tree has "turn-2"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+
+test "a word looked for in an open conversation: Return gives the keys back to the page, and Escape in the field closes nothing"
+  at "/c/01A"
+  clock data
+  clock settle
+  type "field" "follow"
+  expect state typing == true
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect state typing == false
+  expect text "match-said" == "4 matches"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  type "field" "lamp"
+  type "field" key "Escape"
+  expect state draft == ""
+  expect state typing == true
+  type "field" key "Escape"
+  expect state typing == false
+  expect state openId == "01A"
+
+test "a command reads as it was typed; what the harness printed is said apart, folded when it is long"
+  at "/c/01C"
+  clock data
+  clock settle
+  expect text "reader-title" == "Draw the reading room for the portal."
+  expect text "turn-0-asked" == "/effort med"
+  expect tree has "turn-0-told-0-fold"
+  expect tree missing "turn-0-told-0"
+  tap "turn-0-told-0-fold"
+  expect tree has "turn-0-told-0"
+  tap "turn-0-told-0-fold"
+  expect tree missing "turn-0-told-0"
+
+test "a word in what the harness printed opens it there"
+  at "/c/01C?m=wick"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 1"
+  expect tree has "turn-0-told-0"
+  expect text "turn-0-asked" == "/effort med"
+
+test "a word that is only in the name of a harness's tag is nowhere on the page, so it is no match"
+  at "/c/01C?m=stdout"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect text "reader-title" == "Draw the reading room for the portal."
+  expect tree missing "match-said"
+
+test "a match inside a folded tool call says so, and going to it opens the call"
+  at "/c/01A?m=backup"
+  clock data
+  clock settle
+  expect text "match-said" == "match 3 of 5"
+  expect text "fold-match-t1-0" == "2 matches inside"
+  tap "match-next"
+  clock data
+  clock settle
+  expect text "match-said" == "match 4 of 5"
+  expect tree has "call-t1-0"
+  expect tree has "call-detail"
+
+test "from a file's name to where it was changed: it is offered as you type, its row says what was done, and it opens at the edit"
+  type "field" "file:mig"
+  clock +200
+  clock data
+  expect text "kept" == "5"
+  expect tree has "slot-nofile"
+  expect tree has "hint-file:migrate.py"
+  type "field" key "Tab"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect text "passage-01A" == "edited 1× · src/migrate.py"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 1"
+  expect state turnAt == 2
+  expect tree has "call-detail"
+  tap "call-file"
+  clock data
+  expect state stack == "file:migrate.py|file:src/migrate.py"
+  expect text "kept" == "1"
+
+test "from a conversation to who else worked on its file: +n others keeps them, and a press more lets go"
+  at "/c/01C"
+  clock data
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-files"
+  clock data
+  expect text "others-schema.sql" == "+1 other"
+  expect tree missing "others-room.svg"
+  tap "others-schema.sql"
+  clock data
+  expect text "kept" == "2"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  tap "others-schema.sql"
+  clock data
+  expect state stack == ""
+  expect text "kept" == "5"
+
+test "what a file filter holds is not all known: its tray says how many name no file, and no such file is said on its plate"
+  at "/?m=wrote%3Amigrate.py"
+  clock data
+  clock settle
+  tap "filter-1-look"
+  clock data
+  clock settle
+  expect text "tray-held" == "4 conversations"
+  expect text "tray-note" == "2 of them worked on files that are not recorded; some may have touched it."
+  type "field" "file:nothing.py"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "0"
+  expect tree has "filter-2-nofile"
+
+test "words list the newest first; BEST is a key, and the choice goes with the sift"
+  at "/?m=sqlite"
+  clock data
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  tap "order-best"
+  clock data
+  expect text "title-0" == "Does the sqlite cache survive a restart?"
+  tap "row-01D"
+  clock data
+  expect text "reader-place" == "1 of 2"
+
+test "a meaning lists the best first, unless the address says newest"
+  at "/?m=~sqlite&o=newest"
+  clock data
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  tap "order-best"
+  clock data
+  expect text "title-0" == "Does the sqlite cache survive a restart?"
+
+test "RESUME and REF copy the way back in, and say what they copied; a sub-agent has no RESUME"
+  at "/c/01A"
+  clock data
+  tap "resume"
+  clock data
+  expect state given.line == "cd /home/ada/code/siftd && claude --resume 01A"
+  expect tree has "given-line"
+  tap "ref"
+  clock data
+  expect state given.line == "siftd show 01A"
+  type "reader-scroll" key "r"
+  clock data
+  expect state given.line == "cd /home/ada/code/siftd && claude --resume 01A"
+  type "reader-scroll" key "Control+c"
+  clock data
+  expect state given.line == "cd /home/ada/code/siftd && claude --resume 01A"
+  type "reader-scroll" key "c"
+  clock data
+  expect state given.line == "siftd show 01A"
+  tap "reader-next"
+  clock data
+  expect text "reader-title" == "Rename the adapter interface."
+  expect tree has "ref"
+  expect tree missing "resume"
+  expect tree missing "given-line"
+
+// Only the refusal: a file that is saved lands in the folder of whoever runs this (`tests/auth.test.ts` saves one).
+test "EXPORT .MD asks siftd for the open conversation as a file, and says why when it was not saved"
+  at "/c/01A"
+  clock data
+  request POST "/__fault" {"file": "fail"}
+  tap "export"
+  clock data
+  expect text "given-said" == "not saved"
+  expect state given.line == "siftd answered 500 for /api/v1/conversations/01A"
+  request POST "/__fault" {"file": ""}
 
 test "a conversation is a sieve of its own: tools and thinking are folded until their layer passes"
   at "/c/01A"
@@ -228,6 +607,40 @@ test "a conversation is a sieve of its own: tools and thinking are folded until 
   expect tree has "fold-t0-0"
   expect tree missing "call-t0-1"
 
+test "a folded line opens itself and shuts again; WORDS ONLY shuts them all, and the next conversation opens with none"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "fold-t0-0"
+  clock data
+  expect tree has "call-in-t0-1"
+  expect tree has "thought-in-t0-0"
+  expect tree has "fold-t1-0"
+  expect tree missing "call-in-t1-0"
+  expect tree missing "call-t1-0"
+  tap "call-in-t0-1"
+  clock data
+  expect tree has "call-detail"
+  tap "fold-t1-0"
+  clock data
+  expect tree has "call-in-t1-0"
+  expect tree has "call-detail"
+  tap "fold-t0-0"
+  clock data
+  expect tree missing "call-in-t0-1"
+  expect tree missing "call-detail"
+  expect tree has "call-in-t1-0"
+  tap "layer-words"
+  clock data
+  expect tree missing "call-in-t1-0"
+  tap "fold-t0-0"
+  clock data
+  tap "layer-calls"
+  clock data
+  tap "reader-next"
+  clock data
+  expect state show == "calls"
+
 test "a conversation's core is the whole of it, a bed a turn, and a press on a bed goes to its turn"
   at "/c/01A"
   clock data
@@ -248,13 +661,13 @@ test "a conversation's core is the whole of it, a bed a turn, and a press on a b
   clock data
   expect state turnAt == 1
 
-test "a layer key latches while its layer passes, and one with nothing to pass sits flush"
+test "a layer key latches while its layer passes, and one with nothing to pass is not there"
   at "/c/01C"
   clock data
   clock settle
-  expect disabled "layer-failed"
-  expect disabled "layer-thought"
-  expect enabled "layer-calls"
+  expect tree missing "layer-failed"
+  expect tree missing "layer-thought"
+  expect tree missing "layer-words"
   tap "layer-calls"
   clock data
   expect state show == "calls"
@@ -264,19 +677,73 @@ test "a layer key latches while its layer passes, and one with nothing to pass s
   expect state show == ""
   expect tree missing "call-t0-0"
 
+test "the calls by kind are a row of their own, opened by a key; it stays open while a kind passes"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree missing "layer-ran"
+  tap "more"
+  expect tree has "layer-ran"
+  expect tree has "layer-edited"
+  tap "more"
+  expect tree missing "layer-ran"
+  tap "more"
+  tap "layer-read"
+  clock data
+  expect state show == "read"
+  expect tree missing "more"
+  expect tree has "call-t0-3"
+  tap "layer-words"
+  clock data
+  expect state show == ""
+  expect tree has "layer-ran"
+  tap "more"
+  expect tree missing "layer-ran"
+
+test "what nobody said at the start is one line, which opens; j and k count every turn; and what was pasted is said to be"
+  at "/c/01D"
+  clock data
+  request POST "/__quiet" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect text "core-total" == "3"
+  expect tree missing "turn-0"
+  expect tree missing "turn-1"
+  expect text "turn-2-asked-0" == "Does the sqlite cache survive a restart?"
+  expect text "turn-2-asked-1" == "Answer in a line."
+  tap "quiet"
+  expect tree has "turn-0"
+  expect text "turn-1-asked" == "/clear"
+  tap "quiet"
+  expect tree missing "turn-0"
+  // It opens at the first turn somebody spoke in, and no address or REF names that place.
+  expect state turnAt == 2
+  expect state placeWord == ""
+  expect state refLine == "siftd show 01D"
+  type "reader-scroll" key "k"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  expect tree has "turn-1"
+  request POST "/__quiet" {"on": false}
+
 test "a label sifts by itself"
   at "/c/01A"
   clock data
   clock settle
   tap "sift-review"
   clock data
-  expect tree has "mesh-1"
-  expect text "reader-place" == "1 of 1 in the pan"
+  expect state stack == "tag:=review"
+  expect tree has "filter-1"
+  expect text "reader-place" == "1 of 1"
 
 test "a label goes on and comes off"
   at "/c/01B"
   clock data
   clock settle
+  expect tree missing "label-field"
+  tap "label-open"
   type "label-field" "keep"
   type "label-field" key "Enter"
   clock data
@@ -445,6 +912,10 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   expect tree has "sidetrack-01B"
   expect tree has "swarm-bore"
   expect state papers == "files,related,swarm"
+  // The one pressed is the one in sight, so FILES, open but above the others, is gone to; pressed again it is put away.
+  tap "paper-files"
+  clock data
+  expect tree has "paper-files-open"
   tap "paper-files"
   clock data
   expect tree missing "paper-files-open"
@@ -527,11 +998,11 @@ test "a paper opened deep in a long log is laid as a sheet under the head; put a
   request POST "/__long" {"on": false}
 
 // X24: on a change of conversation the transcript goes to the turn the head names. The Reader's scroller is kept from
-// one conversation to the next, so it held the last one's place (back at turn 1 it stood at turn 18; a shorter log
+// one conversation to the next, so it held the last one's place (back at the first turn it stood at the 18th; a shorter log
 // opened at its foot). Each conversation lays a sentinel at the flow's top whose first report sets the transcript at
 // the head's turn, and stands an open paper above the transcript again. The grammar reads no boxes: the landing is
 // held here (the sentinel reported, the paper's sheet stood down), and the scroll measured in reports/xray-r4.md.
-test "a change of conversation lays the transcript where the head says: turn 1, its top, a paper above it"
+test "a change of conversation lays the transcript where the head says: the first turn, its top, a paper above it"
   at "/c/01A"
   clock data
   request POST "/__long" {"on": true}
@@ -653,100 +1124,119 @@ test "no style the views bind is refused on a narrow window: a conversation's co
   clock data
   expect state probed.refused == ""
 
-test "the assay weighs the pan, and its lines are meshes"
+test "the assay leads with the cost, and its names are filters"
   clock data
   clock settle
   tap "face-assay"
   clock data
   clock settle
-  expect text "listing" == "the assay of the pan"
-  expect tree has "assay-page"
-  expect tree has "hero-figure"
-  tap "flow-table"
-  tap "twin-harness:claude_code"
+  expect text "tally" == "the assay"
+  expect text "title-cost" == "What it cost"
+  expect text "hero-unit" == "at API prices"
+  tap "harnesses-claude_code"
   clock data
   expect text "kept" == "2"
-  expect tree has "mesh-1"
-
-test "the assay's basis switches every plate and caption together"
-  at "/assay"
+  expect tree has "filter-1"
+  tap "harnesses-claude_code"
   clock data
-  clock settle
-  expect text "plate-1-note" == "tokens above · dollars below"
-  tap "basis-cost"
-  clock data
-  expect state weigh == "cost"
-  expect text "plate-1-note" == "dollars above · tokens below"
-  expect text "plate-3-note" == "area cost · colour the lab"
-  clock +600
-  tap "basis-tokens"
-  clock data
-  expect text "plate-1-note" == "tokens above · dollars below"
-  expect text "plate-2-note" == "by tokens"
-
-test "a flow-table button applies its mesh"
-  at "/assay"
-  clock data
-  clock settle
-  tap "flow-table"
-  tap "twin-lab:openai"
+  expect text "kept" == "5"
+  expect tree missing "filter-1"
+  tap "models-gpt-6.2-astra"
   clock data
   expect text "kept" == "2"
-  expect tree has "mesh-1"
-  tap "twin-workspace:siftd"
+  tap "project-siftd"
   clock data
   expect text "kept" == "1"
-  expect tree has "mesh-2"
+  expect tree has "filter-2"
 
-test "the assay's plates have their tables and twins"
+test "what the assay counts by changes the whole page, and is kept"
   at "/assay"
   clock data
   clock settle
-  expect tree missing "kinds"
-  expect tree missing "flow-lists"
-  tap "plate-one-table"
-  expect tree has "kinds"
-  expect text "plate-one-table" == "close the table"
-  tap "flow-table"
-  expect tree has "stage-bill"
-  expect tree missing "notes"
-  tap "notes-toggle"
-  expect tree has "notes"
+  expect state countBy == "cost"
+  expect text "costliest-title" == "costliest conversations"
+  tap "count-tokens"
+  clock data
+  clock +600
+  expect text "title-cost" == "What it used"
+  expect text "hero-unit" == "tokens"
+  expect text "costliest-title" == "conversations with the most tokens"
+  tap "count-count"
+  clock data
+  expect text "title-cost" == "How many there were"
+  expect text "hero-figure" == "5"
+  reload
+  clock data
+  clock settle
+  expect state countBy == "count"
+  expect text "title-cost" == "How many there were"
+
+test "the assay's keys: the weeks, an hour, and the way to how the saving is worked out"
+  at "/assay"
+  clock data
+  clock settle
+  expect tree missing "weeks"
   tap "days-table"
   expect tree has "weeks"
+  expect text "days-table" == "close the weeks"
+  tap "hero-how"
+  expect tree has "sum"
   tap "hour-09"
   clock data
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
-test "the specimen card renders at its own address"
-  at "/assay/card?m=via%3Aclaude_code"
+test "an assay still waiting for the archive does not say that nothing is kept"
+  at "/assay"
+  clock data
+  request POST "/__fault" {"list": "hold"}
+  reload
+  expect tree has "pouring"
+  expect tree missing "nothing"
+  expect tree missing "hero-figure"
+  request POST "/__fault" {"list": ""}
+  clock data
+  clock settle
+  expect tree missing "pouring"
+  expect tree has "hero-figure"
+
+test "an assay with nothing kept says which filter to take away"
+  at "/assay?m=ws%3Aportal%7Cmigration"
+  clock data
+  clock settle
+  expect tree has "nothing"
+  expect tree missing "hero-figure"
+  expect tree missing "count-cost"
+  tap "without-ws:portal"
+  clock data
+  clock settle
+  expect tree has "hero-figure"
+  expect tree missing "nothing"
+
+test "the assay's card is one key away, and keeps its theme and its filters in its address"
+  at "/assay?m=via%3Aclaude_code"
+  clock data
+  clock settle
+  tap "card-open"
   clock data
   clock settle
   expect tree has "card"
-  expect text "card-weighed" == "2 conversations weighed"
+  expect state cardTheme == ""
+  tap "card-theme-night"
+  expect state cardTheme == "night"
+  tap "card-names"
+  expect state cardNames == true
+  expect state cardTheme == "night"
   tap "card-back"
   clock data
   expect tree has "assay-page"
   expect text "kept" == "2"
-
-test "a floor opens and closes in place"
-  at "/assay"
-  clock data
-  clock settle
-  tap "floor-open-siftd"
-  clock data
-  expect tree has "floor-sheet-siftd"
-  expect tree has "floor-sentence-siftd"
-  expect text "kept" == "5"
-  tap "floor-open-siftd"
-  expect tree missing "floor-sheet-siftd"
 
 test "a swarm folds and unfolds by key and by caret"
   clock data
   clock settle
   expect tree has "row-01B"
   expect text "swarm-01A" == "◆1"
-  expect text "threads" == "· 4 threads"
+  expect text "subagents" == "· 1 by a sub-agent"
   expect text "kept" == "5"
   type "field" key "ArrowDown"
   expect state sel == 0
@@ -760,7 +1250,7 @@ test "a swarm folds and unfolds by key and by caret"
   expect tree has "row-01B"
   type "field" key "ArrowDown"
   expect state sel == 1
-  expect text "said" == "Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
+  expect text "said" == "Survey the adapters. Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
   type "field" key "ArrowLeft"
   expect state sel == 0
   tap "fold-01A"
@@ -784,7 +1274,7 @@ test "is:subagent keeps the sub-agent under a held parent; its opposite keeps th
   expect text "kept" == "4"
   expect tree missing "row-01B"
   expect tree has "row-01A"
-  expect tree missing "threads"
+  expect tree missing "subagents"
 
 test "has:error keeps what had a failed tool call, and is suggested as you type"
   type "field" "has:"
@@ -796,14 +1286,14 @@ test "has:error keeps what had a failed tool call, and is suggested as you type"
   type "field" key "Enter"
   clock data
   expect text "kept" == "1"
-  expect text "mesh-1-held" == "4"
+  expect text "filter-1-held" == "−4"
   expect tree has "row-01A"
 
 test "a span of days, typed by hand, keeps those days inclusive"
   type "field" "on:2026-11-17..2026-11-19"
   clock +200
   clock data
-  expect text "slot-held" == "2"
+  expect text "slot-held" == "−2"
   type "field" key "Enter"
   clock data
   expect text "kept" == "3"
@@ -816,16 +1306,16 @@ test "a span of days, typed by hand, keeps those days inclusive"
   clock data
   expect tree has "slot-odd"
 
-test "a meaning mesh waits for Return, then keeps its matches"
+test "a meaning filter waits for Return, then keeps its matches"
   type "field" "~sqlite"
   clock +200
   clock data
   expect text "kept" == "5"
-  expect text "slot-value" == "Return to search by meaning"
+  expect text "slot-value" == "Return to\nsearch"
   type "field" key "Enter"
   clock data
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "3"
+  expect text "filter-1-held" == "−3"
   expect tree has "row-01A"
   expect tree has "row-01D"
   expect tree missing "row-01C"
@@ -838,12 +1328,12 @@ test "a narrow window is the same sift as a page"
   expect tree has "strip"
   expect tree missing "grains"
   expect tree has "field-strip"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   expect text "tray-held" == "3 conversations"
   tap "tray-shut"
   expect tree missing "tray"
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect text "kept" == "5"
 
@@ -856,19 +1346,45 @@ test "with reduced motion the same places are reached at once"
   type "field" key "Enter"
   clock data
   expect text "kept" == "2"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   expect text "tray-held" == "3 conversations"
   tap "tray-shut"
   tap "row-01A"
   clock data
-  expect text "reader-place" == "1 of 2 in the pan"
+  expect text "reader-place" == "1 of 2"
 
 test "a conversation that is not in the archive says so"
   at "/c/nope"
   clock data
   expect tree has "missing"
-  expect text "reader-title" == "Not in the archive"
+  expect text "reader-title" == "Not found"
+
+test "a link that names a conversation by another of its ids opens it, at its turn, and the address says its own"
+  at "/c/own-01A?t=1"
+  clock data
+  clock settle
+  expect tree missing "missing"
+  expect tree missing "opening"
+  expect text "reader-title" == "Review the sqlite migration before we merge it."
+  expect state openId == "01A"
+  expect state placeWord == "1"
+  expect state turnAt == 1
+
+test "a link that fits several conversations lists them, and a press opens the one that was meant"
+  at "/c/01"
+  clock data
+  expect tree has "several"
+  expect tree missing "missing"
+  expect text "reader-title" == "Which one?"
+  expect tree has "fit-01A"
+  expect tree has "fit-01E"
+  tap "fit-01C"
+  clock data
+  expect tree missing "several"
+  expect tree missing "opening"
+  expect state openId == "01C"
+  expect text "reader-title" == "Draw the reading room for the portal."
 
 test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
   at "/c/01E"
@@ -886,6 +1402,28 @@ test "an archive that does not answer is said in words, and can be tried again"
   expect tree has "unreachable"
   pass fetch "http://127.0.0.1"
   tap "retry"
+  clock data
+  expect text "kept" == "5"
+
+test "while siftd makes its first index the page says what it is waiting for, and fills by itself"
+  clock data
+  request POST "/__fault" {"list": "making"}
+  reload
+  clock data
+  clock settle
+  expect text "unreachable-head" == "siftd is reading your conversations."
+  expect tree missing "retry"
+  request POST "/__fault" {"list": "unmade"}
+  clock +5000
+  clock data
+  expect text "unreachable-head" == "siftd could not read your conversations."
+  request POST "/__fault" {"list": "behind"}
+  clock +20000
+  clock data
+  expect text "unreachable-head" == "This siftd is older than its index."
+  expect tree has "retry"
+  request POST "/__fault" {"list": ""}
+  clock +20000
   clock data
   expect text "kept" == "5"
 
@@ -934,7 +1472,7 @@ test "with reduced motion a sift lands in one step"
   expect state probed.trigger == "commit"
   expect state probed.awake == 0
 
-test "the arrangement gains the plate, and its decades are meshes"
+test "the arrangement gains the plate, and its decades are filters"
   clock data
   clock +1200
   tap "arrange-plate"
@@ -946,7 +1484,7 @@ test "the arrangement gains the plate, and its decades are meshes"
   tap "decade-$>10"
   clock data
   expect text "kept" == "1"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
 test "hovering the field rings the nearest grain and says it in a card; its row washes"
   clock data
@@ -967,7 +1505,7 @@ test "a drag on the field brushes a span of time into the draft; Return stands i
   expect tree has "slot-value"
   type "field" key "Enter"
   clock data
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
   expect state draft == ""
 
 test "sound is off until switched on, then a commit clacks and a lift lifts"
@@ -981,39 +1519,23 @@ test "sound is off until switched on, then a commit clacks and a lift lifts"
   clock data
   expect sound has "assets/sounds/stand.wav" gain 0.25
   clock settle
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect sound has "assets/sounds/lift.wav"
 
-// Escape on the assay closes the floor opened last before it does anything else, then the
-// one before it, then steps back to the pan. (That the focus lands on the closed floor's own
-// button is checked in a browser: a journey cannot read the focus.)
-test "Escape closes the floor opened last, then the next, then steps back to the pan"
+test "Escape on the assay steps back to the pan"
   at "/assay"
   clock data
   clock settle
-  tap "floor-open-siftd"
-  clock data
-  tap "floor-open-portal"
-  clock data
-  expect tree has "floor-sheet-siftd"
-  expect tree has "floor-sheet-portal"
-  type "basis-cost" key "Escape"
-  expect state floorsOpen == "siftd"
-  expect tree missing "floor-sheet-portal"
-  expect tree has "floor-sheet-siftd"
-  type "floor-open-portal" key "Escape"
-  expect state floorsOpen == ""
-  expect tree missing "floor-sheet-siftd"
-  expect tree has "assay-page"
-  type "floor-open-siftd" key "Escape"
+  type "count-cost" key "Escape"
   clock data
   expect tree missing "assay-page"
+  expect tree has "pan-head"
 
 test "the strip shows every share that fits whole"
   clock data
-  expect tree has "share-via:claude_code"
-  expect tree has "share-by:google"
+  expect tree has "share-via:=claude_code"
+  expect tree has "share-by:=google"
   expect tree missing "share-via-more"
 
 test "the strip's shares that do not fit whole are one +N"
@@ -1021,7 +1543,7 @@ test "the strip's shares that do not fit whole are one +N"
   at "/?m=-in%3Aqq%7C-tag%3Aqq%7C-via%3Aqq%7C-by%3Aqq%7C-model%3Aqq%7C-branch%3Aqq"
   clock data
   expect text "kept" == "5"
-  expect tree missing "share-via:claude_code"
+  expect tree missing "share-via:=claude_code"
   expect text "share-via-more" == "+3"
   expect text "share-by-more" == "+3"
 
@@ -1040,7 +1562,7 @@ test "a small catch is beads, and hovering its bay says where its grains would g
   type "field" key "Enter"
   clock data
   clock +1500
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1051,7 +1573,7 @@ test "a small catch is beads, and hovering its bay says where its grains would g
   tap "arrange-ws"
   clock data
   clock +1500
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1059,7 +1581,7 @@ test "a small catch is beads, and hovering its bay says where its grains would g
   tap "arrange-plate"
   clock data
   clock +1500
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1079,7 +1601,7 @@ test "focusing a bay's lift button from the keys shows the same arcs as hovering
   clock data
   clock +1500
   expect state ghost == -1
-  type "mesh-1-lift" key "Shift"
+  type "filter-1-lift" key "Shift"
   clock data
   expect state ghost == 0
   clock +100
@@ -1137,7 +1659,7 @@ test "a big bay is sediment under a dense horizon; its arcs are the same in ever
   expect state probed.jewels == 60
   expect state probed.bays == "0:strata:348"
   expect state probed.ghosts == ""
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1145,7 +1667,7 @@ test "a big bay is sediment under a dense horizon; its arcs are the same in ever
   tap "arrange-plate"
   clock data
   clock +2000
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1160,7 +1682,7 @@ test "a big bay is sediment under a dense horizon; its arcs are the same in ever
   clock data
   expect state probed.horizon == true
   expect state probed.jewels == 60
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   clock +2000
   tap "field-probe"
@@ -1193,7 +1715,7 @@ test "two big bays: the arcs split between the next bay and the pan, past the cl
   expect state probed.bays == "0:strata:1393,1:strata:40"
   expect state probed.horizon == false
   expect state probed.ghosts == ""
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1201,12 +1723,12 @@ test "two big bays: the arcs split between the next bay and the pan, past the cl
   tap "arrange-ws"
   clock data
   clock +2000
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
   expect state probed.ghosts == "pan:1085,bay1:308,edge:0"
-  tap "mesh-2" hover
+  tap "filter-2" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1214,7 +1736,7 @@ test "two big bays: the arcs split between the next bay and the pan, past the cl
   tap "arrange-plate"
   clock data
   clock +2000
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1239,6 +1761,308 @@ test "the stand-in is put back to its five rows"
   expect state probed.bays == ""
 
 
+test "every row of a big pan is reached by scroll and by key, and only the rows near the screen are in the page"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  clock settle
+  expect tree has "row-X00000"
+  expect tree missing "row-X03121"
+  type "field" key "End"
+  expect state sel == 4003
+  expect tree has "row-X03121"
+  expect tree missing "row-X00000"
+  type "field" key "ArrowUp"
+  expect state sel == 4002
+  type "field" key "Home"
+  expect state sel == 0
+  expect tree has "row-X00000"
+  expect tree missing "row-X03121"
+  type "field" key "PageDown"
+  expect state sel == 14
+  type "field" key "PageUp"
+  expect state sel == 0
+  type "field" key "Escape"
+  tap "list" wheel 0 40000
+  clock settle
+  expect tree has "row-X01901"
+  expect tree missing "row-X00000"
+  tap "list" wheel 0 400000
+  clock settle
+  expect tree has "row-X03121"
+
+test "the row with the focus stays in the page when the list is scrolled away, and the arrows go on from it"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  type "field" key "ArrowDown"
+  type "row-X00000" key "ArrowDown"
+  expect state sel == 1
+  tap "list" wheel 0 40000
+  clock settle
+  expect tree has "row-X01901"
+  expect tree missing "row-X00000"
+  type "row-X00960" key "ArrowDown"
+  expect state sel == 2
+  expect tree missing "row-X01901"
+
+test "a conversation opens with the side list at it, and closing it returns the pan to where it was"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  clock settle
+  tap "list" wheel 0 40000
+  clock settle
+  expect state listY == 39960
+  tap "row-X01660"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect tree has "row-X01660"
+  expect tree missing "row-X00000"
+  tap "back"
+  clock data
+  clock settle
+  expect tree missing "reader"
+  expect state sel == 1086
+  expect state listY == 39960
+  expect tree has "row-X01660"
+  expect tree missing "row-X00000"
+
+test "on a narrow window the keys reach the last row too"
+  size 390x844
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  clock settle
+  type "field" key "End"
+  expect state sel == 4003
+  expect tree has "row-X03121"
+  expect tree missing "row-X00000"
+
+test "on a server that several people push to, who: keeps one person's, and the help says so"
+  clock data
+  tap "help"
+  expect tree has "legend"
+  expect tree missing "legend-who"
+  tap "legend-shut"
+  expect tree missing "who-01A"
+  request POST "/__fixture" {"n": 0, "people": true}
+  reload
+  clock data
+  clock settle
+  tap "help"
+  expect tree has "legend-who"
+  tap "legend-shut"
+  type "field" "who:"
+  clock +200
+  clock data
+  expect tree has "hint-who:=ada"
+  expect tree has "hint-who:=bob"
+  type "field" "who:bo"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "2"
+  expect tree has "row-01C"
+  expect tree has "row-01D"
+  expect tree missing "row-01A"
+  tap "filter-1-look"
+  clock data
+  expect text "tray-held" == "3 conversations"
+  request POST "/__fixture" {"n": 0}
+
+test "a row says whose it is where the archive is of more than one person, and so does the conversation"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "people": true}
+  reload
+  clock data
+  clock settle
+  expect text "who-01A" == "ada"
+  expect text "who-01C" == "bob"
+  expect tree missing "who-01E"
+  tap "row-01C"
+  clock data
+  expect text "reader-who" == "bob"
+  request POST "/__fixture" {"n": 0}
+
+test "a project is the conversation's own: two of one folder are in two, one is in none, and a guess and the project's tags say so"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "projects": true}
+  reload
+  clock data
+  clock settle
+  tap "arrange-ws"
+  clock data
+  clock settle
+  type "field" "in:lamp"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect tree has "row-01D"
+  tap "filter-1-lift"
+  clock data
+  type "field" "-has:project"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect text "filter-1-value" == "no project"
+  tap "row-01E"
+  clock data
+  clock settle
+  expect text "reader-title" == "no project"
+  expect tree missing "reader-workspace"
+  expect text "reader-folder" == "/home/ada/code/archive"
+  request POST "/__fixture" {"n": 0}
+
+test "a tag that comes with the project says so, and comes off this conversation alone"
+  at "/c/01A"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "projects": true}
+  reload
+  clock data
+  clock settle
+  expect tree has "label-review"
+  expect tree has "label-client"
+  expect text "label-lead" == "from siftd"
+  tap "unlabel-client"
+  clock data
+  expect tree missing "label-client"
+  expect tree missing "label-lead"
+  expect tree has "label-review"
+  tap "label-open"
+  type "label-field" "client"
+  type "label-field" key "Enter"
+  clock data
+  expect text "label-lead" == "from siftd"
+  request POST "/__fixture" {"n": 0}
+
+test "conversations a machine launched alike are one row, which opens in place as a swarm does"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 20, "run": 24}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "49"
+  expect text "subagents" == "· 1 by a sub-agent"
+  expect text "swarm-R00" == "×24"
+  expect tree missing "row-R01"
+  tap "fold-R00"
+  clock data
+  expect tree has "row-R01"
+  expect tree has "row-R12"
+  tap "fold-R00"
+  clock data
+  expect tree missing "row-R01"
+  type "row-R00" key "ArrowRight"
+  clock data
+  expect tree has "row-R01"
+  type "row-R00" key "ArrowDown"
+  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 1. Claude Code, lab, 21 Nov. 2 of 24 in this batch. Return opens it."
+  type "row-R01" key "ArrowLeft"
+  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 0. Claude Code, lab, 21 Nov. A batch of 24 conversations, unfolded. Return opens it."
+  type "row-R00" key "ArrowLeft"
+  clock data
+  expect tree missing "row-R01"
+
+test "what siftd tagged as noise is set aside: counted, out of the list, and one press away; a search that matches some says so"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "5"
+  expect text "total" == "of 8"
+  expect text "aside-count" == "3"
+  expect tree missing "aside-more"
+  expect tree missing "row-N00"
+  type "field" "#warmup"
+  clock +200
+  clock data
+  expect text "kept" == "2"
+  type "field" ""
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  expect text "aside-more-count" == "+3"
+  expect tree missing "list-stale"
+  tap "aside-more"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+  expect tree has "row-N00"
+  expect tree missing "aside-more"
+  tap "aside"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  tap "hopper"
+  clock data
+  clock settle
+  tap "aside"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+  expect tree has "filter-1"
+  expect tree missing "filter-2"
+  tap "row-N00"
+  clock data
+  clock settle
+  expect text "reader-place" == "3 of 3"
+  tap "aside"
+  clock data
+  clock settle
+  expect text "reader-place" == "set aside"
+
+test "nothing in the pan but what is set aside: the page says so, and shows it"
+  at "/?m=model%3Ahaiku"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "0"
+  tap "nothing-aside-show"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+
+test "the assay says how many are set aside and of what kind, and each kind is a key that counts them"
+  at "/assay"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "5"
+  expect tree has "set-aside"
+  expect text "aside-tag:=siftd:unanswered" == "1 prompt no model answered"
+  tap "aside-tag:=siftd:warmup"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  expect tree has "hero-figure"
+  expect tree missing "set-aside"
+
+test "the stand-in is put back to its five conversations"
+  clock data
+  request POST "/__fixture" {"n": 0}
+  reload
+  clock data
+  expect text "kept" == "5"
+
 test "the atlas is a third face in the bar: it latches, the sheet stands under the ribbon, and Escape returns to the pan"
   clock data
   clock settle
@@ -1250,8 +2074,10 @@ test "the atlas is a third face in the bar: it latches, the sheet stands under t
   expect tree has "atlas-page"
   expect tree has "ribbon"
   expect tree missing "list"
-  expect text "atlas-kept" == "5"
-  expect text "atlas-sift" == "everything"
+  expect text "kept" == "5"
+  expect tree has "ribbon-empty"
+  expect tree has "atlas-cost"
+  expect tree missing "atlas-off"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
@@ -1263,12 +2089,27 @@ test "the atlas is a third face in the bar: it latches, the sheet stands under t
   expect tree has "list"
   expect tree missing "atlas-page"
 
+test "an atlas still waiting for the archive says so, and no figure of what is kept"
+  at "/atlas"
+  clock data
+  request POST "/__fault" {"list": "hold"}
+  reload
+  expect tree has "atlas-page"
+  expect tree has "atlas-waits"
+  expect tree missing "atlas-cost"
+  expect text "atlas-figure-2" == "1"
+  request POST "/__fault" {"list": ""}
+  clock data
+  clock settle
+  expect tree missing "atlas-waits"
+  expect tree has "atlas-cost"
+
 test "a conversation opened from the atlas keeps ATLAS latched, and Escape returns to the sheet"
   at "/atlas?m=ws%3Aportal"
   clock data
   clock settle
-  expect text "atlas-kept" == "2"
-  tap "mesh-1-look"
+  expect text "kept" == "2"
+  tap "filter-1-look"
   clock data
   clock settle
   expect tree has "tray"
@@ -1313,8 +2154,8 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect tree has "atlas-legend"
   expect tree has "gaz-0"
   expect tree has "gaz-2"
-  expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
-  expect text "atlas-clearing" == "a name's clearing: none here"
+  expect text "atlas-dial-kept" == "of the 10 nearest, 60% stay near"
+  expect text "atlas-clearing" == "under names: none"
   expect state probed.refused == ""
 
 test "a place has a card over the legend while its gazetteer row has attention, and its exemplars open the Reader"
@@ -1456,6 +2297,62 @@ test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel 
   clock +400
   expect state az == 1
 
+test "the dial draws the same conversations as knots or as dust: the names wait for the ground, an area goes by the map it was drawn on"
+  at "/atlas"
+  clock data
+  clock +500
+  expect text "atlas-dial-said" == "islands"
+  expect state turning == false
+  type "atlas-ground" key "j"
+  clock data
+  expect tree has "loupe-card"
+  tap "atlas-dial-knots"
+  clock data
+  expect text "atlas-dial-said" == "knots"
+  expect text "atlas-dial-kept" == "of the 10 nearest, 47% stay near"
+  expect state turning == true
+  clock +400
+  clock data
+  expect state turning == false
+  expect state atlas.dial.at == 1
+  expect tree missing "loupe-card"
+  expect state atlas.places.length == 3
+  expect state atlas.points == 5
+  type "atlas-dial" key "PageDown"
+  expect text "atlas-dial-said" == "islands"
+  type "atlas-dial" key "ArrowLeft"
+  expect text "atlas-dial-said" == "continents to islands"
+  type "atlas-dial" key "Home"
+  clock +400
+  clock data
+  expect text "atlas-dial-said" == "dust"
+  expect state atlas.dial.at == 0
+  tap "atlas-dial" drag 100 0 from 60 13 over 200 mouse
+  clock +400
+  clock data
+  expect text "atlas-dial-said" == "islands"
+  expect state turning == false
+  type "atlas-ground" key "]"
+  clock +400
+  clock data
+  expect text "atlas-dial-said" == "knots"
+  tap "atlas-claim"
+  tap "atlas-ground" drag 700 500 from 60 60 over 300 mouse
+  clock data
+  expect text "atlas-claim-kept" == "3"
+  type "atlas-ground" key "["
+  clock +400
+  clock data
+  expect tree missing "atlas-papers"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect tree has "filter-1"
+  expect text "kept" == "3"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
 test "a grain pressed on the sheet opens it, and Escape brings the sheet back exactly as it was left"
   at "/atlas"
   clock data
@@ -1464,7 +2361,7 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   clock +400
   expect state placeAt == 2
   expect state azdeep == true
-  tap "atlas-ground" drag 1 0 from 528 380 mouse
+  tap "atlas-ground" drag 1 0 from 528 344 mouse
   clock data
   clock settle
   expect state reading == true
@@ -1478,22 +2375,89 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   expect state placeAt == 2
   expect tree has "atlas-grains"
 
-test "a place's name writes its mesh into the draft, and Return stands it: the sift keeps that place"
+test "a place's name filters by it at once, as any name does, and again takes it off; Space in the list of places does the same"
   at "/atlas"
   clock data
   clock +500
   tap "atlas-name-2"
   clock data
-  expect state draft == "atlas:c2@24b0cd"
-  type "field" key "Enter"
+  expect state draft == ""
+  expect state stack == "atlas:c2@24b0cd"
+  tap "atlas-name-2"
+  clock data
+  expect state stack == ""
+  type "gaz-2" key " "
   clock data
   clock settle
   expect state stack == "atlas:c2@24b0cd"
   expect text "kept" == "1"
-  expect text "atlas-sift" == "in archive"
+  expect tree has "filter-1"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
+
+// The days (lib/atlas/time.ts). The stand-in's five began one a day, 16 to 20 November; a day on the strip is 189 px.
+test "a drag across the days writes them as a filter, a drag on the span slides it, and Return adds it"
+  at "/atlas"
+  clock data
+  clock +500
+  expect text "kept" == "5"
+  tap "atlas-strip" drag 300 0 from 30 30 over 300 mouse
+  clock data
+  expect text "field" == "on:2026-11-16..2026-11-17"
+  expect text "kept" == "2"
+  tap "atlas-strip" drag 200 0 from 240 30 over 300 mouse
+  clock data
+  expect text "field" == "on:2026-11-17..2026-11-18"
+  type "atlas-strip" key "ArrowRight"
+  clock +10
+  clock data
+  expect text "field" == "on:2026-11-18..2026-11-19"
+  expect state stack == ""
+  type "atlas-strip" key "Enter"
+  clock data
+  expect state stack == "on:2026-11-18..2026-11-19"
+  expect state draft == ""
+  expect text "kept" == "2"
+
+test "a span that stands is moved where it stands, in one step; the other filters stay"
+  at "/atlas?m=ws%3Asiftd%7Con%3A2026-11-19..2026-11-20"
+  clock data
+  clock +500
+  expect text "kept" == "2"
+  tap "atlas-strip" drag -188 0 from 760 30 over 300 mouse
+  clock data
+  expect state stack == "ws:siftd|on:2026-11-18..2026-11-19"
+  expect state draft == ""
+  expect text "kept" == "1"
+
+test "Play fills the map and then keeps everything again; pressed once more, or Escape, it stops where it is"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-play"
+  clock +8000
+  clock data
+  expect state tmode == "play"
+  expect state atime.done == false
+  expect state atime.count == 2
+  tap "atlas-play"
+  clock data
+  expect state tmode == ""
+  expect text "kept" == "2"
+  expect text "field" == "on:2026-11-16..2026-11-17"
+  tap "atlas-play"
+  clock +20000
+  clock data
+  expect state tmode == ""
+  expect state draft == ""
+  expect text "kept" == "5"
+  tap "atlas-play"
+  clock +5000
+  type "atlas-strip" key "Escape"
+  clock data
+  expect state tmode == ""
+  expect tree has "atlas-page"
 
 test "a claim staked across the sheet writes its polygon into the draft, shows its papers, and Return stands it"
   at "/atlas"
@@ -1556,6 +2520,188 @@ test "with nothing surveyed the sheet is its neatline and the empty pan, and say
   clock settle
   expect tree has "atlas-empty"
   expect tree missing "atlas-grains"
-  expect text "atlas-said" == "Nothing is surveyed:"
-  expect text "atlas-hint" == "siftd embed"
+  expect text "atlas-said" == "There is no map yet:"
+  expect text "atlas-hint" == "siftd rebuild"
   request POST "/__index" {"on": true}
+
+test "the list's head says how it is ordered: in words where there is one way, and with keys where there is a choice"
+  size 1440x900
+  clock data
+  clock settle
+  expect tree has "list-names"
+  expect text "ordered" == "newest first"
+  expect tree missing "order-best"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect tree missing "ordered"
+  expect tree has "order-best"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree missing "list-names"
+
+test "a filter put on or taken off is a step: Back and Forward come as an address, and the page is what it says, on every page"
+  size 1440x900
+  at "/?m=ws%3Aportal"
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect state stack == "ws:portal|sqlite"
+  type "page" "/?m=ws:portal"
+  clock data
+  expect state stack == "ws:portal"
+  expect text "kept" == "2"
+  expect tree missing "filter-2"
+  type "page" "/?m=ws:portal%7Csqlite"
+  clock data
+  expect text "kept" == "1"
+  // What is being written is no filter yet, and Back leaves it.
+  type "field" "lamp"
+  type "page" "/"
+  clock data
+  expect state stack == ""
+  expect state draft == "lamp"
+  type "field" key "Escape"
+  tap "face-assay"
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  type "page" "/assay"
+  clock data
+  expect state weighing == true
+  expect state stack == ""
+  expect text "kept" == "5"
+  type "page" "/"
+  clock data
+  expect state weighing == false
+
+test "a filter put on in a conversation and undone leaves it open where it was read; the way back from it is as it was"
+  size 1440x900
+  at "/?m=ws%3Asiftd"
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  type "field" "by:anthropic"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect state turnAt == 1
+  type "page" "/c/01A?m=ws:siftd"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state stack == "ws:siftd"
+  expect state turnAt == 1
+  clock +500
+  expect state placeWord == "1"
+  type "field" "by:anthropic"
+  type "field" key "Enter"
+  clock data
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state reading == false
+  expect state stack == "ws:siftd|by:anthropic"
+  type "page" "/c/01A?m=ws:siftd%7Cby:anthropic"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  type "page" "/?m=ws:siftd"
+  clock data
+  expect state reading == false
+  expect text "kept" == "2"
+
+test "the box has the focus as the page opens, and / is still a key there until something is written"
+  size 1440x900
+  clock data
+  expect state typing == true
+  type "field" key "/"
+  expect state draft == ""
+  // Asked for by its key it is a box like any other, and a slash is a letter.
+  type "field" key "/"
+  expect state draft == "/"
+  type "field" key "Escape"
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state typing == true
+  type "field" key "/"
+  expect state draft == ""
+
+test "a meaning being written has no count, and nothing set aside is offered for it"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  type "field" "~sql"
+  clock +200
+  clock data
+  expect text "slot-held" == ""
+  expect tree missing "aside-more"
+  type "field" "s"
+  clock +200
+  clock data
+  expect text "slot-held" == ""
+  expect tree missing "aside-more"
+  type "field" "sqlite"
+  clock +200
+  clock data
+  expect text "slot-held" == "−3"
+  expect text "aside-more-count" == "+3"
+  request POST "/__fixture" {"n": 0}
+
+test "an empty pan offers the way out as keys: clear what is written, remove the one that lets some through, remove them all"
+  size 1440x900
+  at "/?m=ws%3Aportal%7Cis%3Asubagent"
+  clock data
+  expect text "kept" == "0"
+  expect tree missing "list-names"
+  type "field" "zzzxqv"
+  clock +200
+  clock data
+  expect tree has "nothing-clear"
+  tap "nothing-clear"
+  clock data
+  expect state draft == ""
+  expect tree missing "nothing-clear"
+  tap "nothing-all"
+  clock data
+  expect state stack == ""
+  expect text "kept" == "5"
+  expect tree missing "nothing"
+
+test "a search not settled yet does not say that all that is set aside matches it"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  request POST "/__fault" {"search": "hold"}
+  reload
+  clock data
+  clock settle
+  type "field" "sqlite"
+  clock +400
+  expect text "slot-waits" == "searching"
+  expect tree missing "aside-more"
+  // The rows are the last answer's, and say so.
+  expect tree has "row-01A"
+  expect text "list-stale" == "searching: these are the rows from before"
+  expect tree missing "ordered"
+  request POST "/__fault" {"search": ""}
+  clock data
+  clock settle
+  expect text "aside-more-count" == "+3"

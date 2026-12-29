@@ -1,6 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { getJson } from './corpus';
+import { getJson } from './http';
 import { conversationBase } from './reader';
+import { fileToken } from './touched';
 
 type FilesView = Result<'files'>;
 
@@ -34,7 +35,7 @@ export function stripOf(turns: number[], total: number): string {
 const whole = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
-/** The route's answer, field by field. `others` counts the shared conversations that name the path (the wire lists at most five paths each). */
+/** The route's answer, field by field: what was changed first, then what was only read, each as the route has them, by path. */
 export function filesOf(body: any, total = 0): FilesView {
   const shared = list(body?.shared).map((s) => ({
     id: String(s?.id ?? ''),
@@ -55,14 +56,16 @@ export function filesOf(body: any, total = 0): FilesView {
       edits: whole(f?.ops?.e),
       writes: whole(f?.ops?.w),
       turns,
-      others: shared.filter((s) => s.paths.includes(path)).length,
+      others: whole(f?.others),
+      token: fileToken(path),
       strip: stripOf(turns, Math.max(total, 1 + Math.max(-1, ...turns))),
     };
   });
+  const changed = (f: { edits: number; writes: number }) => f.edits + f.writes > 0;
   const coverage = body?.coverage ?? {};
   const sharing = typeof body?.shared_status === 'string' ? body.shared_status : '';
   return {
-    status: 'ready', files, shared, sharing, recorded: coverage.recorded !== false,
+    status: 'ready', files: [...files.filter(changed), ...files.filter((f) => !changed(f))], shared, sharing, recorded: coverage.recorded !== false,
     note: typeof coverage.note === 'string' ? coverage.note : '',
     shellCommands: whole(coverage.shell_commands),
     unnamedFileCalls: whole(coverage.unnamed_file_calls),

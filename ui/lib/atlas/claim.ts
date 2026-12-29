@@ -4,7 +4,7 @@ import { dollars } from '../format';
 import type { Targets } from '../field/store';
 import { HELD } from '../field/store';
 import type { AtlasData } from './data';
-import { CLAIM_MAX, claimToken, inPolygon } from './mesh';
+import { CLAIM_MAX, claimPull, claimToken, inPolygon } from './filter';
 import { simplify } from './relief';
 import { corpusOf } from './sheet';
 
@@ -74,7 +74,7 @@ export function papersOf(poly: readonly number[], a: AtlasData, t: Targets | und
   }
   const from = square(x0, y0), to = square(x1, y1);
   return {
-    token: claimToken(poly, a.survey),
+    token: claimToken(poly, a.survey, claimPull(a)),
     count, kept,
     cost: priced > 0 ? dollars(cost) : '–',
     squares: from === to ? from : `${from} to ${to}`,

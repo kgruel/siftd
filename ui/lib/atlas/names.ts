@@ -1,5 +1,5 @@
+import { group } from '../format';
 import { monoWidth, sansWidth, stampWidth } from '../type';
-import { isPreamble } from '../opening';
 import type { Grid as HitGrid } from '../field/grid';
 import { COLLAR, toPxX, toPxY, type View } from './view';
 
@@ -13,7 +13,7 @@ export const BIG = 5, BIG_PX = 22, BIG_TRACK = 4, BIG_TERM_PX = 15, BIG_TERM_LIN
 export const TITLE_PX = 12, TITLE_LINE = 15, TITLE_MAX = 230;
 /** Titles print zoomed in past this, at most TITLES of them; a title that is a bare command (`/clear`) or a word or two is not one. */
 export const TITLE_ZOOM = 3, TITLES = 6;
-export const titled = (s: string): boolean => { const t = s.trim(); return t.length >= 12 && !t.startsWith('/') && t.split(/\s+/).length >= 3 && !isPreamble(t); };
+export const titled = (s: string): boolean => { const t = s.trim(); return t.length >= 12 && !t.startsWith('/') && t.split(/\s+/).length >= 3; };
 /** The sheet's keys stand in its lower left corner (atlas.contract `atlas-keys`): no name prints over them (px, from the box's corner). */
 export const KEYS_BOX = { left: 28, bottom: 28, w: 200, h: 26 } as const;
 /** A name's reach: within OUTSIDE px of its place's outer contour, its leader at most LEADER_MAX px; the gaps tried are GAP apart. */
@@ -23,9 +23,9 @@ export const KNOCK = 2, LEAD_FROM = 4, LEAD_MIN = 6;
 /** A term line longer than this (characters, its figure included) wraps to a second line. */
 export const TERM_MAX = 28;
 /** The widest figure a place's name can read: kept of size with all of it kept (`663/663`), the room every name keeps. */
-export const figureRoom = (size: number): string => `${size}/${size}`;
+export const figureRoom = (size: number): string => `${group(size)}/${group(size)}`;
 /** The figure a name reads: its size, or under a standing sift or a draft what it keeps of it (`43/663`). */
-export const figureOf = (kept: number, size: number, sifted: boolean): string => (sifted ? `${kept}/${size}` : String(size));
+export const figureOf = (kept: number, size: number, sifted: boolean): string => (sifted ? `${group(kept)}/${group(size)}` : group(size));
 
 /**
  * A clearing hides at most this many grains: those within the largest a grain is drawn of its box, every grain the

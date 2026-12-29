@@ -1,0 +1,201 @@
+size 1440x900
+
+// A session and the agents it sent: the way down, the way up, and back to where one was (README, "A conversation").
+// `/__kin` gives 01A two more sub-agents, a call that sent one of them, and one whose agent is not recorded.
+
+test "the way down to an agent is in the call that sent it, the way up in its head, and the session stands as it was left"
+  request POST "/__kin" {"on": true}
+  reload
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree missing "reader-sender"
+  tap "more"
+  tap "layer-delegated"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  tap "call-t2-2"
+  clock data
+  expect tree has "call-input"
+  expect tree missing "call-agent"
+  tap "call-t2-1"
+  clock data
+  clock settle
+  tap "call-agent"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  expect state turnAt == 0
+  expect tree missing "call-detail"
+  expect tree has "reader-sender"
+  // Its reply has a table in it (README, "A conversation"): rows and cells, not the lines it is written in.
+  expect text "table-t0-3-p1" == "pagewhat is said of it`guide.md`staleindex.md**sound**, whatever K01 says"
+  // The browser's Back asks for the same address by the same way; the grammar has no step for it on this page.
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state turnAt == 2
+  expect tree has "call-agent"
+  expect tree missing "reader-sender"
+  tap "call-agent"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state reading == false
+  tap "row-01A"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state turnAt == 0
+  expect tree missing "call-detail"
+
+test "back from an agent, a session is at the turn its address names, with the line opened there open and no other's"
+  request POST "/__kin" {"on": true}
+  reload
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock +500
+  expect state placeWord == "2"
+  tap "fold-t2-0"
+  clock data
+  tap "call-in-t2-1"
+  clock data
+  clock settle
+  tap "call-agent"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  expect state placeWord == ""
+  expect state show == ""
+  tap "fold-t0-0"
+  clock data
+  expect state show == "t0-0"
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state turnAt == 2
+  expect state show == "t2-0"
+  clock +500
+  expect state placeWord == "2"
+  expect tree has "call-agent"
+
+test "a swarm's paper sums what it sent, and its rows go by time, by cost or by failed calls"
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-swarm"
+  clock data
+  expect text "swarm-sums" == "3.8M tokens · $8.40 · 1 had a failed call"
+  expect text "sidetrack-at-0" == "Survey the adapters"
+  tap "swarm-by-cost"
+  expect text "sidetrack-at-0" == "critic"
+  expect text "sidetrack-at-1" == "find:docs"
+  expect text "sidetrack-at-2" == "Survey the adapters"
+  tap "swarm-by-failures"
+  expect text "sidetrack-at-0" == "find:docs"
+  expect text "sidetrack-at-1" == "Survey the adapters"
+  tap "swarm-by-time"
+  expect text "sidetrack-at-0" == "Survey the adapters"
+  tap "sidetrack-K01"
+  clock data
+  clock settle
+  expect state openId == "K01"
+  expect tree has "reader-sender"
+
+test "a layer goes on to the next conversation, and the one come back to has those it was left with, so it stands where it was"
+  at "/c/01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-swarm"
+  clock data
+  tap "sidetrack-K01"
+  clock data
+  clock settle
+  expect state show == ""
+  tap "layer-failed"
+  clock data
+  clock settle
+  expect state show == "failed"
+  // It goes to the first turn that has one.
+  expect state goal == "fail-0 0"
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state show == ""
+
+test "a narrow window has the three papers behind one key in the reader's head, over the conversation they were opened in alone"
+  size 700x900
+  at "/c/01A"
+  expect tree missing "xray-key"
+  expect tree missing "paper-files"
+  tap "more"
+  expect tree has "ref"
+  expect tree has "paper-files"
+  expect tree has "paper-related"
+  tap "paper-swarm"
+  clock data
+  expect tree has "paper-swarm-open"
+  expect tree missing "swarm-bore"
+  tap "swarm-by-cost"
+  expect text "sidetrack-at-0" == "critic"
+  tap "sidetrack-K02"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  expect state tucked == true
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state tucked == false
+  expect text "sidetrack-at-0" == "critic"
+  tap "paper-swarm"
+  clock data
+  expect tree missing "paper-swarm-open"
+  // The log itself stays with the wide window.
+  type "reader-scroll" key "x"
+  clock data
+  expect tree missing "xray"
+
+test "a swarm of many is laid as it is scrolled to, and put in order whole"
+  request POST "/__kin" {"on": true, "more": 90}
+  reload
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-swarm"
+  clock data
+  clock settle
+  expect tree has "sidetrack-at-59"
+  expect tree missing "sidetrack-at-60"
+  tap "swarm-by-failures"
+  expect text "sidetrack-at-0" == "find:docs"
+  tap "swarm-by-time"
+  tap "papers-inline" wheel 0 1500
+  clock settle
+  expect tree has "sidetrack-at-60"
+
+test "the stand-in is put back to its own swarm"
+  request POST "/__kin" {"on": false}
+  reload
+  clock data
+  expect tree missing "row-K01"

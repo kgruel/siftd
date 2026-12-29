@@ -10,7 +10,8 @@ things, and both are what the browser says, not the page:
 - by which name it found the server. Whoever owns a name can point it at
   127.0.0.1 ("DNS rebinding"), and to the browser this server is then their own
   site, whose answers their page may read.
-- whose page sent it, when it changes something.
+- whose page sent it, when it changes something, or when that page loads the
+  answer into itself. A link to siftd still opens.
 
 This is no sign-in: a program that is not a browser says what it likes, and is
 answered as before.
@@ -67,6 +68,17 @@ def _is_own_page(host: str, headers: Mapping[str, str]) -> bool:
     return origin is None or origin.partition("://")[2].lower() == host.lower()
 
 
+def _is_part_of_another_page(headers: Mapping[str, str]) -> bool:
+    """Whether another site's page loads this for itself: a picture, a script, a frame, a ``fetch``.
+
+    The browser keeps the answer from that page, but making it can cost much,
+    and one page can ask for it many times over. A link that a person follows is
+    a ``document`` of its own. A browser that says neither, as over plain http,
+    is not told apart here.
+    """
+    return headers.get("sec-fetch-site") in ("cross-site", "same-site") and headers.get("sec-fetch-dest") != "document"
+
+
 def refusal(method: str, headers: Mapping[str, str], names: Collection[str] | None) -> str | None:
     """Why a request is not answered, or None when it is.
 
@@ -80,10 +92,13 @@ def refusal(method: str, headers: Mapping[str, str], names: Collection[str] | No
             return "this siftd serve has no sign-in, so it answers only to names it knows, and this request gives none"
         if not _is_ours(name, names):
             return (
-                f"this siftd serve has no sign-in, so it answers only to names it knows, and {name[:253]!r} is not one. "
+                "this siftd serve has no sign-in, so it answers only to names it knows, "
+                f"and {name[:253]!r} is not one. "
                 "If that is a name of this server, put it into hosts under [serve] in the config.toml on its machine, "
                 f'as in hosts = ["{name[:253]}"], and start it again'
             )
+    if _is_part_of_another_page(headers):
+        return "this siftd serve has no sign-in, so a page of another site may link to it and load nothing of it"
     if method not in _READS and not _is_own_page(host, headers):
         return (
             "this siftd serve has no sign-in, so a page of another site may change nothing on it. "

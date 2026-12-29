@@ -36,6 +36,23 @@ require_command() {
     fi
 }
 
+# Local SQLite tests spend most of their time waiting for the disk. Use a
+# private tmpfs directory per run, not a shared pytest root. The base lane
+# takes <400 MiB; leave headroom, and skip noexec mounts (tests run scripts).
+# A caller's TMPDIR, CI and hosts without suitable shared memory use disk as usual.
+run_pytest() (
+    local free options scratch
+    if [[ -z ${TMPDIR:-} && -z ${CI:-} && -d /dev/shm ]] &&
+        read -r free options < <(findmnt -bn -M /dev/shm -t tmpfs -o AVAIL,OPTIONS 2>/dev/null) &&
+        [[ $free =~ ^[0-9]+$ && $free -ge 1073741824 && ,$options, != *,noexec,* ]] &&
+        scratch=$(mktemp -d /dev/shm/siftd-XXXXXXXX 2>/dev/null); then
+        trap 'rm -rf -- "$scratch"' EXIT
+        export TMPDIR="$scratch"
+        set -- --maxprocesses=4 -o tmp_path_retention_policy=none "$@"
+    fi
+    uv run pytest "$@"
+)
+
 # Run a pytest lane with optional dependency extras.
 # Usage: pytest_lane <extras> <marker-expression> <verbose> <label> [pytest args...]
 # extras is a space-separated list and may be empty; marker-expression may be empty.
@@ -66,19 +83,17 @@ pytest_lane() {
     pytest_args+=("$@")
 
     if [ "$verbose" -eq 1 ]; then
-        uv run pytest "${pytest_args[@]}" -v --tb=short
+        run_pytest "${pytest_args[@]}" -v --tb=short
         return
     fi
 
     log_info "Running $label tests..."
     local output status
-    set +e
-    output=$(uv run pytest "${pytest_args[@]}" -q --tb=line 2>&1)
-    status=$?
-    set -e
-    if [ "$status" -ne 0 ]; then
-        echo "$output"
+    if output=$(run_pytest "${pytest_args[@]}" -q --tb=short 2>&1); then
+        printf '%s\n' "$output" | tail -1
+    else
+        status=$?
+        printf '%s\n' "$output" >&2
         return "$status"
     fi
-    echo "$output" | tail -1
 }

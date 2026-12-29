@@ -4,6 +4,7 @@ import { xOf } from './clock';
 import { eachIn } from './grid';
 import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '../table';
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
+import { group } from '../format';
 import { rgba, type Paint } from './palette';
 import { stampWidth } from '../type';
 import { STAMP, STAMP_PX, STAMP_TRACK, stampText } from '../plates/ink';
@@ -27,7 +28,7 @@ export const captionW = (s: string) => stampWidth(s);
 
 /**
  * A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and
- * whose it is (-1 the pan; a bay's mesh index; -4 the new-strata zone's capped pile, -10 - box a
+ * whose it is (-1 the pan; a bay's filter index; -4 the new-strata zone's capped pile, -10 - box a
  * compartment's).
  */
 export interface GhostLabel { text: string; x: number; y: number; align: 'left' | 'right' | 'center'; to: number }
@@ -41,7 +42,7 @@ export interface Ghosts {
   x: Float32Array;
   y: Float32Array;
   a: Float32Array;
-  /** Where it goes: a bay's mesh index, or -1 the pan. */
+  /** Where it goes: a bay's filter index, or -1 the pan. */
   to: Int16Array;
   /** Its ghost bead: centre and radius. */
   bx: Float32Array;
@@ -88,15 +89,15 @@ export function plateHeight(t: Targets, cost: number): number {
   return p.bottom - ((Math.log10(Math.max(0.01, cost)) - p.lo) / (p.hi - p.lo || 1)) * (p.bottom - p.top);
 }
 
-/**
- * A bay's `$X` readout, as table.ts reserves room for it: over the first 72% of the bay from its
- * left and a little more (78 px on the plate), 14 px tall from `readY`. Arcs keep out of it.
- */
+/** What is kept clear right of a readout: an arc that left the crest nearer to it, so further down, would cut its own mound. */
+const READ_AIR = 35;
+/** A bay's `$X` readout and its labs' marks, 14 px tall from `readY`, and the air beside it. Arcs keep out of it. */
 export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0: number; y1: number } | null {
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
   const w = readoutWidths(t)[m] ?? b.x1 - b.x0;
-  return { x0: b.x0, x1: b.x0 + 2 + w + 2, y0: b.readY - 1, y1: b.readY + 15 };
+  const x1 = b.x0 + 2 + w + 2;
+  return { x0: b.x0, x1: Math.max(x1, Math.min(x1 + READ_AIR, b.x1 - 7)), y0: b.readY - 1, y1: b.readY + 15 };
 }
 
 const widthMemo = new WeakMap<Targets, number[]>();
@@ -113,10 +114,8 @@ function readoutWidths(t: Targets): number[] {
   const room = (m: number) => t.bays[m]!.x1 - t.bays[m]!.x0 + SCREEN + 8 - SCREEN - 2 * READ_PAD;
   const figure = (m: number) => (priced[m] === 0 ? '–' : money(cost[m]!));
   const labs = (m: number) => Math.min(3, ores[m]!.size + (ores[m]!.has(3) ? 1 : 0));
-  const fits = (m: number) => t.bays[m]!.held === 0 || (figure(m).length + 5) * READ_CHAR + 4 + Math.min(1, labs(m)) * READ_MARK <= room(m);
-  const say = t.bays.every((_, m) => fits(m));
   const out = t.bays.map((_, m) => {
-    const textW = (figure(m).length + (say ? 5 : 0)) * READ_CHAR;
+    const textW = figure(m).length * READ_CHAR;
     const marks = Math.max(0, Math.min(labs(m), Math.floor((room(m) - textW - 4) / READ_MARK)));
     return textW + (marks > 0 ? 4 + marks * READ_MARK : 0);
   });
@@ -173,7 +172,7 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
   for (let row = 0; row < BAY_TALUS_ROWS; row++) {
     for (let x = xa + row * GUTTER_PITCH + (row % 2) * GUTTER_PITCH / 2; x <= xb - row * GUTTER_PITCH + 1e-6; x += GUTTER_PITCH) {
       const y = restOn(x) - 0.5 - r - row * GUTTER_ROW;
-      if (y - r < BAY_TOP + 1) continue;
+      if (y - r < b.top + 1) continue;
       if (box && x + r > box.x0 - 1 && x - r < box.x1 + 1 && y + r > box.y0 - 1 && y - r < box.y1 + 1) continue;
       all.push([x, y, row]);
     }
@@ -273,8 +272,6 @@ function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
 /** A compartment's pile keeps this much air under the field's top: room for its count above it, and for the arcs coming in. */
 export const PILE_AIR = CAPTION_PX + 5;
 
-/** A count as the canvas writes it: grouped by thousands past 9,999 (`11,935`). */
-export const countText = (n: number) => (n > 9999 ? n.toLocaleString('en-US') : String(n));
 
 function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total: number): void {
   const p = t.pitch, rows = Math.max(1, t.rows || Math.floor(t.fieldH / p)), beads = t.beads;
@@ -316,7 +313,7 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
   });
   let top = Infinity, sx = 0;
   for (const q of tops) { top = Math.min(top, g.by[q]! - g.br[q]!); sx += g.bx[q]!; }
-  g.labels.push({ text: `+${countText(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
+  g.labels.push({ text: `+${group(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
 }
 
 /**
@@ -457,7 +454,7 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       gutterTalus(t, g, these.map((o) => o.q), side);
       const count = side < 0 ? g.early : g.late;
       if (these.length === 0 || count === 0) continue;
-      const text = `${countText(count)} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
+      const text = `${group(count)} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
       const w = captionW(text), x = side < 0 ? k.x0 - PAD + CAPTION_INSET + 2 : k.x1 + PAD - CAPTION_INSET - 2, x0 = side < 0 ? x : x - w;
       let top = Infinity;
       for (const o of these) top = Math.min(top, g.by[o.q]! - g.br[o.q]!);
@@ -485,14 +482,14 @@ function countLabels(t: Targets, g: Ghosts): void {
   const k = t.clock;
   const boxesOf = () => g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; });
   for (const { to, n } of ghostCounts(g)) {
-    const text = `+${countText(n)}`, w = captionW(text);
+    const text = `+${group(n)}`, w = captionW(text);
     if (to >= 0) {
       const b = t.bays[to];
       if (!b) continue;
       let sx = 0, c = 0, top = b.floor;
       for (let q = 0; q < g.n; q++) if (g.to[q] === to) { sx += g.bx[q]!; c++; top = Math.min(top, g.by[q]! - g.br[q]!); }
       const cx = Math.min(b.x1 - w / 2 - 1, Math.max(b.x0 + w / 2 + 1, c > 0 ? sx / c : (b.x0 + b.x1) / 2));
-      const box = readoutBox(t, to), lowest = BAY_TOP + CAPTION_PX;
+      const box = readoutBox(t, to), lowest = b.top + CAPTION_PX;
       const clear = (x: number, y: number) => y >= lowest && y <= b.floor && (!box || !(x + w / 2 > box.x0 - 1 && x - w / 2 < box.x1 + 1 && y + 1 > box.y0 && y - CAPTION_PX - 1 < box.y1));
       const tries: [number, number][] = [[cx, top - 5]];
       if (box) tries.push([cx, box.y0 - 3], [cx, box.y1 + CAPTION_PX + 2], [Math.min(b.x1 - w / 2, box.x1 + 2 + w / 2), Math.max(lowest, top - 5)]);
@@ -550,6 +547,10 @@ function clearSpot(t: Targets, g: Ghosts, w: number, cx: number, cy: number, tak
   return [x0, minY];
 }
 
+/**
+ * Counts that would lie over one another step apart, a later one up a line where there is room, else along: with many
+ * places in a narrow window the compartments stand nearer than their counts are wide.
+ */
 function spread(t: Targets, g: Ghosts): void {
   const minY = t.fieldY + CAPTION_PX + 1;
   const boxOf = (l: GhostLabel) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; };
@@ -566,7 +567,9 @@ function spread(t: Targets, g: Ghosts): void {
 }
 
 
-const NAMEPLATE_GAP = 3, FIELD_GAP = 1;
+/** A nameplate ends this far (px) above where its bay's pile may begin. */
+export const NAMEPLATE_GAP = 3;
+const FIELD_GAP = 1, PLATE_BEFORE = 12;
 const CLEAR = 1.5, END_FREE = 2.5, CEIL_MARGIN = 1;
 /** The sum of coincident arcs' ink is capped near this alpha. */
 export const BEAM_CAP = 0.5;
@@ -610,12 +613,6 @@ function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Flo
 }
 
 const cub = (a: number, b: number, c: number, d: number, u: number) => { const v = 1 - u; return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d; };
-
-/** How high an arc rises above its higher end: with the distance it sails (a hop low, a sail across the pan high), lower for the dear. */
-export function liftFor(dx: number, span: number, room: number, mass: number): number {
-  const reach = Math.min(1, Math.max(0, Math.abs(dx) / Math.max(1, span)));
-  return Math.max(4, room * Math.pow(reach, 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, mass))));
-}
 
 /** The least an arc rises over its higher end (px): a hop, never a slide; a long flight a little more, never a skim along a flat top. */
 export const MIN_RISE = 2.5;
@@ -674,7 +671,9 @@ function arcEnv(t: Targets, bay: number): ArcEnv {
   }
   for (const box of t.bays.map((_, m) => readoutBox(t, m))) if (box) bodies.push({ x0: box.x0 - 1, x1: box.x1 + 1, y0: box.y0 - 1, y1: box.y1 + 1 });
   const panLeft = t.clock ? t.clock.x0 - PAD : t.width;
-  const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
+  // Each bay's own nameplate, from a little before it, so an arc that climbs into the bay is clear of the corner.
+  const underPlate = (x: number) => { let top = BAY_TOP; for (const b of t.bays) if (x >= b.x0 - PLATE_BEFORE) top = b.top; return top; };
+  const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? underPlate(x) - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
   const S = 32, U: number[] = [];
   for (let s = 1; s < 2 * S - 1; s++) U.push(s < S ? (1 - Math.cos((Math.PI * s) / S)) / 2 : (s - S + 0.5) / (S - 1));
   return { W, surf, bodies, panLeft, ceil0, span: Math.max(1, t.width - t.bays[0]!.x0), own: tops[bay] ?? { x0: 0, top: new Float32Array(1) }, U };

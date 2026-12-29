@@ -4,6 +4,8 @@ tamber assay
 // cyanotype bath. Tuned in OKLCH; tests/identity.test.ts proves the APCA pairs and the
 // distances between moss and the ores. lib/field/palette.ts and lib/plates/palette.ts
 // copy these (a canvas cannot read a token) and their tests hold them equal.
+// One colour, one meaning: an ore is a lab; `kept` is what the sift kept and what waits for you;
+// moss is what is alive. Captions, money and everything else are ink (README, "Colour").
 theme
   AccentColor = light-dark(#7d5402, #f4be42)
   page = light-dark(#e3e5df, #0b1421)

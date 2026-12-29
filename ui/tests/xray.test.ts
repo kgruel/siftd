@@ -7,6 +7,7 @@ import { neighboursOf } from '../lib/related';
 import { makeReader, type Deps } from '../lib/reader';
 import { shapeFields } from './fixtures';
 
+const NOTHING = { moments: [], words: [], best: -1, all: true, near: false };
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
 
 function exactly(value: unknown, type: string, where: string) {
@@ -59,27 +60,32 @@ test('the Reader\'s base fetch asks for the metrics, and the X-Ray reads that sa
     getJson: async <T>(path: string) => { expect(path).toBe('/api/v1/conversations/c1?include_thinking=true&visible=metrics'); log.push(path); return { conversation: { id: 'c1', turns: [], turn_metrics: { cost_basis: 'responses', rows: [ROW] } } } as T; },
     postJson: async () => { throw new Error('unexpected write'); },
     findConversation: async () => undefined,
-    setTags: () => {},
+    putTag: () => {}, rowSince: () => () => undefined,
     oreOf: () => 'ore.slate',
+    soughtIn: async () => NOTHING,
+    passageIn: async () => NOTHING,
   };
   const reader = makeReader(deps);
-  await reader.transcript(['c1', '', 6, 0, 0] as never, undefined as never, undefined as never, undefined as never);
+  await reader.transcript(['c1', '', 0, 6, 'UTC', '', '', '', 0], undefined as never, undefined as never, undefined as never);
   expect(xrayOf(await reader.base('c1')).rows.length).toBe(1);
   expect(log).toEqual(['/api/v1/conversations/c1?include_thinking=true&visible=metrics']);
 });
 
-test('the files a conversation touched, and how many of the conversations that share files with it name each', () => {
+test('the files a conversation touched, how many others touched each, and the filter that keeps them', () => {
   const body = {
     id: 'c1',
     files: [
-      { path: '/h/siftd/serve/routes.py', basename: 'routes.py', ops: { r: 3, e: 2, w: 0 }, turns: [4, 9], first_at: '2026-11-20T18:31:02Z', last_at: '2026-11-20T19:02:11Z' },
+      { path: '/h/siftd/serve/routes.py', basename: 'routes.py', ops: { r: 3, e: 2, w: 0 }, others: 61, turns: [4, 9], first_at: '2026-11-20T18:31:02Z', last_at: '2026-11-20T19:02:11Z' },
       { path: '/h/siftd/README.md', ops: { r: 1 }, turns: [1] },
+      { path: '/h/siftd/a|b.md', ops: { r: 1 }, others: 1, turns: [1] },
     ],
     shared: [{ id: 'c2', files: 2, paths: ['/h/siftd/serve/routes.py', '/h/siftd/README.md'], last_at: '2026-11-22T10:00:00Z' }, { id: 'c3', files: 1, paths: ['/h/siftd/serve/routes.py'] }],
     coverage: { harness: 'codex_cli', recorded: false, note: 'codex_cli edits files through shell commands; no file tool calls are recorded' },
   };
   const v = filesOf(body);
-  expect(v.files.map((f) => [f.basename, f.reads, f.edits, f.writes, f.turns, f.others])).toEqual([['routes.py', 3, 2, 0, [4, 9], 2], ['README.md', 1, 0, 0, [1], 1]]);
+  expect(v.files.map((f) => [f.basename, f.reads, f.edits, f.writes, f.turns, f.others, f.token])).toEqual([
+    ['routes.py', 3, 2, 0, [4, 9], 61, 'file:/h/siftd/serve/routes.py'], ['README.md', 1, 0, 0, [1], 0, 'file:/h/siftd/readme.md'], ['a|b.md', 1, 0, 0, [1], 1, ''],
+  ]);
   expect([v.status, v.recorded, v.note, v.shared.map((s) => s.last)]).toEqual(['ready', false, 'codex_cli edits files through shell commands; no file tool calls are recorded', ['2026-11-22T10:00:00Z', '']]);
   exactly(v, 'FilesView', 'files');
   exactly(filesOf({}), 'FilesView', 'empty');

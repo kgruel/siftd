@@ -1,9 +1,10 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { findConversation, getJson, type Conversation } from './corpus';
+import { findConversation, type Conversation } from './corpus';
+import { getJson } from './http';
+import { projectSaid } from './columns';
 import { shortWhen } from './format';
-import { isPreamble } from './opening';
 import { harnessKey } from './table';
-import { loadAtlas } from './atlas/data';
+import { latestAtlas, loadAtlas } from './atlas/data';
 
 type RelatedView = Result<'related'>;
 
@@ -24,8 +25,9 @@ export function neighboursOf(body: any): { status: string; related: Neighbour[] 
 
 const asked = new Map<string, Promise<{ status: string; related: Neighbour[] }>>();
 
-export const related: Sources['related'] = async ([id, offset, epoch]) => {
-  const sheet = loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
+export const related: Sources['related'] = async ([id, zone, wide, epoch]) => {
+  // Only a wide window has the atlas to go to.
+  const sheet = !wide ? Promise.resolve([-1, -1]) : loadAtlas().then(() => { const a = latestAtlas(), k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
   let p = asked.get(id);
   if (!p) {
     p = getJson<any>(`/api/v1/conversations/${encodeURIComponent(id)}/related?n=12`).then(neighboursOf);
@@ -41,19 +43,15 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
   for (const r of answer.related) {
     const c = await findConversation(r.id).catch(() => undefined);
     if (!c) continue;
-    rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: c.name, title: relatedTitle(c), when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
+    rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: projectSaid(c.name), title: relatedTitle(c), when: shortWhen(c.at, epoch, zone), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
   }
   const [x, y] = await sheet;
   return { status: answer.status, related: rows, x: x!, y: y!, wsW: workspaceW(rows.map((r) => r.workspace)) };
 };
 
-/** A RELATED row's title (X23): what the person asked, unless the opening is a harness's preamble (lib/opening.ts, one
- *  list for the whole app); then the task its parent gave an agent; then nothing. Never the workspace, which stands in
- *  its own column beside it. */
-export function relatedTitle(c: Pick<Conversation, 'opening' | 'agentNote' | 'name'>): string {
-  const said = c.opening !== '' && !isPreamble(c.opening) ? c.opening : c.agentNote.trim();
-  return said === c.name ? '' : said;
-}
+/** What a RELATED row calls its conversation (X23): nothing when that is only its project, which stands in its own
+ *  column beside it. */
+export const relatedTitle = (c: Pick<Conversation, 'title' | 'agent' | 'name'>): string => ((c.title || c.agent) === c.name ? '' : c.title || c.agent);
 
 /** RELATED's workspace column (X13): as wide as the longest workspace shown, in Martian Mono 11 (parts.contract
  *  `monoW`: 0.65 em a letter, whole px) and a pixel for rounding, so none is cut; 0 with no rows. */

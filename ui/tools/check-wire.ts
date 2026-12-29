@@ -1,3 +1,5 @@
+import { decodeColumns, toConversation } from '../lib/columns';
+
 const args = process.argv.slice(2);
 const BASE = (args.find((a) => /^https?:/.test(a)) ?? 'http://127.0.0.1:8794').replace(/\/$/, '');
 const SAMPLE = Number(args[args.indexOf('--sample') + 1] || 8) || 8;
@@ -37,6 +39,14 @@ async function main() {
   const parentOf = (id: string) => byId.get(id)?.parent_id ?? null;
   const kin = (a: string, b: string) => parentOf(a) === b || parentOf(b) === a || (parentOf(a) !== null && parentOf(a) === parentOf(b));
 
+  // ---- the columns form
+  scope = 'shape=columns';
+  const asked = await fetch(`${BASE}/api/v1/conversations?shape=columns&n=0`), tag = asked.headers.get('etag') ?? '';
+  const inFull = (await get('/api/v1/conversations?n=0&visible=opening,harness,remote,lineage,timing,economy')).body.conversations.map(toConversation);
+  ok(Bun.deepEquals(decodeColumns(await asked.json()), inFull), 'says what the rows say');
+  ok(tag !== '' && asked.headers.get('cache-control') === 'private, no-cache', 'is named, and asked again each time');
+  ok((await fetch(`${BASE}/api/v1/conversations?shape=columns&n=0`, { headers: { 'if-none-match': tag } })).status === 304, 'answers 304 to its own name');
+
   // ---- atlas
   scope = '/api/v1/atlas';
   const atlas = await get('/api/v1/atlas');
@@ -60,7 +70,7 @@ async function main() {
     keysOf(A.index, ['built_at', 'model', 'dimension', 'conversations_indexed', 'conversations_empty', 'conversations_total', 'chunks'], 'index');
     const I = A.index;
     ok(isIso(I.built_at) && isStr(I.model) && isInt(I.dimension) && isInt(I.conversations_indexed) && isInt(I.conversations_empty) && isInt(I.conversations_total) && isInt(I.chunks), 'index fields have their types');
-    // The empty have no exchange to embed: never placed, so among the unplaced; what is left is what `siftd embed` would place.
+    // The empty have no exchange to embed: never placed, so among the unplaced; what is left is what `siftd rebuild` would place.
     ok(I.conversations_indexed + I.conversations_empty <= I.conversations_total, `indexed + empty <= total (${I.conversations_indexed} + ${I.conversations_empty} of ${I.conversations_total})`);
     ok(I.conversations_empty >= 0 && I.conversations_empty <= A.unplaced?.count, `the empty are among the unplaced (${I.conversations_empty} of ${A.unplaced?.count})`);
     keysOf(A.layout, ['method', 'version', 'k', 'epochs', 'seed', 'survey', 'surveyed_at', 'placed_later', 'neighbours_kept'], 'layout');
@@ -73,8 +83,7 @@ async function main() {
     ok(P.x.every(isNum) && P.y.every(isNum), 'x and y are numbers');
     const mx = Math.max(...P.x.map(Math.abs)), my = Math.max(...P.y.map(Math.abs));
     ok(mx <= 1 && my <= 1, `x and y are within [-1, 1] (max |x| ${mx}, max |y| ${my})`);
-    ok(Math.max(mx, my) >= 0.9999, `one factor: the larger of max|x| and max|y| is 1 (got ${Math.max(mx, my)})`);
-    ok(mx >= my, 'the long axis is x');
+    // The larger of the two is 1 on a new survey. On one that stands, what reached farthest may be gone; which axis is the longer is never said.
     ok([...P.x, ...P.y].every((v: number) => Math.abs(v * 1e4 - Math.round(v * 1e4)) < 1e-6), 'coordinates have 4 decimals');
     // nn: a point, never itself, never kin, distinct; -1 pads a shortfall.
     let bad = 0, self = 0, dup = 0, kinned = 0, pad = 0;
@@ -107,14 +116,32 @@ async function main() {
       ok(isInt(c.size) && c.size === (sizeBy.get(c.id) ?? 0), `size ${c.size} counts its points (${sizeBy.get(c.id) ?? 0})`);
       ok(isStr(c.name) && c.name.length > 0, 'it has a name');
       ok(Array.isArray(c.terms) && c.terms.every(isStr), 'terms are strings');
-      keysOf(c.workspace, ['name', 'path', 'share'], 'workspace');
-      ok(isStr(c.workspace?.name) && isStr(c.workspace?.path) && isNum(c.workspace?.share) && c.workspace.share > 0 && c.workspace.share <= 1, 'workspace has name, path and a share in (0, 1]');
+      if (c.workspace !== null) keysOf(c.workspace, ['name', 'path', 'share'], 'workspace');
+      ok(c.workspace === null || isStr(c.workspace?.name) && isStr(c.workspace?.path) && isNum(c.workspace?.share) && c.workspace.share > 0 && c.workspace.share <= 1, 'workspace has name, path and a share in (0, 1]');
       keysOf(c.harness, ['name', 'share'], 'harness');
       ok(isStr(c.harness?.name) && isNum(c.harness?.share) && c.harness.share > 0 && c.harness.share <= 1, 'harness has a name and a share in (0, 1]');
       ok(Array.isArray(c.centre) && c.centre.length === 2 && c.centre.every(isNum), 'centre is [x, y]');
       const onMember = P.ids.some((_: string, i: number) => P.cluster[i] === c.id && P.x[i] === c.centre[0] && P.y[i] === c.centre[1]);
       ok(onMember, 'the centre is the position of a real member');
       ok(Array.isArray(c.exemplars) && c.exemplars.length <= 3 && c.exemplars.length >= 1 && c.exemplars.every((id: string) => atlasIds.has(id)), 'exemplars are up to three known conversations');
+    }
+    // The dial: the same conversations and places at other pulls. The plain answer names its stops, or says null where the survey has none yet.
+    scope = '/api/v1/atlas?dial=1';
+    const { dial: D, ...rest } = (await get('/api/v1/atlas?dial=1')).body, { dial: said, ...plain } = A;
+    ok(Bun.deepEquals(rest, plain), 'asked for the dial, the rest of the answer is as it was');
+    ok(Bun.deepEquals(D && { ...D, stops: D.stops?.map(({ pull, neighbours_kept }: any) => ({ pull, neighbours_kept })) }, said), 'the plain answer names the same stops');
+    if (D !== null) {
+      ok(isNum(D?.at) && Array.isArray(D?.stops) && D.stops.length > 0, 'the dial says where the atlas opens, and has stops beside it');
+      const pulls = [D.at, ...D.stops.map((s: any) => s.pull)];
+      ok(pulls.every((p) => isNum(p) && p > 0) && new Set(pulls).size === pulls.length, `every pull is its own (${pulls})`);
+      for (const s of D.stops) {
+        scope = `/api/v1/atlas?dial=1 stop ${s.pull}`;
+        keysOf(s, ['pull', 'neighbours_kept', 'x', 'y', 'centres'], 'the stop');
+        ok(isNum(s.neighbours_kept) && s.neighbours_kept >= 0 && s.neighbours_kept <= 1, 'neighbours_kept is a share');
+        ok([s.x, s.y].every((v) => Array.isArray(v) && v.length === n && v.every((c: number) => isNum(c) && Math.abs(c) <= 1)), 'x and y have a number in [-1, 1] for every point');
+        const spots = new Set(P.cluster.map((c: number, i: number) => `${c} ${s.x[i]} ${s.y[i]}`));
+        ok(s.centres?.length === C.length && s.centres.every((at: number[], i: number) => spots.has(`${C[i].id} ${at[0]} ${at[1]}`)), 'centres are the positions of real members, in the order of the clusters');
+      }
     }
     scope = '/api/v1/atlas';
     keysOf(A.unplaced, ['count', 'ids'], 'unplaced');
@@ -171,7 +198,7 @@ async function main() {
     keysOf(F, ['id', 'files', 'shared', 'coverage'], 'the answer');
     ok(F?.id === id && Array.isArray(F?.files) && Array.isArray(F?.shared), 'id, files and shared');
     for (const f of F?.files ?? []) {
-      keysOf(f, ['path', 'basename', 'ops', 'turns', 'first_at', 'last_at'], 'a file');
+      keysOf(f, ['path', 'basename', 'ops', 'turns', 'first_at', 'last_at', 'others'], 'a file');
       ok(isStr(f.path) && f.path.startsWith('/') && f.basename === f.path.split('/').pop(), 'an absolute path and its basename');
       ok(isInt(f.ops?.r) && isInt(f.ops?.e) && isInt(f.ops?.w) && f.ops.r + f.ops.e + f.ops.w >= 1, 'ops count r, e and w');
       ok(Array.isArray(f.turns) && f.turns.length >= 1 && f.turns.every((t: unknown) => isInt(t) && (t as number) >= 0) && f.turns.every((t: number, i: number) => i === 0 || t > f.turns[i - 1]), 'turns are ordinals, ascending');
@@ -189,10 +216,28 @@ async function main() {
     ok(isStr(F.coverage?.harness) && typeof F.coverage?.recorded === 'boolean', 'coverage has a harness and recorded');
     if (F.coverage?.recorded === false) { sawUnrecorded = true; ok(isStr(F.coverage.note) && F.coverage.note.length > 0, 'unrecorded coverage carries a note'); ok(F.files.length === 0, 'no file calls recorded, no files'); }
   }
+  // ---- who touched a file: the filter of a whole path keeps this conversation and the others its paper counts
+  let sawTouched = false;
+  for (const id of picks) {
+    const f = (await get(`/api/v1/conversations/${id}/files`)).body?.files?.[0];
+    if (!f) continue;
+    sawTouched = true;
+    const name = encodeURIComponent(f.path), said = { ...f.ops, files: 1, path: f.path };
+    scope = `file=${f.path}`;
+    const touched = await get(`/api/v1/conversations?n=1000000&fields=id,touched&file=${name}`);
+    const mine = touched.body?.conversations?.find((c: any) => c.id === id)?.touched;
+    ok(touched.body?.conversations?.length === f.others + 1, 'as many conversations as the file has others, and this one');
+    ok(Object.entries(said).every(([k, v]) => mine?.[k] === v), 'touched says of this one what its paper says');
+    const near = (await get(`/api/v1/conversations/${id}/files?file=${name}`)).body?.files ?? [];
+    ok(near.length === 1 && near[0].path === f.path, 'its paper narrows to the file');
+    ok(near[0]?.calls?.length === f.ops.r + f.ops.e + f.ops.w && near[0].calls.every((c: any) => isStr(c.event_id) && f.turns.includes(c.turn) && isInt(c.ordinal) && 'rew'.includes(c.op)), 'and has the calls it counts, each in one of its turns');
+    const names = (await get(`/api/v1/search?view=files&mode=fts&log=false&n=1&q=${encodeURIComponent(f.basename)}`)).body?.results ?? [];
+    ok(names[0]?.name?.toLowerCase() === f.basename.toLowerCase() && names[0].ids.includes(id), 'its name is offered first for itself, with this conversation');
+  }
   scope = 'related and files';
   const none = await get('/api/v1/conversations/NOSUCHID/related'), none2 = await get('/api/v1/conversations/NOSUCHID/files');
   ok(none.status === 404 && none2.status === 404, 'an unknown id is 404 on both');
-  console.log(`  related/files sample: ${picks.size} conversations; a shared row seen: ${sawShared}; a recorded:false harness seen: ${sawUnrecorded}`);
+  console.log(`  related/files sample: ${picks.size} conversations; a shared row seen: ${sawShared}; a recorded:false harness seen: ${sawUnrecorded}; a file touched: ${sawTouched}`);
 
   // ---- the detail with visible=metrics
   const detailIds = new Set<string>([sorted[0]!.id, ...rows.filter((r) => r.cost === null && r.prompts >= 2).slice(0, 1).map((r) => r.id), ...rows.filter((r) => r.parent_id === undefined && r.prompts >= 3).slice(0, 3).map((r) => r.id), ...[...picks].slice(0, 4), ...['opencode', 'copilot_cli', 'antigravity_cli'].flatMap((h) => rows.filter((r) => r.harness === h && r.prompts >= 2).slice(0, 1).map((r) => r.id))]);

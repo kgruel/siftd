@@ -3,7 +3,7 @@ import type { Sources } from '../app.contract.d.ts';
 /**
  * Sign-in, as the data module sees it. The flow itself (OIDC with PKCE, the
  * callback, refresh, the tokens in sessionStorage) is siftd's `/static/oidc.js`,
- * shared with the htmx UI and loaded by this app's head (`app.json`). Exact
+ * loaded by this app's head (`app.json`). Exact
  * hides the page's `location` and `sessionStorage` from a data module, so that
  * script owns them, and this module reads only its one page global,
  * `siftdAuth`: the token for a request, a name to show, and the acts.
@@ -48,6 +48,9 @@ export function bearerFor(api: string, path: string): string | null {
   return page()?.token() ?? null;
 }
 
+/** Why somebody who asked may not: `may`, of the sign-in, where there is one; else what siftd said, which then speaks of the page or its address. */
+export const barredBy = (may: string, said: string): string => (page()?.token() ? may : `siftd refused it: ${said}`);
+
 const exchanged = new WeakSet<Promise<boolean>>();
 
 /** Wait out a callback's code exchange, so the first request carries its token. */
@@ -76,7 +79,7 @@ export async function mend(sent: string | null): Promise<boolean> {
  * `signin(asked, ready)`: whether this page can sign in (`/auth/config` is
  * asked only once a request was refused: `asked`), whether a callback's code
  * exchange is still running, and who holds the token. `ready` is there to ask
- * again once the sift has answered, when any exchange is over.
+ * again once siftd has answered, with a list or a refusal: any exchange is over then.
  */
 export const signin: Sources['signin'] = async ([asked]) => {
   const auth = page();

@@ -34,8 +34,6 @@ export const OUT = cubicBezier(0.23, 1, 0.32, 1);
 
 /** The page's one performance: tokens to dollars and back. */
 export const MORPH_MS = 460;
-/** Lineage lighting in and out: opacity only. */
-export const LIGHT_MS = 120;
 
 /**
  * A morph between two geometries of one plate. `begin` starts it from whatever is

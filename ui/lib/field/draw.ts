@@ -6,15 +6,15 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, CAST_ALPHA, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
-import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealedAt, revealing, shownAt } from './lens';
 import { readingOf, snapSpan, xOf } from './clock';
 import { cardFor } from './card';
 import { stampWidth } from '../type';
 import { STAMP, STAMP_PX, STAMP_TRACK } from '../plates/ink';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
-import { APEX_TICK, ARC_LEVELS, DASH, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
-import { BAY_JEWEL_SCALE, BEADS } from '../table';
+import { APEX_TICK, ARC_LEVELS, DASH, NAMEPLATE_GAP, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf, readoutBox } from './ghosts';
+import { BAY_JEWEL_SCALE, BEADS, costliest, jewelCount } from '../table';
 
 type C = Ctx2D;
 
@@ -31,6 +31,7 @@ function follow(seq: number, still: boolean, now: number): Targets | undefined {
   }
   const f = followed();
   setBeads(!!f?.beads, f?.mode === 'plate');
+  dear = f ? dearOf(f) : null;
   return f;
 }
 
@@ -120,12 +121,36 @@ function p3Of(c: C): boolean {
   try { return (c as any).createImageData(1, 1)?.colorSpace === 'display-p3'; } catch { return false; }
 }
 
+let dear: Uint8Array | null = null;
+let dearFor: { seq: number; dear: Uint8Array | null } = { seq: -1, dear: null };
+/**
+ * The costliest of the kept, 60 to 120 of them (`jewelCount`): over a dense horizon they float, and in every other
+ * arrangement they are these. They wear all of their ore; the rest are the quiet mass. Null where nothing is quiet:
+ * so few kept that these are all of them; the plate, which stands the cost itself up; a narrow window's strip of
+ * dots, too small to be thinned. Of two that cost the same the newer is one.
+ */
+function dearOf(t: Targets): Uint8Array | null {
+  if (dearFor.seq === t.seq) return dearFor.dear;
+  let of: Uint8Array | null = null;
+  const k = jewelCount(t.kept);
+  if (t.kept > k && t.mode !== 'plate' && (t.wide || t.horizon)) {
+    of = new Uint8Array(t.n);
+    const kept: number[] = [];
+    for (let i = 0; i < t.n; i++) if ((t.f[i]! & (FIELD | HELD | HOLLOW)) === FIELD) { if (!t.horizon) kept.push(i); else if (t.f[i]! & JEWEL) of[i] = 1; }
+    for (const i of costliest(kept, t.cost, t.at, k)) of[i] = 1;
+  }
+  dearFor = { seq: t.seq, dear: of };
+  return of;
+}
+/** Whether a grain is of the quiet mass. */
+const quieted = (i: number): boolean => dear !== null && dear[i] === 0 && (S.f[i]! & FIELD) !== 0;
 
 const SHAPES = 8;
 const TAU = Math.PI * 2;
 let beadMode = false, plateMode = false;
 export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
-const TONES = COLOURS * 2;
+/** All of its ore, what a filter holds, the quiet mass: a grain's tone is its colour in one of the three. */
+const TONES = COLOURS * 3;
 const KEYS = SHAPES * TONES * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);
 const counts = new Int32Array(KEYS + 1), fillAt = new Int32Array(KEYS);
@@ -202,7 +227,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     const step = Math.round(ink * (fade ? fade[i]! : 1) * ALPHAS) - 1;
     if (step < 0) { keyOf[k] = -1; continue; }
     const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
-    const tone = S.c[i]! + (P.dark && fl & HELD ? COLOURS : 0);
+    const tone = S.c[i]! + (fl & HELD ? COLOURS : quieted(i) ? 2 * COLOURS : 0);
     const key = (shape * TONES + tone) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
@@ -215,7 +240,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     if (from === to) continue;
     const shape = Math.floor(key / (TONES * ALPHAS)), toned = key % (TONES * ALPHAS);
     const tone = Math.floor(toned / ALPHAS), style = (tone % COLOURS) * ALPHAS + (toned % ALPHAS);
-    const Q = tone >= COLOURS ? P.held : P;
+    const Q = tone >= 2 * COLOURS ? P.quiet : tone >= COLOURS ? P.held : P;
     if (shape === 0) {
       c.fillStyle = Q.fills[style]!;
       for (let k = from; k < to; k++) {
@@ -250,7 +275,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       drawBeads(c, Q, shape, style, from, to, fx, m);
     }
   }
-  let ticked = false, notched = false;
+  let ticked = '', notched = false;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
     if (!(f[i]! & ERRORED) || a[i]! < 0.3 || f[i]! & (HELD | MERGED)) continue;
@@ -261,7 +286,8 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       notch(c, gx, y[i]!, r[i]!, (f[i]! & DIAMOND) !== 0);
       continue;
     }
-    if (!ticked) { c.fillStyle = P.tick; ticked = true; }
+    const tick = quieted(i) ? P.tickQuiet : P.tick;
+    if (ticked !== tick) { c.fillStyle = tick; ticked = tick; }
     c.fillRect(px(gx) - 0.5, px(y[i]! - r[i]!) - 3.5, 1, 3);
   }
   if (notched) { c.strokeStyle = P.t.page; c.lineWidth = NOTCH_W; c.lineCap = 'butt'; c.stroke(); }
@@ -293,7 +319,7 @@ const HALO_STOPS = [[0, 1], [0.3, 0.42], [0.65, 0.12], [1, 0]] as const;
 
 function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
   const lit: number[] = [];
-  for (let k = 0; k < t.glow.length; k++) if (!(t.f[t.glow[k]!]! & HELD)) lit.push(t.glow[k]!);
+  for (let k = 0; k < t.glow.length; k++) if (!(t.f[t.glow[k]!]! & HELD) && !quieted(t.glow[k]!)) lit.push(t.glow[k]!);
   if (lit.length === 0) return;
   for (const i of lit) if (!(S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED)) halo(c, P, i);
 }
@@ -803,6 +829,13 @@ const indexOf = (t: Targets, id: string): number => {
   if (!ids || ids.of !== t.ids) ids = { of: t.ids, map: new Map(t.ids.map((v, i) => [v, i])) };
   return ids.map.get(id) ?? -1;
 };
+/** The grains of what runs now, from its ids (`Lane.marks`, joined by spaces): each wears a moss ring. */
+let running: { of: readonly string[]; marks: string; at: number[] } = { of: [], marks: '', at: [] };
+function liveIn(t: Targets, marks: string): readonly number[] {
+  if (marks === '') return [];
+  if (running.of !== t.ids || running.marks !== marks) running = { of: t.ids, marks, at: marks.split(' ').map((id) => indexOf(t, id)).filter((i) => i >= 0) };
+  return running.at;
+}
 let near = new Int32Array(0);
 
 
@@ -834,20 +867,14 @@ function ring(c: C, i: number, x: number, style: string, gap = GAP_HOVER, y = S.
   c.stroke();
 }
 
-function revealedAt(t: Targets, i: number, fx: number): [number, number, number] | null {
-  const r = reveal(t, fx, magnification(t));
-  for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
-  return null;
-}
-
 interface Glass { on: boolean; fx: number; m: number; slab: boolean; x0: number; x1: number; y0: number; y1: number }
 const NO_GLASS: Glass = { on: false, fx: 0, m: 1, slab: false, x0: 0, x1: 0, y0: 0, y1: 0 };
 function glassOf(t: Targets, still: boolean): Glass {
   if (!(lens.loupe > 0 && lens.at >= 0) || !t.clock) return NO_GLASS;
-  const fx = lens.at, m = 1 + (magnification(t) - 1) * lens.loupe * (still ? 0 : 1);
+  const fx = lens.at, m = 1 + (magnification(t, still) - 1) * lens.loupe;
   const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
   if (revealing(t)) {
-    const r = reveal(t, fx, magnification(t));
+    const r = reveal(t, fx);
     return { on: true, fx, m, slab: true, x0: Math.max(t.clock.x0 - EDGE, r.x0 - REVEAL_SOFT), x1: Math.min(t.clock.x1 + EDGE, r.x1 + REVEAL_SOFT), y0, y1: t.fieldY + t.fieldH };
   }
   return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - EDGE, fx - LOUPE_R), x1: Math.min(t.clock.x1 + EDGE, fx + LOUPE_R), y0, y1 };
@@ -945,7 +972,7 @@ export function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: n
     c.beginPath(); c.moveTo(x + RETICLE.halo, y); c.arc(x, y, RETICLE.halo, 0, TAU); c.fill();
   }
   if (bead || S.f[hot]! & DIAMOND) drawBead(c, P, hot, x, y, r);
-  else { c.fillStyle = (P.dark && S.f[hot]! & HELD ? P.held : P).fills[S.c[hot]! * ALPHAS + ALPHAS - 1]!; c.fillRect(x - r, y - r, 2 * r, 2 * r); }
+  else { c.fillStyle = (S.f[hot]! & HELD ? P.held : P).fills[S.c[hot]! * ALPHAS + ALPHAS - 1]!; c.fillRect(x - r, y - r, 2 * r, 2 * r); }
   c.strokeStyle = P.t.kept;
   c.lineWidth = RETICLE.width;
   c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.stroke();
@@ -1086,7 +1113,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   }
   if (lensOn) lens.at = px;
   lens.easing = lens.loupe !== want;
-  const hot = S.awakeN > 0 || down ? -1 : pick(t, px, py);
+  const hot = S.awakeN > 0 || down ? -1 : pick(t, px, py, still);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${lx}|${down}|${selId}|${hotId}|${hot}|${lens.loupe.toFixed(3)}`;
   if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return settling;
@@ -1110,7 +1137,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
     else if (g.slab) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
     const cross = g.on && !(S.f[hot]! & HELD) && (t.mode === 'when' || t.mode === 'plate');
     if (revealing(t) && g.on) {
-      const [hx, hy, hr] = shownAt(t, hot, px, py);
+      const [hx, hy, hr] = shownAt(t, hot, px, py, still);
       reticle(c, P, t, hot, hx, hy, hr, true, lx, cross);
       ring(c, hot, hx, P.t.ink, GAP_HOVER, hy, hr, true);
     } else {
@@ -1140,7 +1167,7 @@ function marked(c: C, P: Paint, t: Targets, i: number, style: string, gap: numbe
 }
 
 export function drawFly(c: C, args: any[], frame: Frame): boolean {
-  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId, hovering] = args as [number, boolean, number, number, boolean, number, string, string, number, string, boolean | undefined];
+  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId, hovering, live] = args as [number, boolean, number, number, boolean, number, string, string, number, string, boolean | undefined, string | undefined];
   const fresh = seq !== followedSeq;
   const t = follow(seq, still, frame.time);
   if (fresh && argsOnly(frame)) { flyLast.key = ''; return true; }
@@ -1151,10 +1178,10 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
   if (moving && argsOnly(frame)) return true;
 
-  const hot = moving || down || px < 0 ? -1 : pick(t, px, py);
+  const hot = moving || down || px < 0 ? -1 : pick(t, px, py, still);
   const spill = hot >= 0;
   const g = spill ? glassOf(t, still) : NO_GLASS;
-  const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
+  const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${live ?? ''}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
   if (!moving && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
   flyLast.motion = moving;
@@ -1201,6 +1228,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
   if (selStrand >= 0 && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale);
   if (spill) { c.save(); if (g.slab) clipOutside(c, g, frame.width, frame.height); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
+  for (const i of liveIn(t, live ?? '')) marked(c, P, t, i, P.t.moss, GAP_KEPT, false, NO_GLASS);
   const rowHot = indexOf(t, hotId);
   if (rowHot >= 0 && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, GAP_HOVER, false, NO_GLASS);
   if (sel >= 0 && t.mode === 'plate' && t.beads && hovering !== true) drawTethers(c, P.combLit, t, 1, sel);
@@ -1233,7 +1261,9 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   c.globalCompositeOperation = P.dark ? 'lighter' : 'source-over';
   const inks = P.dark ? P.tint : P.ore;
   const behind = t.mode !== 'when' && t.mode !== 'plate' && t.sky !== null;
-  if (behind) { c.save(); c.beginPath(); traceOpen(c, t); c.clip(); }
+  c.save();
+  c.beginPath(); traceUnderPlates(c, t); c.clip();
+  if (behind) { c.beginPath(); traceOpen(c, t); c.clip(); }
   c.lineWidth = 0.75;
   c.lineCap = 'butt';
   const arcTop = P.dark ? 0.5 : 0.42;
@@ -1263,7 +1293,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
     }
     c.stroke();
   }
-  if (behind) c.restore();
+  c.restore();
   c.lineWidth = 0.9;
   const ringTop = P.dark ? 0.9 : 0.8;
   for (let b = 0; b < COLOURS * RING_LEVELS; b++) {
@@ -1298,6 +1328,22 @@ export function traceOpen(c: C, t: Targets): void {
   c.lineTo(sky.x0, H); c.lineTo(-10, H); c.lineTo(-10, -10);
 }
 const OPEN_SLIT = 2;
+/**
+ * Where a ghost arc may show over the bays: not on a nameplate, which it passes behind. By `WHEN` its path keeps
+ * under every plate it can (`ceil0` in ghosts.ts), but from a crest that stands higher than a neighbour's two-line
+ * plate reaches down none can. On `PLATE` a bay's readout is right under its nameplate, and an arc passes behind both.
+ */
+function traceUnderPlates(c: C, t: Targets): void {
+  const W = t.width + 10, H = (t.stageH || t.height) + 40;
+  c.moveTo(-10, -10);
+  t.bays.forEach((b, m) => {
+    const y = b.top - NAMEPLATE_GAP, read = t.mode === 'plate' ? readoutBox(t, m) : null;
+    c.lineTo(b.x0 - 1, -10);
+    if (read) { c.lineTo(b.x0 - 1, read.y1); c.lineTo(read.x1, read.y1); c.lineTo(read.x1, y); } else c.lineTo(b.x0 - 1, y);
+    c.lineTo(b.x1, y); c.lineTo(b.x1, -10);
+  });
+  c.lineTo(W, -10); c.lineTo(W, H); c.lineTo(-10, H); c.lineTo(-10, -10);
+}
 
 function surfaced(t: Targets, i: number): [number, number, number] | null {
   if (!(t.f[i]! & MERGED)) return null;
@@ -1310,7 +1356,7 @@ function surfaced(t: Targets, i: number): [number, number, number] | null {
 }
 
 function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
-  const col = S.c[i]!, f = S.f[i]!, Q = P.dark && f & HELD ? P.held : P;
+  const col = S.c[i]!, f = S.f[i]!, Q = f & HELD ? P.held : quieted(i) ? P.quiet : P;
   const shape = (o: number) => {
     c.beginPath();
     if (f & DIAMOND) { const d = r * 1.2; c.moveTo(x + o, y + o - d); c.lineTo(x + o + d, y + o); c.lineTo(x + o, y + o + d); c.lineTo(x + o - d, y + o); c.lineTo(x + o, y + o - d); }
@@ -1325,10 +1371,9 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
 }
 
 const REVEAL_SOFT = 18;
-let jewelsIn = new Int32Array(0);
 
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
-  const m = magnification(t), r = reveal(t, fx, m);
+  const r = reveal(t, fx), m = r.m;
   const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, h = y1 - y0;
   c.save();
   c.globalAlpha = Math.min(1, strength * 1.3);
@@ -1348,10 +1393,10 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
         any = true;
       }
       if (!any) continue;
-      if (!hollow) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
+      if (!hollow) { c.fillStyle = P.quiet.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
       if (hollow || r.pitch >= 3) {
         c.lineWidth = hollow ? (r.pitch >= 3 ? 1 : 0.6) : 0.6;
-        c.strokeStyle = hollow ? P.ore[col]! : P.rims[col * ALPHAS + ALPHAS - 1]!;
+        c.strokeStyle = P.ore[col]!;
         c.stroke();
       }
     }
@@ -1379,13 +1424,10 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
     c.stroke();
   }
   glassFrame(c, P, r.x0, y0, r.x1, y1);
-  if (jewelsIn.length < t.n) jewelsIn = new Int32Array(t.n);
-  let nj = 0;
-  if (t.grid) eachIn(t.grid, r.x0 - 8, t.fieldY - 8, r.x1 + 8, y1, (i) => { if ((S.f[i]! & (JEWEL | FIELD | HELD)) === (JEWEL | FIELD) && !(S.f[i]! & MERGED)) jewelsIn[nj++] = i; });
-  if (nj > 0) {
+  if (r.jewels.length > 0) {
     c.globalAlpha = 1;
-    if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
-    drawGrains(c, P, jewelsIn, nj, scale);
+    if (P.dark) for (const i of r.jewels) halo(c, P, i);
+    drawGrains(c, P, r.jewels, r.jewels.length, scale);
   }
   c.restore();
 }
@@ -1399,7 +1441,7 @@ function fades(t: Targets, all = false): Float32Array {
   const one = (i: number) => {
     let v = 1;
     if (S.f[i]! & MERGED) v = Math.min(1, Math.hypot(S.x[i]! - S.tx[i]!, S.y[i]! - S.ty[i]!) / DISSOLVE);
-    if (prev && prev !== t && i < prev.n && prev.f[i]! & MERGED) v *= Math.min(1, Math.hypot(S.x[i]! - prev.x[i]!, S.y[i]! - prev.y[i]!) / DISSOLVE);
+    if (prev && prev !== t && prev.ids === t.ids && prev.f[i]! & MERGED) v *= Math.min(1, Math.hypot(S.x[i]! - prev.x[i]!, S.y[i]! - prev.y[i]!) / DISSOLVE);
     fade[i] = v;
   };
   if (all) for (let i = 0; i < t.n; i++) { if (S.isAwake[i]) one(i); else fade[i] = S.f[i]! & MERGED ? 0 : 1; }
@@ -1412,7 +1454,7 @@ const stripLast = { key: '' };
 let all = new Int32Array(0);
 
 export function drawStrip(c: C, args: any[], frame: Frame): boolean {
-  const [seq, still, px, down, bx, selId] = args as [number, boolean, number, boolean, number, string];
+  const [seq, still, px, down, bx, selId, live] = args as [number, boolean, number, boolean, number, string, string | undefined];
   const fresh = seq !== followedSeq;
   const t = follow(seq, still, frame.time);
   if (fresh && argsOnly(frame)) { stripLast.key = ''; return true; }
@@ -1421,7 +1463,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   const shaping = morphing(frame.time);
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
   if (moving && argsOnly(frame)) return true;
-  const key = `${t.seq}|${px}|${down}|${bx}|${selId}`;
+  const key = `${t.seq}|${px}|${down}|${bx}|${selId}|${live ?? ''}`;
   if (!moving && key === stripLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
   stripLast.key = key;
   const dark = schemeOf(c);
@@ -1436,6 +1478,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   drawStrands(c, P, t, () => true, P.thread);
   drawGrains(c, P, all, t.n, frame.scale, 0, 1, !moving, t.horizon || S.awakeN > 0 ? fades(t, true) : null);
   c.globalCompositeOperation = 'source-over';
+  for (const i of liveIn(t, live ?? '')) marked(c, P, t, i, P.t.moss, GAP_KEPT, false, NO_GLASS);
   const sel = indexOf(t, selId);
   if (sel >= 0 && sel < t.n) {
     const up = surfaced(t, sel);

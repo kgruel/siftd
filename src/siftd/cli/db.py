@@ -1,1201 +1,555 @@
-"""CLI handlers for 'siftd db' namespace — container-level operations.
+"""``siftd db``: back up what siftd keeps, push it to a server or pull it from one, and take in the old database."""
 
-Commands that operate on the database container itself:
-info, stats, workspaces, path, vacuum, backup, restore, slice, merge,
-remote (add/list/remove), push.
-
-Distinct from top-level commands (query, search, export, tag, peek)
-which are user workflows selecting conversations.
-"""
+from __future__ import annotations
 
 import argparse
-import json
-import shutil
-import sqlite3
-import sys
-import tempfile
+import itertools
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from time import perf_counter
+from typing import Any, TextIO
 
-from siftd.api import remove_database
-from siftd.api.compat import DEPRECATED_REMOTES
-from siftd.cli._common import resolve_db
-from siftd.cli._deprecations import deprecated_help
-from siftd.cli._deprecations import show as show_deprecation
-from siftd.cli._filters import date_arg
-from siftd.dateparse import DATE_VOCABULARY
-from siftd.errors import SiftdError
-from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
-from siftd.output.live import chrome_line
+from faceplate import Remainder
+from rawcask import VaultError
+
+from siftd.capture.exchange import Diverged, source_of
+from siftd.cli.progress import Line
+from siftd.config import lacks_a_name
+from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.index.projects import KNOWN
+from siftd.surface import journal
+from siftd.surface.backup import BackupResult, back_up
+from siftd.surface.doctor import erased_before
+from siftd.surface.importing import CannotImport, OldImport, import_old_database
+from siftd.surface.ops import CallContext
+from siftd.surface.projects import KNOWN_BY
+from siftd.surface.remote import HttpSide, Remote, RemoteError
+from siftd.surface.render import counted, on_one_line, render_json, sized
+from siftd.surface.sync import Astray, Choice, Guess, Pulled, Pushed, pull_from, push_to
+
+COMMANDS = ("backup", "import", "pull", "push")
+_OWN = "what this machine itself captured and tagged"
+_MOST_NAMED, _MOST_OF_A_TITLE = 20, 80  # at a time, of logs and conversations; and characters of each title
 
 
-def cmd_db_info(args) -> int:
-    """Show database file metadata and schema information."""
-    db = resolve_db(args)
-
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    from siftd.api.database import inspect_database
-    from siftd.output.listing import StatusReport
-    from siftd.output.theme import domain_styles
-
-    info = inspect_database(db)
-    ds = domain_styles()
-    report = StatusReport()
-    report.preamble(
-        {
-            "Path": str(db),
-            "Size": [
-                (f"{fmt_bytes(info.size_bytes)} (", None),
-                (fmt_count(info.size_bytes), ds.metric),
-                (" bytes)", None),
-            ],
-            "Page size": [(fmt_count(info.page_size), ds.metric), (" bytes", None)],
-            "Page count": [(fmt_count(info.page_count), ds.metric)],
-            "Journal mode": info.journal_mode,
-            "Schema version": str(info.schema_version),
-            "FTS5 index": "yes" if info.has_fts else "no",
-        }
+def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.ArgumentParser) -> None:
+    parser = subparsers.add_parser("db", help="Back up, push and pull what siftd keeps", parents=[shared])
+    commands = parser.add_subparsers(dest="db_command", metavar="COMMAND", required=True)
+    backup = commands.add_parser(
+        "backup",
+        help="Copy the captured logs, the tags, what others pushed and the old database into a folder",
+        description=(
+            "Copy the captured logs, the tags and the database of siftd 0.17 and earlier into a folder, while siftd "
+            "keeps running; on a server also everything people pushed to it, each account by itself. Run it again with"
+            " the same folder to add what is new; text erased since then leaves the backup too. One that was cut off "
+            "is finished by the next, and a second one into the same folder at the same time is refused. If the logs "
+            "or tags of this machine's own, or of an account, are damaged, none of that store is copied and the backup"
+            " keeps what it had of it. If a piece of text is missing or damaged in the vault and in the backup, "
+            "everything else is copied. Either way the command names what is not whole, and fails. What was copied "
+            "before is held against the vault by its size, and what was cut short is copied again; --verify reads all "
+            "of it. If the vault, the tags or the accounts are gone altogether, as when a disk is not mounted, the "
+            "backup keeps them and the command fails; into a new folder nothing is copied then. "
+            "The search index and the vectors for search by meaning are not "
+            "copied: `siftd rebuild` makes them again, also from the backup as it lies there (--vault FOLDER/vault, "
+            "and so on). To make all vectors again can take an hour or more on this machine, or costs what a provider "
+            "asks for: to spare that, copy vectors/ from siftd's data folder too, while no siftd runs. Not copied "
+            "either are config.toml, pricing.toml and what you are signed in to: keep a copy of your own of these two "
+            "files, and sign in again. To restore, copy vault/, annotations/, accounts/ and siftd.db, as many of them "
+            "as the backup has, back to siftd's data folder and run `siftd rebuild`. If siftd has been used on that "
+            "machine since, move away what it has there first: a copy laid over it would take the place of newer logs "
+            "and tags. If the machine pushes to a server, run `siftd db pull NAME` next, before `siftd ingest` or "
+            "`siftd serve` takes in logs: what it captures anew, the server has as something else. To restore one "
+            "account, copy its folder back into accounts/ and run `siftd ingest`."
+        ),
+        parents=[shared],
     )
-    report.render()
-    return 0
-
-
-def cmd_db_schema_version(args) -> int:
-    """Show migration triage info: current version, target, and pending migrations."""
-    db = resolve_db(args)
-
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    from siftd.api import open_database, schema_version
-    from siftd.api.migrations import get_schema_version_info
-
-    # Triage command — must report the on-disk version even when stale.
-    conn = open_database(db, read_only=True, auto_upgrade=False)
-    try:
-        current = schema_version(conn)
-    finally:
-        conn.close()
-
-    info = get_schema_version_info(current)
-    target = info["target_version"]
-    pending = info["pending"]
-    all_migrations = info["all_migrations"]
-
-    from siftd.output.listing import StatusReport
-    from siftd.output.status import severity_mark
-
-    if current > target:
-        if getattr(args, "json", False):
-            print(json.dumps({
-                **info,
-                "error": (
-                    f"DB schema version {current} is newer than this siftd "
-                    f"supports (max {target}). Upgrade siftd."
-                ),
-            }))
-        else:
-            glyph, sev_style = severity_mark("error")
-            report = StatusReport()
-            report.preamble(
-                {
-                    "Current version": str(current),
-                    "Target version": str(target),
-                    "Status": [(
-                        f"{glyph} ERROR: DB version {current} exceeds supported "
-                        f"max {target} — upgrade siftd.",
-                        sev_style,
-                    )],
-                }
-            )
-            report.render()
-        return 1
-
-    if getattr(args, "json", False):
-        print(json.dumps(info))
-        return 0
-
-    if not pending:
-        status_text, severity = "up to date", None
-    elif len(pending) == 1:
-        status_text, severity = "1 migration pending", "warning"
-    else:
-        status_text, severity = f"{len(pending)} migrations pending", "warning"
-    glyph, sev_style = severity_mark(severity)
-
-    report = StatusReport()
-    report.preamble(
-        {
-            "Current version": str(current),
-            "Target version": str(target),
-            "Status": [(f"{glyph} {status_text}", sev_style)],
-        }
+    backup.add_argument("folder", metavar="FOLDER", help="Where to keep the backup: a new folder, or an earlier backup")
+    backup.add_argument(
+        "--verify",
+        action="store_true",
+        help="Also read every piece of text in the backup and copy again what is damaged, and the old database anyway",
     )
-    report.lines_section(
-        "Registered migrations",
-        [f"v{v} ({'pending' if v > current else 'applied'})" for v in all_migrations],
-    )
-    if pending:
-        report.note("Run 'siftd ingest' to apply pending migrations.")
-    report.render()
-    return 0
-
-
-def cmd_db_stats(args) -> int:
-    """Show database statistics (delegates to status implementation)."""
-    from siftd.cli.meta import cmd_status
-
-    return cmd_status(args)
-
-
-def cmd_db_workspaces(args) -> int:
-    """List workspaces (delegates to workspaces implementation)."""
-    from siftd.cli.meta import cmd_workspaces
-
-    return cmd_workspaces(args)
-
-
-def cmd_db_path(args) -> int:
-    """Show XDG paths (delegates to path implementation)."""
-    from siftd.cli.meta import cmd_path
-
-    return cmd_path(args)
-
-
-def cmd_db_vacuum(args) -> int:
-    """Compact the database and optimize indexes."""
-    db = resolve_db(args)
-
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    from siftd.api.database import vacuum_database
-    from siftd.output.progress_view import blocking_step
-
-    size_before = db.stat().st_size
-    with blocking_step("vacuum") as step:
-        step.phase(f"compacting {fmt_bytes(size_before)}")
-        vacuum_database(db)
-    size_after = db.stat().st_size
-    saved = size_before - size_after
-
-    from siftd.output.listing import StatusReport
-
-    pairs = {
-        "Before": fmt_bytes(size_before),
-        "After": fmt_bytes(size_after),
-    }
-    if saved > 0:
-        pairs["Saved"] = f"{fmt_bytes(saved)} ({saved / size_before * 100:.1f}%)"
-    report = StatusReport()
-    report.preamble(pairs)
-    if saved <= 0:
-        report.note("No space reclaimed (database already compact).")
-    report.render()
-    return 0
-
-
-def cmd_db_backup(args) -> int:
-    """Create a consistent backup of the database."""
-    db = resolve_db(args)
-
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    target = Path(args.output)
-    if target.exists() and not args.force:
-        status.error(f"Target already exists: {target}", hint="Use --force to overwrite.")
-        return 1
-
-    if target.exists():
-        target.unlink()
-
-    from siftd.api.database import backup_database
-    from siftd.output.progress_view import blocking_step
-
-    with blocking_step("backup") as step:
-        def _pages(copied: int, total: int) -> None:
-            pct = int(100 * copied / total) if total else 100
-            step.phase(f"copying {pct}%")
-
-        backup_database(db, target, on_pages=_pages)
-
-    size = target.stat().st_size
-    status.confirm(f"Backed up to: {target} ({fmt_bytes(size)})")
-    return 0
-
-
-def cmd_db_restore(args) -> int:
-    """Restore the database from a backup file."""
-    source = Path(args.input)
-
-    if not source.exists():
-        status.error(f"Backup file not found: {source}")
-        return 1
-
-    # Validate SQLite magic bytes
-    with open(source, "rb") as f:
-        header = f.read(16)
-    if not header.startswith(b"SQLite format 3\x00"):
-        status.error(f"Not a valid SQLite database: {source}")
-        return 1
-
-    db = resolve_db(args)
-
-    if getattr(args, "dry_run", False):
-        from siftd.api.database import database_preview, restore_source_preview
-
-        src_schema_ver, src_counts = restore_source_preview(source)
-        tgt_schema_ver, tgt_counts = database_preview(db) if db.exists() else (None, {})
-        from siftd.output.listing import print_definitions, print_heading
-        from siftd.output.status import severity_mark
-        from siftd.output.table import print_table
-        from siftd.output.terminal import prefers_ascii
-
-        downgrade = False
-        if tgt_schema_ver is None:
-            schema = f"v{src_schema_ver} (target does not exist)"
-        elif tgt_schema_ver == src_schema_ver:
-            schema = f"v{src_schema_ver} (no change)"
-        elif src_schema_ver > tgt_schema_ver:
-            schema = f"v{tgt_schema_ver} → v{src_schema_ver} (upgrade)"
-        else:
-            schema = f"v{tgt_schema_ver} → v{src_schema_ver} (DOWNGRADE)"
-            downgrade = True
-
-        as_ascii = prefers_ascii()
-        # None is the all-clear ✓; a downgrade earns a warning-coloured ⚠.
-        glyph, glyph_style = severity_mark("warning" if downgrade else None, as_ascii=as_ascii)
-        count_rows = [
-            [tbl, fmt_count(src_counts.get(tbl, 0)), fmt_count(tgt_counts.get(tbl, 0))]
-            for tbl in dict.fromkeys(list(src_counts) + list(tgt_counts))
-        ]
-        print_heading("[Dry run] Restore preview")
-        print_definitions([
-            ("Source", str(source)),
-            ("Target", str(db)),
-            ("Schema version", [(glyph, glyph_style), (f" {schema}", None)]),
-        ])
-        print()
-        # The table's own header (table | source | target) is self-describing —
-        # no separate "row counts" heading.
-        if count_rows:
-            print_table(["table", "source", "target"], count_rows)
-        else:
-            print("  (no tables to compare)")
-        return 0
-
-    if db.exists() and not args.force:
-        status.error(f"Database already exists: {db}", hint="Use --force to overwrite.")
-        return 1
-
-    from siftd.api.database import restore_database
-    from siftd.output.progress_view import blocking_step
-
-    with blocking_step("restore") as step:
-        step.phase(f"restoring {fmt_bytes(source.stat().st_size)}")
-        restore_database(source, db, overwrite=args.force)
-    size = db.stat().st_size
-    status.confirm(f"Restored to: {db} ({fmt_bytes(size)})")
-    return 0
-
-
-def cmd_db_slice(args) -> int:
-    """Export a filtered subset of conversations into a standalone SQLite database."""
-    from siftd.api.slice import slice_database
-    from siftd.cli._filters import extract_filter_args
-
-    db = resolve_db(args)
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    target = Path(args.output)
-    if target.exists() and not args.force:
-        status.error(f"Target already exists: {target}", hint="Use --force to overwrite.")
-        return 1
-
-    if target.exists():
-        target.unlink()
-
-    from siftd.output.progress_view import blocking_step
-
-    filters = extract_filter_args(args)
-    rebuild_fts = not args.no_fts
-
-    try:
-        with blocking_step("slice") as step:
-            step.phase("copying matching conversations")
-            result = slice_database(
-                source_db=db,
-                target_path=target,
-                workspace=filters.workspace,
-                model=filters.model,
-                since=filters.since,
-                before=filters.before,
-                tag=filters.tag,
-                all_tags=filters.all_tags,
-                no_tag=filters.no_tag,
-                tag_kind=filters.tag_kind,
-                tool=filters.tool,
-                tool_tag=filters.tool_tag,
-                search=filters.search,
-                owner=filters.owner,
-                rebuild_fts=rebuild_fts,
-            )
-    except FileNotFoundError as e:
-        status.error(str(e))
-        return 1
-
-    count = result["conversations"]
-    size = result["size_bytes"]
-    status.confirm(f"Sliced {count} conversation(s) to: {target} ({fmt_bytes(size)})")
-    return 0
-
-
-def cmd_db_merge(args) -> int:
-    """Merge an external database (slice) into the main database."""
-    source = Path(args.input)
-
-    if not source.exists():
-        status.error(f"Source file not found: {source}")
-        return 1
-
-    # Validate SQLite magic bytes
-    with open(source, "rb") as f:
-        header = f.read(16)
-    if not header.startswith(b"SQLite format 3\x00"):
-        status.error(f"Not a valid SQLite database: {source}")
-        return 1
-
-    db = resolve_db(args)
-
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    from siftd.api.merge import merge_database
-    from siftd.output.progress_view import blocking_step
-
-    dry_run = args.dry_run
-    replace = not args.no_replace
-
-    try:
-        with blocking_step("merge") as step:
-            step.phase(f"merging {fmt_bytes(source.stat().st_size)}")
-            result = merge_database(
-                target_db=db,
-                source_path=source,
-                dry_run=dry_run,
-                replace=replace,
-                preflight=not args.no_preflight,
-            )
-    except (RuntimeError, SiftdError) as e:
-        # SiftdError: PreflightError/SchemaUpgradeRequiredError shed their
-        # RuntimeError base; catch locally to keep the "Merge failed:" context
-        # the backstop wouldn't add.
-        status.error(f"Merge failed: {e}")
-        return 1
-
-    prefix = "[Dry run] " if dry_run else ""
-    status.confirm(f"{prefix}Merged from: {source}")
-    conv_parts = [f"{result['conversations']} new"]
-    if result["replaced_conversations"]:
-        conv_parts.append(f"{result['replaced_conversations']} replaced")
-    conv_parts.append(f"{result['skipped_conversations']} skipped")
-    fields = [
-        ("Conversations", ", ".join(conv_parts)),
-        ("Content blobs", str(result["content_blobs"])),
-    ]
-    if result["tags"]:
-        fields.append(("Tags", f"{result['tags']} new"))
-    if result["workspaces_matched"]:
-        fields.append(("Workspaces", f"{result['workspaces_matched']} matched by git remote"))
-    from siftd.output.listing import print_definitions
-
-    print_definitions(fields)
-    return 0
-
-
-def cmd_db_receive(args) -> int:
-    """Receive a database from stdin and create-or-merge into the local database.
-
-    Designed to be called via SSH pipe:
-        ssh host siftd --db /path db receive < slice.db
-    """
-    db = resolve_db(args)
-
-    if sys.stdin.isatty():
-        print(
-            json.dumps({"error": "No data on stdin. Pipe a database file."}),
-            file=sys.stderr,
-        )
-        return 1
-
-    from siftd.api.sync import SYNC_PROTOCOL_VERSION, parse_sync_header
-
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix="siftd-receive-", suffix=".db", delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            # Read enough bytes to detect the protocol header.
-            preamble = sys.stdin.buffer.read(8)
-            version = parse_sync_header(preamble)
-            if version is not None:
-                if version > SYNC_PROTOCOL_VERSION:
-                    print(
-                        json.dumps({
-                            "error": (
-                                f"Incompatible sync protocol version {version}, "
-                                f"max supported is {SYNC_PROTOCOL_VERSION}. "
-                                "Upgrade this host."
-                            ),
-                            "error_type": "protocol_mismatch",
-                        }),
-                        file=sys.stderr,
-                    )
-                    return 1
-                # Strip header, write remaining data.
-                shutil.copyfileobj(sys.stdin.buffer, tmp)
-            else:
-                # No header (old sender) — write the preamble we already
-                # read, then stream the rest.
-                tmp.write(preamble)
-                shutil.copyfileobj(sys.stdin.buffer, tmp)
-
-        if tmp_path.stat().st_size == 0:
-            print(
-                json.dumps({"error": "Empty input on stdin."}),
-                file=sys.stderr,
-            )
-            return 1
-
-        if getattr(args, "dry_run", False):
-            from siftd.api.database import PreflightError, database_preview, run_preflight
-
-            try:
-                run_preflight(tmp_path)
-            except PreflightError as exc:
-                print(json.dumps({"error": str(exc)}), file=sys.stderr)
-                return 1
-
-            _, src_counts = database_preview(tmp_path)
-            tgt_counts = database_preview(db)[1] if db.exists() else {}
-
-            from siftd.output.listing import print_definitions, print_heading
-            from siftd.output.status import severity_mark
-            from siftd.output.table import print_table
-            from siftd.output.terminal import prefers_ascii
-
-            as_ascii = prefers_ascii()
-            ok_glyph, ok_style = severity_mark(None, as_ascii=as_ascii)  # all-clear ✓
-            target_state = "would create new DB" if not db.exists() else "would merge into existing DB"
-            count_rows = [
-                [tbl, fmt_count(src_counts.get(tbl, 0)), fmt_count(tgt_counts.get(tbl, 0))]
-                for tbl in dict.fromkeys(list(src_counts) + list(tgt_counts))
-            ]
-            print_heading("[Dry run] Receive preview")
-            print_definitions([
-                ("Target", target_state),
-                ("Preflight", [(ok_glyph, ok_style), (" ok", None)]),
-            ])
-            print()
-            # The table's own header (table | incoming | target) is self-describing.
-            if count_rows:
-                print_table(["table", "incoming", "target"], count_rows)
-            else:
-                print("  (no tables to compare)")
-            return 0
-
-        if getattr(args, "stage", False):
-            from siftd.api.inbox import stage_payload
-
-            if getattr(args, "no_preflight", False):
-                status.info(
-                    "--no-preflight is ignored when staging; "
-                    "preflight runs at process time."
-                )
-            result = stage_payload(tmp_path, db)
-            print(json.dumps(result))
-            return 0
-
-        from siftd.api.receive import receive_database
-
-        # --no-fts is accepted and ignored without a warning: it is part of
-        # what sync clients send (api/sync.py::_push_ssh), and receive's
-        # stderr is what they show the user when a push fails.
-        result = receive_database(tmp_path, db, preflight=not args.no_preflight)
-        print(json.dumps(result))
-        return 0
-
-    except (ValueError, RuntimeError, SiftdError) as e:
-        # SiftdError keeps taxonomy members that shed their built-in bases
-        # (PreflightError, SchemaUpgradeRequiredError) inside the JSON error
-        # envelope this wire-facing command owes machine consumers — the
-        # human-format backstop in main() must not see them.
-        print(json.dumps({"error": str(e)}), file=sys.stderr)
-        return 1
-    except sqlite3.OperationalError as e:
-        msg = str(e)
-        error_type = "database_locked" if "locked" in msg else "sqlite_error"
-        print(
-            json.dumps({"error": msg, "error_type": error_type}),
-            file=sys.stderr,
-        )
-        return 1
-    finally:
-        if tmp_path is not None:
-            remove_database(tmp_path)
-
-
-def cmd_db_process(args) -> int:
-    """Merge all staged inbox payloads into the database."""
-    from siftd.api.inbox import process_inbox
-
-    db = resolve_db(args)
-    results = process_inbox(db)
-
-    if not results:
-        status.info("No staged payloads to process.")
-        return 0
-
-    # A severity-bearing result log: each payload's outcome carries its severity
-    # glyph (merged ✓ / skipped ℹ / error ✗). The log IS the command's answer, so
-    # it rides stdout whole — info/error override their default stderr stream so a
-    # `db process > log` redirect captures every outcome, not just the merges.
-    errors = 0
-    for r in results:
-        if r["status"] == "done":
-            status.confirm(
-                f"{r['id']}: merged ({r.get('conversations', 0)} conversations)"
-            )
-        elif r["status"] == "skipped":
-            status.info(f"{r['id']}: skipped (claimed by another processor)", stream=sys.stdout)
-        else:
-            status.error(f"{r['id']}: {r.get('error', 'unknown')}", stream=sys.stdout)
-            errors += 1
-
-    summary = f"Processed {len(results)} payload(s), {errors} error(s)."
-    if errors:
-        status.warning(summary, stream=sys.stdout)
-    else:
-        status.confirm(summary)
-    return 1 if errors else 0
-
-
-def cmd_db_sync_status(args) -> int:
-    """Report sync capabilities and inbox status as JSON."""
-    from siftd.api.inbox import get_inbox_status
-    from siftd.api.sync import SYNC_CAPABILITIES, SYNC_PROTOCOL_VERSION
-    from siftd.config import get_config, parse_size_bytes
-
-    db = resolve_db(args)
-    inbox = get_inbox_status(db)
-    max_body_size = parse_size_bytes(
-        str(get_config("serve.request_max_body_size") or "500MB")
-    )
-
-    status = {
-        "capabilities": sorted(SYNC_CAPABILITIES),
-        "inbox": inbox,
-        "max_body_size": max_body_size,
-        "protocol_version": SYNC_PROTOCOL_VERSION,
-    }
-    print(json.dumps(status))
-    return 0
-
-
-def cmd_db_send(args) -> int:
-    """Slice the local database and write binary SQLite to stdout.
-
-    Metadata (conversation count, size) goes to stderr as JSON.
-    Designed for SSH pipe usage — the inverse of ``db receive``.
-    """
-    from siftd.api.slice import slice_database
-    from siftd.api.sync import SYNC_HEADER
-
-    db = resolve_db(args)
-    if not db.exists():
-        print(
-            json.dumps({"error": f"Database not found: {db}"}),
-            file=sys.stderr,
-        )
-        return 1
-
-    if sys.stdout.isatty():
-        print(
-            json.dumps({"error": "stdout is a terminal. Pipe to a file or command."}),
-            file=sys.stderr,
-        )
-        return 1
-
-    rebuild_fts = not args.no_fts
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix="siftd-send-", suffix=".db", delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-
-        result = slice_database(
-            source_db=db,
-            target_path=tmp_path,
-            since=getattr(args, "since", None),
-            workspace=getattr(args, "workspace", None),
-            tag=getattr(args, "tag", None),
-            no_tag=getattr(args, "no_tag", None),
-            owner=getattr(args, "owner", None),
-            rebuild_fts=rebuild_fts,
-        )
-
-        conversations = result["conversations"]
-        if conversations == 0:
-            print(
-                json.dumps({"conversations": 0, "size_bytes": 0}),
-                file=sys.stderr,
-            )
-            return 0
-
-        size_bytes = tmp_path.stat().st_size
-        sys.stdout.buffer.write(SYNC_HEADER)
-        with open(tmp_path, "rb") as f:
-            shutil.copyfileobj(f, sys.stdout.buffer)
-
-        print(
-            json.dumps({"conversations": conversations, "size_bytes": size_bytes}),
-            file=sys.stderr,
-        )
-        return 0
-
-    except FileNotFoundError as e:
-        print(json.dumps({"error": str(e)}), file=sys.stderr)
-        return 1
-    finally:
-        if tmp_path is not None:
-            remove_database(tmp_path)
-
-
-def _notice_remote(kind: str) -> None:
-    if notice := DEPRECATED_REMOTES.get(kind):
-        show_deprecation(notice)
-
-
-def cmd_db_pull(args) -> int:
-    """Pull conversations from a sync remote."""
-    from siftd.api.sync import SyncError, SyncRemote, sync_pull
-    from siftd.config_sync import get_sync_remote
-
-    remote_cfg = get_sync_remote(args.name)
-    if remote_cfg is None:
-        status.error(
-            f"Remote '{args.name}' not found.",
-            hint="Run 'siftd db remote list' to see configured remotes.",
-        )
-        return 1
-
-    remote = SyncRemote.from_config(remote_cfg)
-    cli_strategy = getattr(args, "strategy", None)
-    if cli_strategy is not None:
-        remote.strategy = cli_strategy
-    _notice_remote(remote.kind)
-
-    db = resolve_db(args)
-
-    dry_run = getattr(args, "dry_run", False)
-    location = f"{remote.host}:{remote.path}" if remote.host else remote.path
-
-    if not dry_run:
-        chrome_line(f"Pulling from {args.name} ({location})...")
-
-    # Live transfer bar only on a real run (dry-run just queries the remote).
-    live, on_progress = _transfer_progress(enabled=not dry_run)
-    started = perf_counter()
-    try:
-        with live:
-            result = sync_pull(
-                db_path=db,
-                remote=remote,
-                since=getattr(args, "since", None),
-                pull_all=getattr(args, "pull_all", False),
-                workspace=getattr(args, "workspace", None),
-                tag=getattr(args, "tag", None),
-                no_tag=getattr(args, "no_tag", None),
-                owner=getattr(args, "owner", None),
-                dry_run=dry_run,
-                on_progress=on_progress,
-            )
-    except SyncError as e:
-        status.error(f"Pull failed: {e}")
-        return 1
-
-    if result.conversations == 0:
-        status.confirm(f"Nothing new to pull from {args.name}.")
-        return 0
-
-    size = fmt_bytes(result.size_bytes)
-
-    if result.dry_run:
-        status.confirm(f"Would pull {fmt_count(result.conversations)} conversations from {args.name} ({size})")
-    else:
-        status.confirm(
-            f"Pulled {fmt_count(result.conversations)} conversations ({size}) "
-            f"in {fmt_duration(perf_counter() - started)}"
-        )
-    return 0
-
-
-def cmd_db_remote_add(args) -> int:
-    """Register a sync remote."""
-    from siftd.api.sync import parse_remote_target, remote_kind, remote_location
-    from siftd.config_sync import set_sync_remote
-
-    host, path = parse_remote_target(args.target)
-    _notice_remote(remote_kind(host, path))
-    set_sync_remote(args.name, host, path)
-    status.confirm(f"Added remote '{args.name}': {remote_location(host, path)}")
-    return 0
-
-
-def cmd_db_remote_list(args) -> int:
-    """List sync remotes."""
-    from siftd.api.sync import remote_location
-    from siftd.config_sync import get_sync_remotes
-
-    remotes = get_sync_remotes()
-    if not remotes:
-        status.info(
-            "No remotes configured.",
-            hint="Add one with: siftd db remote add <name> <host:path> (or an http(s):// URL)",
-        )
-        return 0
-
-    pairs: list[tuple[str, str]] = []
-    for r in remotes:
-        pairs.append((r["name"], remote_location(r["host"], r["path"])))
-        if r["last_push"]:
-            pairs.append(("", f"last push: {fmt_timestamp(r['last_push'])}"))
-        if r.get("last_pull"):
-            pairs.append(("", f"last pull: {fmt_timestamp(r['last_pull'])}"))
-
-    from siftd.output.listing import print_definitions
-
-    print_definitions(pairs)
-    return 0
-
-
-def cmd_db_remote_remove(args) -> int:
-    """Unregister a sync remote."""
-    from siftd.config_sync import remove_sync_remote
-
-    if remove_sync_remote(args.name):
-        status.confirm(f"Removed remote '{args.name}'.")
-        return 0
-    else:
-        status.error(f"Remote '{args.name}' not found.")
-        return 1
-
-
-def _transfer_progress(enabled: bool):
-    import contextlib
-
-    from siftd.output.live import LiveRegion
-    from siftd.output.progress_view import ProgressConsumer
-
-    if enabled:
-        consumer = ProgressConsumer(shape="bars", live=LiveRegion())
-        if consumer.active:
-            return consumer, consumer.feed
-    return contextlib.nullcontext(), None
-
-
-def cmd_db_push(args) -> int:
-    """Push conversations to a sync remote."""
-    from siftd.api.sync import SyncError, SyncRemote, sync_push
-    from siftd.config_sync import get_sync_remote
-
-    remote_cfg = get_sync_remote(args.name)
-    if remote_cfg is None:
-        status.error(
-            f"Remote '{args.name}' not found.",
-            hint="Run 'siftd db remote list' to see configured remotes.",
-        )
-        return 1
-
-    remote = SyncRemote.from_config(remote_cfg)
-    cli_strategy = getattr(args, "strategy", None)
-    if cli_strategy is not None:
-        remote.strategy = cli_strategy
-    _notice_remote(remote.kind)
-
-    db = resolve_db(args)
-    if not db.exists():
-        status.db_missing(db)
-        return 1
-
-    dry_run = getattr(args, "dry_run", False)
-    location = f"{remote.host}:{remote.path}" if remote.host else remote.path
-
-    if not dry_run:
-        chrome_line(f"Pushing to {args.name} ({location})...")
-
-    # Live transfer bar only on a real run (a dry-run does no per-window work).
-    live, on_progress = _transfer_progress(enabled=not dry_run)
-
-    since = getattr(args, "since", None)
-    push_all = getattr(args, "push_all", False)
-    can_resume = not dry_run and since is None and not push_all and remote.strategy != "full"
-    delivered = False
-
-    def _track(event) -> None:
-        nonlocal delivered
-        if event.group == "windows" and event.tally.get("conversations", 0) > 0:
-            delivered = True
-        if on_progress is not None:
-            on_progress(event)
-
-    resume = "Re-run the same command to continue with the same filters."
-
-    started = perf_counter()
-    try:
-        with status.interrupt_hint(
-            lambda: f"{resume} Revisions recorded as delivered will be skipped." if can_resume and delivered else None,
-        ), live:
-            result = sync_push(
-                db_path=db,
-                remote=remote,
-                since=since,
-                push_all=push_all,
-                workspace=getattr(args, "workspace", None),
-                tag=getattr(args, "tag", None),
-                no_tag=getattr(args, "no_tag", None),
-                owner=getattr(args, "owner", None),
-                dry_run=dry_run,
-                on_progress=_track if can_resume or on_progress is not None else None,
-            )
-    except SyncError as e:
-        status.error(f"Push failed: {e}")
-        return 1
-    except FileNotFoundError as e:
-        status.error(str(e))
-        return 1
-
-    if result.conversations == 0:
-        status.confirm(f"Nothing new to push to {args.name}.")
-        return 0
-
-    size = fmt_bytes(result.size_bytes)
-    suffix = " (new remote database)" if not result.remote_existed else ""
-
-    if result.dry_run:
-        window_hint = f" in {result.windows} windows" if result.windows > 1 else ""
-        status.confirm(f"Would push {fmt_count(result.conversations)} conversations to {args.name} ({size}){window_hint}")
-    else:
-        window_hint = f" ({result.windows} windows)" if result.windows > 1 else ""
-        # Server-stamped ownership count: only authenticated HTTP pushes to a
-        # server that reports it set this — None (older server, no auth,
-        # local/SSH transport) omits the suffix rather than showing a fake 0.
-        owned_hint = f", {fmt_count(result.owned)} owned" if result.owned is not None else ""
-        elapsed = fmt_duration(perf_counter() - started)
-        status.confirm(
-            f"Pushed {fmt_count(result.conversations)} conversations "
-            f"({size}{owned_hint}){suffix}{window_hint} in {elapsed}"
-        )
-        if can_resume and result.windows > 1 and not result.last_push_updated:
-            status.warning(
-                "Partial push — some windows may not have completed.",
-                hint=resume,
-            )
-    return 0
-
-
-def build_db_parser(subparsers) -> None:
-    """Add the 'db' subparser with nested subcommands."""
-    p_db = subparsers.add_parser(
-        "db",
-        help="Container-level operations on the siftd database",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Inspection:
-  siftd db info                          # database file metadata
-  siftd db schema-version                # migration triage info
-  siftd db stats                         # full statistics
-  siftd db workspaces                    # list workspaces
-  siftd db path                          # show XDG paths
-  siftd db sync-status                   # sync capabilities and inbox state
-
-Maintenance:
-  siftd db vacuum                        # compact database
-  siftd db backup /tmp/siftd.db          # online backup
-  siftd db restore /tmp/siftd.db         # restore from backup
-
-Sync:
-  siftd db slice out.db -w project       # export filtered subset
-  siftd db merge laptop-slice.db         # merge slice into main DB
-  siftd db send > slice.db               # send via stdout (SSH pipe)
-  siftd db push alcove                   # push delta to remote
-  siftd db pull alcove                   # pull delta from remote
-
-Sync remotes:
-  siftd db remote add alcove host:path   # register sync remote
-  siftd db receive < slice.db            # receive via stdin (SSH pipe)
-  siftd db process                       # process staged inbox payloads""",
-    )
-    db_sub = p_db.add_subparsers(dest="db_command")
-
-    # info
-    p_info = db_sub.add_parser("info", help="Show database file metadata and schema info")
-    p_info.set_defaults(func=cmd_db_info)
-
-    # schema-version
-    p_schema_version = db_sub.add_parser(
-        "schema-version",
-        help="Show migration triage info: current version, target, pending migrations",
-    )
-    p_schema_version.add_argument("--json", action="store_true", help="Output as JSON")
-    p_schema_version.set_defaults(func=cmd_db_schema_version)
-
-    # stats (absorbs status)
-    p_stats = db_sub.add_parser("stats", help="Show database statistics")
-    p_stats.add_argument("--json", action="store_true", help="Output as JSON")
-    p_stats.set_defaults(func=cmd_db_stats)
-
-    # workspaces (absorbs workspaces)
-    p_workspaces = db_sub.add_parser("workspaces", help="List workspaces with conversation counts")
-    p_workspaces.add_argument("--json", action="store_true", help="Output as JSON")
-    p_workspaces.add_argument("-n", "--limit", type=int, default=0, help="Max workspaces (0 = all)")
-    p_workspaces.set_defaults(func=cmd_db_workspaces)
-
-    # path (absorbs path)
-    p_path = db_sub.add_parser("path", help="Show XDG paths")
-    p_path.set_defaults(func=cmd_db_path)
-
-    # vacuum
-    p_vacuum = db_sub.add_parser("vacuum", help="Compact database and optimize indexes")
-    p_vacuum.set_defaults(func=cmd_db_vacuum)
-
-    # backup
-    p_backup = db_sub.add_parser("backup", help="Create a consistent online backup")
-    p_backup.add_argument("output", help="Output file path")
-    p_backup.add_argument("--force", action="store_true", help="Overwrite existing file")
-    p_backup.set_defaults(func=cmd_db_backup)
-
-    # restore
-    p_restore = db_sub.add_parser("restore", help="Restore database from a backup file")
-    p_restore.add_argument("input", help="Backup file path")
-    p_restore.add_argument("--force", action="store_true", help="Overwrite existing database")
-    p_restore.add_argument("--dry-run", action="store_true", help="Preview restore without modifying database")
-    p_restore.set_defaults(func=cmd_db_restore)
-
-    # slice
-    p_slice = db_sub.add_parser(
-        "slice",
-        help=deprecated_help("Export filtered conversations into a standalone database"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd db slice out.db                          # copy all conversations
-  siftd db slice out.db -w project --since 7d    # filter by workspace and date
-  siftd db slice out.db -l research:auth         # filter by tag
-  siftd db slice out.db --no-fts                 # skip FTS5 rebuild""",
-    )
-    p_slice.add_argument("output", help="Output database path")
-    p_slice.add_argument("--force", action="store_true", help="Overwrite existing file")
-    p_slice.add_argument("--no-fts", action="store_true", help="Skip FTS5 index rebuild in output")
-
-    from siftd.cli._filters import add_filter_args
-
-    add_filter_args(p_slice)
-    p_slice.set_defaults(func=cmd_db_slice)
-
-    # merge
-    p_merge = db_sub.add_parser(
-        "merge",
-        help=deprecated_help("Merge an external database (slice) into the main database"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd db merge laptop-slice.db              # merge slice into main DB
-  siftd db merge laptop-slice.db --dry-run    # preview what would be merged""",
-    )
-    p_merge.add_argument("input", help="Source database path to merge in")
-    p_merge.add_argument("--dry-run", action="store_true", help="Preview merge without modifying database")
-    p_merge.add_argument("--no-replace", action="store_true",
-                         help="Keep existing conversations instead of replacing with newer versions")
-    p_merge.add_argument("--no-preflight", action="store_true",
-                         help="Skip structural integrity checks on source database")
-    p_merge.set_defaults(func=cmd_db_merge)
-
-    # receive
-    p_receive = db_sub.add_parser(
-        "receive",
-        help=deprecated_help("Receive a database from stdin and create-or-merge into the local database"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Designed for SSH pipe usage — reads a slice DB from stdin and
-creates or merges it into the target database.
-
-examples:
-  ssh host siftd --db /path/team.db db receive < slice.db""",
-    )
-    # Permanent, without a protocol decision: api/sync.py::_push_ssh sends
-    # `--no-fts`, so dropping it breaks pushes from every client that predates
-    # the drop. Accepted silently and hidden from --help (#74).
-    p_receive.add_argument("--no-fts", action="store_true", help=argparse.SUPPRESS)
-    p_receive.add_argument("--stage", action="store_true",
-                           help="Stage payload in inbox for deferred merge (fast ACK)")
-    p_receive.add_argument("--no-preflight", action="store_true",
-                           help="Skip structural integrity checks on source database")
-    p_receive.add_argument("--dry-run", action="store_true",
-                           help="Preview incoming payload without writing to database")
-    p_receive.set_defaults(func=cmd_db_receive)
-
-    # process
-    p_process = db_sub.add_parser(
-        "process",
-        help=deprecated_help("Merge staged inbox payloads into the database"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Process all staged payloads from push operations that used --stage.
-
-examples:
-  siftd db process                           # merge all pending payloads""",
-    )
-    p_process.set_defaults(func=cmd_db_process)
-
-    # sync-status
-    p_sync_status = db_sub.add_parser(
-        "sync-status",
-        help=deprecated_help("Report sync capabilities and inbox status (JSON)"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Returns JSON with receiver capabilities and inbox state.
-Used by push pre-flight to negotiate the protocol.
-
-examples:
-  siftd db sync-status
-  ssh host siftd --db /path/team.db db sync-status""",
-    )
-    p_sync_status.set_defaults(func=cmd_db_sync_status)
-
-    # send
-    p_send = db_sub.add_parser(
-        "send",
-        help=deprecated_help("Slice the database and write binary SQLite to stdout"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Designed for SSH pipe usage — the inverse of ``db receive``.
-Writes a slice DB to stdout and metadata JSON to stderr.
-
-examples:
-  siftd db send > slice.db                           # send all conversations
-  siftd db send --since 7d > slice.db                # send last 7 days
-  siftd db send -w project > slice.db                # filter by workspace
-  ssh host siftd --db /path db send --no-fts > /tmp/pull.db""",
-    )
-    p_send.add_argument("--since", metavar="DATE", type=date_arg,
-                        help=f"Send conversations after this date ({DATE_VOCABULARY})")
-    p_send.add_argument("-w", "--workspace", metavar="SUBSTR",
-                        help="Filter by workspace path substring")
-    p_send.add_argument("--tag", action="append", metavar="TAG",
-                        help="Only send conversations with these tags (repeatable)")
-    p_send.add_argument("--no-tag", action="append", metavar="TAG",
-                        help="Exclude conversations with these tags (repeatable)")
-    p_send.add_argument("--owner", metavar="USER",
-                        help="Filter by conversation owner")
-    p_send.add_argument("--no-fts", action="store_true", default=True,
-                        help="Skip FTS5 index rebuild (default: skip)")
-    p_send.set_defaults(func=cmd_db_send)
-
-    # remote (sub-namespace)
-    p_remote = db_sub.add_parser(
-        "remote",
-        help="Manage sync remotes (add, list, remove)",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd db remote add homelab https://siftd.example.com  # HTTP(S) remote
-  siftd db remote add nas /mnt/nas/siftd/team.db    # local path
-  siftd db remote add alcove alcove:/data/team.db   # SSH remote
-  siftd db remote list                               # show all remotes
-  siftd db remote remove alcove                      # unregister""",
-    )
-    remote_sub = p_remote.add_subparsers(dest="remote_command")
-
-    p_remote_add = remote_sub.add_parser("add", help="Register a sync remote")
-    p_remote_add.add_argument("name", help="Remote name")
-    p_remote_add.add_argument("target", help="http(s):// URL. " + deprecated_help("Also /local/path, or host:path over SSH"))
-    p_remote_add.set_defaults(func=cmd_db_remote_add)
-
-    p_remote_list = remote_sub.add_parser("list", help="List sync remotes")
-    p_remote_list.set_defaults(func=cmd_db_remote_list)
-
-    p_remote_remove = remote_sub.add_parser("remove", help="Unregister a sync remote")
-    p_remote_remove.add_argument("name", help="Remote name to remove")
-    p_remote_remove.set_defaults(func=cmd_db_remote_remove)
-
-    p_remote.set_defaults(func=lambda args: (p_remote.print_help(), 0)[1])
-
-    # push
-    p_push = db_sub.add_parser(
+    push = commands.add_parser(
         "push",
-        help="Push conversations to a sync remote",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd db push alcove                       # push delta since last push
-  siftd db push alcove --since 7d            # push last 7 days
-  siftd db push alcove --all                 # push everything
-  siftd db push alcove --dry-run             # preview what would push
-  siftd db push alcove -w project            # filter by workspace""",
+        help="Send a siftd server what it is to get and does not have",
+        description=(
+            "Send a siftd server what this machine has captured, tagged and erased and the server does not have. What "
+            'the server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
+            "projects by name. A server with a list is not sent a conversation whose project is a guess, nor told the "
+            "name of any other project. What was erased here is erased there too."
+        ),
+        parents=[shared],
     )
-    p_push.add_argument("name", help="Remote name to push to")
-    p_push.add_argument("--since", metavar="DATE", type=date_arg,
-                        help=f"Push conversations after this date ({DATE_VOCABULARY})")
-    p_push.add_argument("--all", action="store_true", dest="push_all",
-                        help="Resend all matching conversations")
-    p_push.add_argument("--dry-run", action="store_true",
-                        help="Preview what would be pushed without transferring")
-    p_push.add_argument("-w", "--workspace", metavar="SUBSTR",
-                        help="Filter by workspace path substring")
-    p_push.add_argument("--tag", action="append", metavar="TAG",
-                        help="Only push conversations with these tags (repeatable)")
-    p_push.add_argument("--no-tag", action="append", metavar="TAG",
-                        help="Exclude conversations with these tags (repeatable)")
-    p_push.add_argument("--owner", metavar="USER",
-                        help="Filter by conversation owner")
-    p_push.add_argument("--strategy", choices=["incremental", "full"],
-                        help="Override push strategy (default: from config or incremental)")
-    p_push.set_defaults(func=cmd_db_push)
-
-    # pull
-    p_pull = db_sub.add_parser(
+    push.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
+    push.add_argument("--dry-run", action="store_true", help="Say what would be sent, and send nothing")
+    pull = commands.add_parser(
         "pull",
-        help="Pull conversations from a sync remote",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd db pull alcove                       # pull delta since last pull
-  siftd db pull alcove --since 7d            # pull last 7 days
-  siftd db pull alcove --all                 # pull everything
-  siftd db pull alcove --dry-run             # preview what would pull
-  siftd db pull alcove -w project            # filter by workspace""",
+        help="Bring back from a siftd server what this machine does not have",
+        description=(
+            "Bring back what a siftd server holds of yours and this machine does not have: the sessions of all your "
+            "machines, their tags, and what was erased. It is erased here too."
+        ),
+        parents=[shared],
     )
-    p_pull.add_argument("name", help="Remote name to pull from")
-    p_pull.add_argument("--since", metavar="DATE", type=date_arg,
-                        help=f"Pull conversations after this date ({DATE_VOCABULARY})")
-    p_pull.add_argument("--all", action="store_true", dest="pull_all",
-                        help="Pull all conversations (ignore last_pull)")
-    p_pull.add_argument("--dry-run", action="store_true",
-                        help="Preview what would be pulled without merging")
-    p_pull.add_argument("-w", "--workspace", metavar="SUBSTR",
-                        help="Filter by workspace path substring")
-    p_pull.add_argument("--tag", action="append", metavar="TAG",
-                        help="Only pull conversations with these tags (repeatable)")
-    p_pull.add_argument("--no-tag", action="append", metavar="TAG",
-                        help="Exclude conversations with these tags (repeatable)")
-    p_pull.add_argument("--owner", metavar="USER",
-                        help="Filter by conversation owner")
-    p_pull.add_argument("--strategy", choices=["incremental", "full"],
-                        help="Override pull strategy (default: from config or incremental)")
-    p_pull.set_defaults(func=cmd_db_pull)
+    pull.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
+    old = commands.add_parser(
+        "import",
+        help="Take in what only siftd.db has, the database of siftd 0.17, so that it can be put away",
+        description=(
+            "Take into the vault what only siftd.db has, the database of siftd 0.17 and earlier: the conversations "
+            "whose logs are gone, the ids by which it knew the others, and the tags. siftd shows those conversations "
+            "already, but reads them from that file every time, and cannot erase, push or pull them; from then on they "
+            "are as any other. It needs an index that is up to date, so run `siftd ingest` first. siftd.db is only "
+            "read. What was imported already is not imported again: where an import was cut off, run `siftd ingest` "
+            "and then import again. When the command says that siftd no longer needs siftd.db, delete the file or put "
+            "it away; until you do, it still holds the text of conversations you erase. What siftd has no use for any "
+            "more stays in there: which searches were run, pins, tags on folders and single exchanges, and the ids "
+            "that 0.17 gave to single messages."
+        ),
+        parents=[shared],
+    )
+    old.add_argument("--dry-run", action="store_true", help="Say what would be imported, and import nothing")
+    old.add_argument(
+        "--unsure",
+        action="store_true",
+        help="Also what something may have been erased from, where the vault does not say from which conversation of a "
+        "file: you say that it was from others",
+    )
 
-    # bare 'siftd db' prints help
-    p_db.set_defaults(func=lambda args: (p_db.print_help(), 0)[1])
+
+@dataclass(frozen=True)
+class _Done:
+    """What a command did, and how it says so: ``said`` to a person, ``as_json`` to a program."""
+
+    answer: object
+    as_json: Mapping[str, Any]
+    said: Sequence[str]
+    warnings: Sequence[Remainder] = ()
+    errors: Sequence[Remainder] = ()
+    whole: bool = True
+
+
+def run(ns: argparse.Namespace, ctx: CallContext, line: Line, *, stdout: TextIO, stderr: TextIO) -> int:
+    command, what = {
+        "backup": (_back_up, lambda: f"backup to {Path(ns.folder).expanduser().absolute()}"),
+        "import": (_import, lambda: "import"),
+        "pull": (_pull, lambda: f"pull from {ns.remote}"),
+        "push": (_push, lambda: f"push to {ns.remote}"),
+    }[ns.db_command]
+    try:
+        if getattr(ns, "dry_run", False):
+            with line:
+                done = command(ns, ctx)
+        else:
+            with line, journal.run(what(), ctx.index_path) as this:
+                done = command(ns, ctx)
+                this.did(done.answer, (*done.warnings, *done.errors), whole=done.whole)
+    except (RemoteError, VaultError, IndexUnavailableError, IndexBusyError, OSError, ValueError) as exc:
+        stderr.write(f"error: {exc}\n")
+        if isinstance(exc, Diverged):
+            stderr.write(_how_to_go_on(ns, ctx) + "\n")
+        return 2 if ns.db_command == "backup" and isinstance(exc, ValueError) else 1
+    for kind, notes in (("warning", done.warnings), ("error", done.errors)):
+        for note in notes:
+            stderr.write(f"{kind}: {note.note}\n")
+    if ns.out_json:
+        stdout.write(render_json(done.as_json) + "\n")
+    elif not ns.quiet:
+        stdout.write("\n".join(done.said) + "\n")
+    return 0 if done.whole else 1
+
+
+def _how_to_go_on(ns: argparse.Namespace, ctx: CallContext) -> str:
+    """What a person can do whose machine and server do not have one history of it."""
+    if ns.db_command == "push":
+        return f"Nothing was sent. `siftd db pull {ns.remote}` brings what is missing here, or says why it cannot."
+    has = f"{ns.remote} has other logs under the name of this machine than there are here."
+    return f"{has} {_not_one_history(ns.remote, ctx)}"
+
+
+def _not_one_history(remote: str, ctx: CallContext) -> str:
+    return (
+        "If another machine has the name of this one too, give one of them another: `name` under [device] in "
+        "config.toml. If this one was set up again, or put back from a backup, and took in logs before it pulled, "
+        f"move {ctx.vault_dir} away and run `siftd rebuild`, `siftd db pull {remote}` and `siftd ingest`. "
+        "Keep what you moved until you see that nothing is missing."
+    )
+
+
+def _import(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    if unnamed := lacks_a_name(ns.device, path=ctx.config_path):
+        raise CannotImport(unnamed)
+    done = import_old_database(ctx, unsure=ns.unsure, dry_run=ns.dry_run)
+    stay = [
+        Remainder(
+            "only-in-old-database",
+            f"{_conversations(count)} stay{'s' * (count == 1)} in siftd.db alone: {why}",
+            count,
+        )
+        for why, count in done.left.items()
+    ]
+    return _Done(done, asdict(done), _said_of_import(done, ctx), (*done.notes, *stay), whole=not done.left)
+
+
+def _conversations(count: int) -> str:
+    return counted(count, "conversation")
+
+
+def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
+    verb = "Would import" if done.dry_run else "Imported"
+    lines = []
+    if done.conversations:
+        lines.append(f"{verb} {_conversations(done.conversations)} that nothing but siftd.db had")
+    if done.fuller:
+        lines.append(f"{verb} {_conversations(done.fuller)} that siftd.db says more of than the log")
+    if lines and done.size:
+        lines[-1] += f", {sized(done.size)}"
+    if done.names:
+        project = "project" if done.names == 1 else "projects"
+        lines.append(f"{verb} the old ids and {project} of {_conversations(done.names)} that siftd has already")
+    if done.tags:
+        lines.append(f"{verb} {counted(done.tags, 'tag')}")
+    not_needed = not done.left and not (done.dry_run and lines)
+    if not lines:
+        lines.append("Nothing to import")
+    if done.empty:
+        lines.append(f"Left out {_conversations(done.empty)} in which nobody said anything, as siftd does everywhere")
+    if done.erased:
+        lines.append(
+            f"Left out what siftd.db still says of {_conversations(done.erased)} that something was erased from"
+        )
+    if not_needed:
+        lines.append(f"siftd does not need {ctx.legacy_db} any more: you can delete it, or put it away")
+    return lines
+
+
+def _push(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    remote = Remote.configured(ns.remote, ctx.config_path)
+    with HttpSide(remote, step=ctx.step) as side:
+        side.check()
+        done = push_to(ctx, remote, side, dry_run=ns.dry_run)
+    choice, warnings = done.choice, [*_apart(done, ctx), *_warnings(done, done.choice)]
+    if done.erased_before and not done.dry_run:
+        warnings.append(Remainder("erased-before", f"not sent: {_kept_back(done)}", len(done.erased_before)))
+    return _Done(done, _as_json(done, choice), _said(done, choice), warnings)
+
+
+def _kept_back(done: Pushed) -> str:
+    """Why some logs are never sent, and what a person can do."""
+    count, there = len(done.erased_before), sum(one.is_there for one in done.erased_before)
+    logs, at_most = [one.log for one in done.erased_before], _MOST_NAMED if done.dry_run else _NAMED
+    why = f"{counted(count, 'log')}, {erased_before(logs, at_most=at_most)}"
+    if not there:
+        return why
+    has = _it(there) if there == count else f"{there:,} of them"
+    return f"{why}. {done.remote} has {has} from before"
+
+
+def _pull(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    remote = Remote.configured(ns.remote, ctx.config_path)
+    with HttpSide(remote, step=ctx.step) as side:
+        side.check()
+        done = pull_from(ctx, remote, side)
+    return _Done(done, _as_json(done, None), _said(done, None), (*done.notes, *_warnings(done, None)))
+
+
+_NAMED = 5  # logs in a line, of those that all have the same said of them
+
+
+def _apart(done: Pushed, ctx: CallContext) -> list[Remainder]:
+    """That logs were not sent of which the server has something else, and what a person can do."""
+    if not (names := [source_of(left.log) for left in done.left_out if isinstance(left.why, Diverged)]):
+        return []
+    those, more = ", ".join(names[:_NAMED]), f" and {len(names) - _NAMED:,} more" if len(names) > _NAMED else ""
+    note = (
+        f"{counted(len(names), 'log')} not sent, as {done.remote} has something else of {_it(len(names))} than this "
+        f"machine: {those}{more}. Neither copy changes, and what was erased of {_it(len(names))} here is still there. "
+        f"{_not_one_history(done.remote, ctx)}"
+    )
+    return [Remainder("log-left-out", note, len(names))]
+
+
+def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[Remainder]:
+    left_out = (left for left in done.left_out if not isinstance(left.why, Diverged))
+    said = [Remainder("log-left-out", f"{left.why}: left out") for left in left_out]
+    for server, count in done.not_own.items() if isinstance(done, Pushed) else ():
+        note = (
+            f"{_conversations(count)} not sent, as only {server} says that {_it(count)} came from this machine: "
+            "capture the log again where there still is one, or pull from a server that gets everything"
+        )
+        said.append(Remainder("not-sent", note, count))
+    for name, count in done.other_names.items() if isinstance(done, Pushed) else ():
+        note = (
+            f"{_conversations(count)} not sent, as {'it is' if count == 1 else 'they are'} here under the name {name}, "
+            f"which this machine does not have now: `siftd --device {name} db push {done.remote}` sends {_it(count)}"
+        )
+        said.append(Remainder("not-sent", note, count))
+    if choice and choice.unknown:
+        names = " or ".join(map(repr, choice.unknown))
+        said.append(Remainder("unknown-project", f"no project here is called {names}", len(choice.unknown)))
+    if choice and choice.unread:
+        note = (
+            f"{counted(choice.unread, 'log')} not sent, as the index has not read all of {_it(choice.unread)}: "
+            "`siftd ingest` reads what is new"
+        )
+        said.append(Remainder("not-sent", note, choice.unread))
+    if choice and choice.mixed:
+        note = (
+            f"{counted(choice.mixed, 'log')} not sent, with conversations of these projects and of others, or room "
+            "for them (OpenCode keeps all of a person's in one file): siftd sends a log whole"
+        )
+        said.append(Remainder("not-sent", note, choice.mixed))
+    if choice and choice.guesses and isinstance(done, Pushed) and not done.dry_run:
+        count = len(choice.guesses)
+        note = (
+            f"{_conversations(count)} not sent, as the project of {_it(count)} is a guess: "
+            f"`siftd db push {done.remote} --dry-run` says which"
+        )
+        said.append(Remainder("not-sent", note, count))
+    astray = _astray(done, choice) if choice and isinstance(done, Pushed) and not done.dry_run else ()
+    for is_there, what, to_do, those in astray:
+        note = f"{what}. `siftd db push {done.remote} --dry-run` says which, and {to_do}"
+        said.append(Remainder("not-known-there" if is_there else "not-sent", note, len(those)))
+    return said
+
+
+#: What there is to say of conversations that a server does not know to be where they are here, or would not: by whether
+#: it has them, and whether that is sure or only may be so.
+_ASTRAY = {
+    (False, True): "{not_sent}, as {remote} would not know which project {it_is} in here: what says so does not go "
+    "there, or {remote} has heard otherwise",
+    (False, False): "{not_sent}, as {remote} may not know which project {it_is} in here: it has logs that are not here "
+    "as they are there, and `siftd db pull {remote}` gets those of other machines",
+    (True, True): "on {remote} already, and it does not know which project {it_is} in here: what says so does not go "
+    "there, or {remote} has heard otherwise",
+    (True, False): "on {remote} already, and it may not know which project {it_is} in here: it has logs that are not "
+    "here as they are there, and `siftd db pull {remote}` gets those of other machines",
+}
+
+
+def _astray(done: Pushed, choice: Choice) -> Iterator[tuple[bool, str, str, list[Astray]]]:
+    """Those, by whether the server has them, with what there is to say of them, and with what a person can do."""
+    not_sent = "not to be sent" if done.dry_run else "not sent"
+    for (is_there, is_known), what in _ASTRAY.items():
+        alike = [one for one in (choice.stray if is_there else choice.would_stray) if one.is_known == is_known]
+        for by_old in (False, True):
+            if not (those := [one for one in alike if one.by_old_database == by_old]):
+                continue
+            it_is, them = ("it is", "it") if len(those) == 1 else ("they are", "them")
+            said = what.format(not_sent=not_sent, remote=done.remote, it_is=it_is)
+            to_do = f"`siftd project NAME ID` {'tells it' if is_there else f'sends {them}'}"
+            if by_old:
+                said += f". Here only siftd.db says it, of which {done.remote} hears nothing"
+                to_do = "`siftd db import` takes that in, and the next push after it "
+                to_do += "tells it" if is_there else f"sends {them}"
+            yield is_there, f"{_conversations(len(those))} {said}", to_do, those
+
+
+def _it(count: int) -> str:
+    return "it" if count == 1 else "them"
+
+
+def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
+    out: dict[str, object] = {
+        "remote": done.remote,
+        "sessions": done.sessions,
+        "bytes": done.size,
+        "left_out": [f"{left.device}/{left.log}" for left in done.left_out],
+    }
+    if isinstance(done, Pushed):
+        out |= {"dry_run": done.dry_run, "not_own": done.not_own, "other_names": done.other_names}
+        out["erased_before"] = [asdict(one) for one in done.erased_before]
+    else:
+        out["erased"] = [asdict(log) for log in done.erased]
+        out |= {"not_heard": done.not_heard, "in_our_name": done.in_our_name}
+        out |= {"not_theirs": done.not_theirs, "not_erased": done.not_erased}
+    if choice:
+        out["projects"] = [asdict(project) for project in choice.projects]
+        out["unknown_projects"] = choice.unknown
+        out["held_back"] = {
+            "unread": choice.unread,
+            "mixed": choice.mixed,
+            "in_no_project": choice.in_none,
+            "guessed": [asdict(guess) for guess in choice.guesses],
+            "not_known_there": [asdict(one) for one in choice.would_stray],
+        }
+        out["not_known_there"] = [asdict(one) for one in choice.stray]
+    return out
+
+
+def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
+    what = _conversations(done.sessions) if done.sessions else "tags or erasures"
+    size = sized(done.size)
+    if isinstance(done, Pulled):
+        lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
+        lines += _said_of_erased(done)
+        if done.not_heard:
+            times = "once" if done.not_heard == 1 else f"{done.not_heard:,} times"
+            lines.append(
+                f"  Not taken in: {times} it says which project something is in. That decides what is sent to a server "
+                "for some projects, so only one that gets everything may say it"
+            )
+        if done.in_our_name:
+            tags = "a tag" if done.in_our_name == 1 else f"{done.in_our_name:,} tags"
+            lines.append(
+                f"  Not taken in: {tags} in the name of this machine, which did not give {_it(done.in_our_name)}"
+            )
+        if done.not_theirs:
+            are = "It is" if done.not_theirs == 1 else "They are"
+            lines.append(
+                f"  Not taken in: what {done.remote} has more of {_conversations(done.not_theirs)} than this machine. "
+                f"{are} in the name of this machine, or here from another server"
+            )
+        if done.not_erased:
+            lines.append(f"  Not taken in: {counted(done.not_erased, 'erasure')} of what {done.remote} was not sent")
+    elif done.dry_run:
+        lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
+        if done.erased_before:
+            lines.append(f"Not to be sent: {_kept_back(done)}")
+    elif done.size or not done.erased_before:
+        lines = [f"Pushed {what} to {done.remote}, {size}" if done.size else f"Nothing new for {done.remote}"]
+    else:
+        lines = [f"Nothing sent to {done.remote}, and {counted(len(done.erased_before), 'log')} held back"]
+    if choice and isinstance(done, Pushed) and done.dry_run:
+        lines.append("It is to get the conversations of these projects:")
+        for project in choice.projects:
+            lines.append(f"  {project.name}: {project.sessions:,} here")
+            lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
+        lines += _said_of_each(done, choice)
+        if choice.in_none:
+            are = "is" if choice.in_none == 1 else "are"
+            lines.append(f"{_conversations(choice.in_none)} here {are} in no project")
+    return lines
+
+
+def _said_of_erased(done: Pulled) -> list[str]:
+    """Which conversations went from this machine, by their logs: what they said is gone, and is not said here."""
+    if not done.erased:
+        return []
+    lines = [f"{_conversations(len(done.erased))} erased elsewhere, and now here too:"]
+    for log in done.erased:
+        what = f"some of {log.source}" if log.part else log.source
+        where = f"by {log.by} on {log.on}" if log.by else f"on {log.on}"
+        of = " and ".join(log.devices)
+        lines.append(f"  {what} of {of}, erased {where}{f': {log.reason}' if log.reason else ''}")
+    return lines
+
+
+def _said_of_each(done: Pushed, choice: Choice) -> list[str]:
+    """Those that a person can say yes to, or which project they are in, each by its title."""
+    lines = _listed(
+        "Not to be sent, as it is a guess that they are of these projects:",
+        [(one.project, KNOWN_BY[one.project_by], one) for one in choice.guesses],
+    )
+    by_old = list[str]()
+    for _, what, to_do, those in _astray(done, choice):
+        named = [_there(one) for one in those]
+        if those[0].by_old_database:
+            by_old += _listed(f"{what}: {to_do}:", named)
+        else:
+            lines += _listed(f"{what}:", named)
+    if lines:
+        lines.append(
+            "`siftd project NAME ID` says it of those that you name. With `--folder PATH` it is said of all in a folder"
+        )
+    return lines + by_old
+
+
+def _there(one: Astray) -> tuple[str, str, Astray]:
+    there = f"there in {one.there or 'none'}" if one.is_known else "there maybe in another"
+    if one.there_by is not None and one.there_by not in KNOWN:
+        there += f", {KNOWN_BY[one.there_by]}"
+    return one.project or "in no project here", there, one
+
+
+def _listed(what: str, found: list[tuple[str, str, Guess]] | list[tuple[str, str, Astray]]) -> list[str]:
+    """Conversations by their project here and by what there is to say of them, then by their folder."""
+    if not found:
+        return []
+    together: dict[tuple[str, str], list[Guess | Astray]] = {}
+    for project, why, one in found:
+        together.setdefault((project, why), []).append(one)
+    lines = [what]
+    for (project, why), those in sorted(together.items()):
+        lines.append(f"  {project}: {_conversations(len(those))}, {why}")
+        for folder, there in itertools.groupby(sorted(those, key=_folder_and_title), key=lambda one: one.folder):
+            named = [f"      {one.id}  {on_one_line(one.title, _MOST_OF_A_TITLE)}" for one in there]
+            lines += [f"    {folder or 'in no folder'}", *named[:_MOST_NAMED]]
+            if (more := len(named) - _MOST_NAMED) > 0:
+                lines.append(f"      and {more:,} more: --json names them all")
+    return lines
+
+
+def _folder_and_title(one: Guess | Astray) -> tuple[str, str]:
+    return one.folder or "", one.title
+
+
+def _back_up(ns: argparse.Namespace, ctx: CallContext) -> _Done:
+    done = back_up(
+        Path(ns.folder).expanduser(),
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        legacy_db=ctx.legacy_db,
+        accounts_dir=ctx.accounts_dir,
+        index_path=ctx.index_path,
+        verify=ns.verify,
+    )
+    kept = "has lost records that the backup still holds: the backup kept them"
+    warnings = [Remainder("log-shorter", f"{log} {kept}") for log in done.ahead[:_MOST_NAMED]]
+    if (more := len(done.ahead) - _MOST_NAMED) > 0:
+        others = "has 1 other" if more == 1 else f"have {more:,} others"
+        warnings.append(Remainder("log-shorter", f"and so {others} (--json names all)", more))
+    if done.mended:
+        note = f"{counted(done.mended, 'file')} in the backup had been damaged: copied again"
+        warnings.append(Remainder("damaged", note, done.mended))
+    for folder in done.not_accounts:
+        note = f"{folder} is not named as an account's folder is: it was not backed up"
+        warnings.append(Remainder("not-an-account", note))
+    lost = (
+        "is not there or has nothing in it, and the backup has: it keeps that. Is its disk mounted? If you did away "
+        "with it, begin a new backup in another folder"
+    )
+    errors = [Remainder("gone", f"{gone} {lost}") for gone in done.gone]
+    if done.own_left_out:
+        note = f"{_OWN} was not backed up: {done.own_left_out}. The backup keeps what it had of it"
+        errors.append(Remainder("not-backed-up", note))
+    for account, why in done.accounts_left_out.items():
+        note = f"{account} was not backed up: {why}. The backup keeps what it had of this account"
+        errors.append(Remainder("not-backed-up", note))
+    if done.legacy_left_out:
+        note = f"{done.legacy_left_out}. The backup keeps the copy it had, if it had one"
+        errors.append(Remainder("not-backed-up", note, ids=(str(ctx.legacy_db),)))  # `why` may quote sqlite
+    if done.erased:
+        still = "still has" if done.erased == 1 else "still have"
+        note = (
+            f"{_conversations(done.erased)} in the backup {still} what was erased, as the vault does not say any more "
+            "that it was. Only the index here knows: one made of the backup on another machine shows it. Is a disk not "
+            "mounted? If what the vault said is gone for good, `siftd doctor` names the logs to erase again, and "
+            "`siftd db import` takes in the rest of siftd.db: delete that file then, and begin a new backup in another "
+            "folder"
+        )
+        errors.append(Remainder("erased-in-backup", note, done.erased))
+    if done.not_whole:
+        logs = "1 log is" if len(done.not_whole) == 1 else f"{len(done.not_whole):,} logs are"
+        which = tuple(f"{log.address}{f' of {log.account}' if log.account else ''}" for log in done.not_whole)
+        lines = [f"{logs} not whole in the backup, as some of the text is missing or damaged here too:"]
+        lines += [f"  {log}" for log in which[:_MOST_NAMED]]
+        if (more := len(which) - _MOST_NAMED) > 0:
+            lines.append(f"  and {more:,} more (--json names them all)")
+        errors.append(Remainder("log-not-whole", "\n".join(lines), len(which), which))
+    return _Done(done, asdict(done), [_summary(done)], warnings, errors, whole=not errors)
+
+
+def _summary(done: BackupResult) -> str:
+    wrote = [f"wrote {counted(done.files_written, 'file')}, {sized(done.bytes_written)}"] if done.files_written else []
+    old = ["copied the old database"] if done.legacy_copied else []
+    news = ", and ".join(wrote + old) or "nothing new"
+    but = f", but not {_OWN}" if done.own_left_out else ""
+    total = len(done.accounts) + len(done.accounts_left_out)
+    whose = f", with {len(done.accounts):,} of {counted(total, 'account')}" if total else ""
+    read = ""
+    if done.verified is not None:
+        read = f"; {counted(done.verified, 'piece')} of text in it read and found whole"
+        if done.own_left_out or done.accounts_left_out or done.not_whole:
+            read += ", but not all"
+    return f"Backed up to {done.target}{but}{whose}: {news}{read}"

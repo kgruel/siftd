@@ -1,0 +1,456 @@
+size 1440x900
+
+// What runs now, through every state (ui/server-live.ts holds the script). The page asks every two seconds, so a
+// step shows at the next tick: `clock +2000`, then `clock data`. While grains fly (`clock settle` does not wait for
+// them) news waits for them, for two ticks at most: after a sift, `clock +2000` until the third.
+
+test "a server that does not read its logs has no lane, and is not asked again"
+  clock data
+  clock settle
+  expect tree missing "lane"
+  expect tree missing "wait-room"
+  expect state laneH == 0
+  expect state lane.off == true
+  request POST "/__live" {"step": "working"}
+  clock +6000
+  clock data
+  expect tree missing "lane"
+  request POST "/__live" {"step": "off"}
+
+test "a session runs, waits for its agents, falls silent, and ends its turn: the lane says each, and no more"
+  clock data
+  request POST "/__live" {"step": "working"}
+  reload
+  clock data
+  clock settle
+  expect text "lane-tally" == "1 working"
+  expect text "live-L1-state" == "working"
+  expect text "live-L1-title" == "Mend the flaky login test"
+  expect text "live-L1-tool" == "Bash"
+  expect text "live-L1-note" == "Run the login tests"
+  request POST "/__live" {"step": "agents"}
+  clock +2000
+  clock data
+  expect text "lane-tally" == "1 working"
+  expect text "live-L1-tool" == "waits for"
+  expect text "live-L1-note" == "Find the clocks"
+  expect state running.lines.0.agentsSaid == "2 sub-agents: 1 working, 1 done"
+  expect tree missing "live-L2"
+  request POST "/__live" {"step": "quiet"}
+  clock +2000
+  clock data
+  expect text "live-L1-state" == "quiet 6m"
+  expect text "lane-tally" == "1 quiet"
+  request POST "/__live" {"step": "asked"}
+  clock +2000
+  clock data
+  expect text "live-L1-state" == "your turn"
+  expect text "live-L1-tool" == "asks"
+  request POST "/__live" {"step": "yours"}
+  clock +2000
+  clock data
+  expect text "live-L1-state" == "your turn"
+  expect text "live-L1-note" == "It waits for the clock now."
+  request POST "/__live" {"step": "off"}
+
+test "the lane's room is settled with the list and holds between: what begins is counted, what leaves leaves its line, and only a drawing or its key moves the list"
+  clock data
+  request POST "/__live" {"step": "none"}
+  reload
+  clock data
+  clock settle
+  expect text "lane-tally" == "nothing"
+  expect state laneH == 36
+  request POST "/__live" {"step": "working"}
+  clock +2000
+  clock data
+  clock +10
+  expect state laneH == 36
+  expect text "lane-tally" == "1 working"
+  expect text "lane-more" == "1 more"
+  expect tree missing "live-L1"
+  tap "lane-more"
+  expect tree has "live-L1"
+  expect tree missing "lane-more"
+  expect state laneH == 66
+  request POST "/__live" {"step": "two"}
+  clock +2000
+  clock data
+  clock +10
+  expect state laneH == 66
+  expect text "lane-tally" == "2 working"
+  expect text "lane-more" == "1 more"
+  type "field" "7d"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  tap "filter-1-lift"
+  clock data
+  clock settle
+  expect state laneH == 96
+  expect tree has "live-01C"
+  tap "title-0" hover
+  request POST "/__live" {"step": "working"}
+  clock +2000
+  clock data
+  clock +2000
+  clock data
+  clock +2000
+  clock data
+  clock +10
+  expect state laneH == 96
+  expect tree has "live-L1"
+  expect tree has "lane-blank-1"
+  expect text "lane-tally" == "1 working"
+  request POST "/__live" {"step": "none"}
+  clock +2000
+  clock data
+  clock +10
+  expect state laneH == 96
+  expect text "lane-tally" == "nothing"
+  tap "title-0"
+  clock data
+  clock +10
+  clock settle
+  type "reader-scroll" key "Escape"
+  clock data
+  clock +10
+  clock settle
+  expect state reading == false
+  expect state laneH == 36
+  request POST "/__live" {"step": "off"}
+
+test "the one that waits for you comes first, but no line moves under a pointer; past three lines a key opens the rest"
+  clock data
+  request POST "/__live" {"step": "two"}
+  reload
+  clock data
+  clock settle
+  expect state running.lines.0.id == "L1"
+  expect state running.lines.1.id == "01C"
+  tap "live-L1" hover
+  request POST "/__live" {"step": "turned"}
+  clock +2000
+  clock data
+  expect text "live-01C-state" == "your turn"
+  expect state running.lines.0.id == "L1"
+  tap "title-0" hover
+  clock data
+  expect state running.lines.0.id == "01C"
+  request POST "/__live" {"step": "many"}
+  clock +2000
+  clock data
+  expect state laneH == 96
+  expect text "lane-tally" == "1 your turn, 2 working, 1 active, 1 quiet"
+  expect tree missing "live-L4"
+  expect text "lane-more" == "3 more"
+  tap "lane-more"
+  expect tree has "live-L4"
+  expect state laneH == 186
+  expect text "lane-more" == "fewer"
+  tap "lane-more"
+  expect state laneH == 126
+  expect text "lane-more" == "2 more"
+  request POST "/__live" {"step": "off"}
+
+test "the lane passes through the sift and says what the sift holds, with no room for lines it has not; is:live is a filter of its own"
+  clock data
+  request POST "/__live" {"step": "two"}
+  reload
+  clock data
+  clock settle
+  expect state laneH == 96
+  type "field" "in:portal"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect tree has "live-01C"
+  expect tree missing "live-L1"
+  expect text "lane-tally" == "1 working, 1 held back"
+  expect state laneH == 66
+  type "field" "-in:portal"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect tree has "live-L1"
+  expect tree missing "live-01C"
+  type "field" "via:codex"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "lane-tally" == "2 held back"
+  expect state laneH == 36
+  tap "filter-2-lift"
+  tap "filter-1-lift"
+  clock data
+  clock settle
+  expect state laneH == 96
+  type "field" "is:live"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect tree has "row-01C"
+  expect tree has "live-L1"
+  request POST "/__live" {"step": "working"}
+  clock +2000
+  clock data
+  clock +2000
+  clock data
+  clock +2000
+  clock data
+  clock settle
+  expect text "kept" == "0"
+  request POST "/__live" {"step": "off"}
+
+test "one that waits for you is said on every page, in a room that is always there; g or the key opens the one that has waited least, then the next"
+  clock data
+  request POST "/__live" {"step": "two"}
+  reload
+  clock data
+  clock settle
+  expect tree has "wait-room"
+  expect tree missing "wait"
+  expect state tabTitle == "siftd"
+  request POST "/__live" {"step": "turned"}
+  clock +2000
+  clock data
+  expect text "wait" == "1 your turn"
+  expect state tabTitle == "(1) siftd"
+  type "field" key "g"
+  expect state draft == "g"
+  type "field" key "Escape"
+  resize 700x900
+  clock data
+  expect text "wait" == "1 your turn"
+  resize 390x800
+  clock data
+  expect text "wait" == "1"
+  resize 1440x900
+  clock data
+  tap "face-atlas"
+  clock data
+  expect text "wait" == "1 your turn"
+  tap "face-assay"
+  clock data
+  expect state tabTitle == "(1) The assay · siftd"
+  request POST "/__live" {"step": "both"}
+  clock +2000
+  clock data
+  expect text "wait" == "2 your turn"
+  type "tally" key "g"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "L1"
+  expect state footFor == "L1"
+  expect text "reader-place" == "running"
+  expect text "wait" == "1 your turn"
+  expect state tabTitle == "(1) Mend the flaky login test · siftd"
+  tap "wait"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "01C"
+  expect tree missing "wait"
+  expect tree has "wait-room"
+  request POST "/__live" {"step": "two"}
+  clock +2000
+  clock data
+  request POST "/__live" {"step": "both"}
+  clock +2000
+  clock data
+  expect text "wait" == "1 your turn"
+  request POST "/__live" {"step": "none"}
+  clock +2000
+  clock data
+  expect text "wait" == "1 your turn"
+  type "reader-scroll" key "g"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "L1"
+  expect state turnAt == 1
+  expect tree has "turn-1"
+  expect tree missing "live-bar"
+  expect tree missing "wait"
+  // Both were opened, so nothing newly waits; their rows still say YOUR TURN, and g goes to the one after this, and round again.
+  request POST "/__live" {"step": "both"}
+  clock +2000
+  clock data
+  expect tree missing "wait"
+  type "reader-scroll" key "g"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "01C"
+  type "reader-scroll" key "g"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "L1"
+  reload
+  clock data
+  clock settle
+  expect tree has "wait-room"
+  expect state lane.known == true
+  expect tree missing "wait"
+  request POST "/__live" {"step": "off"}
+
+test "no turn is missing between two numbers: one nobody typed says what the harness wrote there, and that nothing answered it"
+  clock data
+  request POST "/__live" {"step": "working", "notices": 2}
+  reload
+  clock data
+  clock settle
+  tap "live-L1"
+  clock data
+  clock +10
+  clock settle
+  expect state script.total == 4
+  expect tree has "turn-1"
+  expect tree has "turn-2"
+  expect text "turn-2-told-0" == "Background command \"bun test login 2\" completed (exit code 0)"
+  expect text "turn-2-empty" == "no reply"
+  expect tree missing "turn-3-told-0"
+  expect tree missing "turn-3-empty"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 2
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+  request POST "/__live" {"step": "off"}
+
+test "one press reads a session the archive does not hold, at its foot; new words are followed there and counted from anywhere else"
+  clock data
+  request POST "/__live" {"step": "working"}
+  reload
+  clock data
+  clock +2010
+  clock data
+  tap "live-L1"
+  clock data
+  expect state script.total == 2
+  expect tree missing "turn-0"
+  clock +10
+  clock settle
+  expect state openId == "L1"
+  expect text "reader-title" == "Mend the flaky login test"
+  expect text "live-word" == "working"
+  expect text "live-tool" == "Bash"
+  expect text "fold-open-t1-1" == "1 running"
+  expect tree has "ref"
+  expect tree missing "resume"
+  // Its log is read; the archive has nothing of it to save.
+  expect tree missing "export"
+  expect state turnAt == 1
+  expect state footFor == "L1"
+  request POST "/__live" {"say": 3}
+  clock +2000
+  clock data
+  clock +10
+  clock settle
+  expect state script.turns.1.events.length == 5
+  expect state footFor == "L1"
+  expect tree missing "live-new"
+  tap "reader-scroll" wheel 0 -900
+  clock settle
+  expect state footFor == ""
+  request POST "/__live" {"say": 5}
+  clock +2000
+  clock data
+  clock +10
+  clock settle
+  expect state footFor == ""
+  expect text "live-new" == "2 new below"
+  tap "live-new"
+  clock settle
+  expect tree missing "live-new"
+  expect state footFor == "L1"
+  reload
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "L1"
+  expect state turnAt == 1
+  expect state footFor == "L1"
+  request POST "/__live" {"step": "yours", "say": 6}
+  clock +2000
+  clock data
+  clock +10
+  clock settle
+  expect text "live-word" == "your turn"
+  expect text "fold-open-t1-1" == "1 no answer"
+  expect state footFor == "L1"
+  expect tree missing "resume"
+  request POST "/__live" {"step": "none"}
+  clock +2000
+  clock data
+  clock settle
+  expect tree missing "live-bar"
+  expect tree has "resume"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock +10
+  clock settle
+  expect state reading == false
+  request POST "/__live" {"step": "off"}
+
+test "an unanswered server leaves the lane as last seen, and says so"
+  clock data
+  request POST "/__live" {"step": "working"}
+  reload
+  clock data
+  clock +2010
+  clock data
+  expect text "lane-tally" == "1 working"
+  fail fetch "http://127.0.0.1"
+  clock +2000
+  clock data
+  expect text "lane-tally" == "no answer: as last seen"
+  expect tree has "live-L1"
+  pass fetch "http://127.0.0.1"
+  clock +2000
+  clock data
+  expect text "lane-tally" == "1 working"
+  request POST "/__live" {"step": "off"}
+
+test "a match beats the foot: opened from a word, a running session is read where the word is, and one key goes to its foot"
+  clock data
+  request POST "/__long" {"on": true}
+  request POST "/__live" {"step": "long"}
+  reload
+  clock data
+  clock +2010
+  clock data
+  type "field" "follow"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  tap "live-01A"
+  clock data
+  clock +10
+  clock settle
+  expect text "reader-title" == "Review the sqlite migration before we merge it."
+  expect tree has "match-said"
+  expect state turnAt == 1
+  expect state footFor == ""
+  expect tree missing "reader-foot"
+  expect text "live-word" == "working"
+  tap "live-foot"
+  clock data
+  clock +10
+  clock data
+  clock settle
+  expect state footFor == "01A"
+  expect state turnAt == 29
+  expect tree has "reader-foot"
+  expect tree missing "live-foot"
+  type "reader-scroll" key "n"
+  clock data
+  clock +10
+  clock settle
+  expect state footFor == ""
+  request POST "/__long" {"on": false}
+  request POST "/__live" {"step": "off"}

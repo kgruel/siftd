@@ -1,0 +1,240 @@
+use Running, LiveLine, LiveOpen from "./shapes.contract"
+use Stamp, Fact, Meta, Key, KeyButton, KeySwitch, KeyLink, plural, grouped from "./parts.contract"
+use Mark from "./marks.contract"
+
+// What runs now. The lane lies between the stage and the list, a line a session; the foot is the
+// reader's, for a session that is still being written; the bar's key is for one that waits, wherever
+// you are. `lib/live.ts` answers all three.
+
+keyframes pulse
+  50% opacity=0.4
+
+// ---- The lane's lengths. Its head, and a line for each session it has when the list is drawn, to the most
+// it shows by itself; then it holds, so the list below never moves for a session that starts or ends.
+fn laneLine(wide: bool): number = wide ? 30 : 46
+fn laneLines(wide: bool): number = wide ? 3 : 2
+// Opened by its key, up to this many; past them it scrolls inside itself.
+fn laneMost(): number = 8
+fn laneHeight(wide: bool, lines: number): number = 26 + lines * laneLine(wide) + 10
+fn laneAll(lane: Running): number = lane.turn + lane.working + lane.grew + lane.quiet + lane.done
+
+fn tally(n: number, word: string): string[] = n == 0 ? [] : [`${grouped(n)} ${word}`]
+fn tallied(lane: Running): string = laneAll(lane) + lane.held == 0 ? "nothing" : tally(lane.turn, "your turn").concat(tally(lane.working, "working")).concat(tally(lane.grew, "active")).concat(tally(lane.quiet, "quiet")).concat(tally(lane.done, "done")).concat(tally(lane.held, "held back")).join(", ")
+fn faceInk(state: string): string = state == "turn" ? "kept.ink" : state == "working" ? "moss" : "ink.soft"
+
+// Yours is a struck disc; what runs is a ring with a grain in it, breathing; what only grew is the
+// bare ring; what fell silent is a broken one; what is done, a ring gone grey.
+component LiveFace
+  props
+    state: string
+    still: bool
+  view
+    view flex="none" width=12 height=12 aria-hidden=true animation=(state == "working" and not still ? "pulse 2.4s ease-in-out infinite" : "none")
+      svg width=12 height=12 viewBox="0 0 12 12" fill="none"
+        if state == "turn"
+          circle cx=6 cy=6 r=4.5 fill="var(--kept)"
+        else
+          circle cx=6 cy=6 r=4.25 stroke=(state == "quiet" or state == "done" ? "var(--ink.mute)" : "var(--moss)") stroke-width=1.5 stroke-dasharray=(state == "quiet" ? "2.4 2.05" : "none")
+          if state == "working"
+            circle cx=6 cy=6 r=1.75 fill="var(--moss)"
+
+component Agents
+  props
+    faces: string[]
+    more: number
+    said: string
+  view
+    row flex="none" align-items="center" gap=3 role="img" aria-label=said title=said
+      svg width=(faces.length * 10) height=10 viewBox=`0 0 ${faces.length * 10} 10` fill="none" aria-hidden=true
+        for f, i in faces key=i
+          path d=`M${i * 10 + 5} 1L${i * 10 + 9} 5L${i * 10 + 5} 9L${i * 10 + 1} 5Z` stroke=(f == "working" ? "var(--moss)" : "var(--ink.mute)") stroke-width=1 stroke-dasharray=(f == "quiet" ? "2 1.4" : "none")
+            fill=(f == "working" ? "var(--moss)" : "transparent")
+      if more > 0
+        text `+${more}` class=Fact font-size=11 aria-hidden=true
+
+component LaneRow
+  props
+    l: LiveLine
+    wide: bool
+    room: number
+    // The list has a column more, of how near each is to what is written.
+    scored: bool
+    still: bool
+    // As wide as the list's rows, whatever a scroll bar takes of the box it lies in.
+    w: number
+    href: string
+    grip: action
+    slip: action
+    over: action
+  inject
+    shared: bool
+  view
+    link href=href display="flex" align-items="center" gap=12 width=w height=laneLine(wide) box-sizing="border-box" flex="none" color="ink.soft" text-decoration="none" min-width=0
+      border-top="1px solid var(--line.soft)" focus=grip blur=slip hover=over aria-label=l.said testId=`live-${l.id}`
+      :hover
+        background-color="raised"
+      row align-items="center" gap=7 flex="none" width=(wide ? 92 : 88) align-self=(wide ? "center" : "flex-start") height=(wide ? 20 : 24)
+        LiveFace(state=l.state, still=still)
+        text l.word class=Stamp color=faceInk(l.state) white-space="nowrap" testId=`live-${l.id}-state`
+      if wide
+        row flex="none" width=16 justify-content="center" title=l.viaName color="ink.soft"
+          Mark(name=l.via, size=14)
+        // Its title takes the room it needs, and what it is doing the rest: the note gives way first, and then only to its
+        // tool's name or, with room for every column, to a third of what the two have.
+        row align-items="center" gap=12 min-width=0 flex="1 1 0px"
+          row align-items="center" gap=9 min-width=0 flex="0 1 auto"
+            if l.child
+              text "◆" font-size=11 flex="none" title="Sub-agent"
+            text l.title font-size=14 line-height=1.3 font-weight=500 color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-title`
+            if l.agents.length > 0
+              Agents(faces=l.agents, more=l.agentsMore, said=l.agentsSaid)
+          if l.tool != "" or l.note != ""
+            row align-items="baseline" gap=8 flex="1 1 0px" min-width=(room >= 2 ? "36%" : "25%") overflow="hidden"
+              if l.tool != ""
+                text l.tool class=Stamp color="ink.soft" flex="none" max-width="11rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-tool`
+                text l.note class=Fact min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+              if l.tool == ""
+                text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+        // The list's columns (RowLine, parts.contract), each under the same room, so the names over the list are true of
+        // these rows too. What it costs so far its own page says.
+        // Whose it is siftd has not recorded while it runs: it is one of the machine siftd serves from.
+        if shared
+          view flex="0 0 5rem"
+        text l.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        if room >= 1
+          row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0
+            if l.model != "unknown"
+              Mark(name=l.by, size=11)
+              text l.model class=Meta color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+        if room >= 2
+          text grouped(l.turns) class=Fact flex="0 0 3rem" text-align="right" title=plural(l.turns, "turn", "turns")
+          text l.tokens class=Fact flex="0 0 3.25rem" text-align="right"
+        if room >= 0
+          text "–" class=Fact flex="0 0 4rem" text-align="right" title="Open it: its page says what it has cost so far"
+        if scored
+          view flex="0 0 3rem"
+        text l.since class=Fact font-size=11 flex="0 0 5.25rem" text-align="right" white-space="nowrap"
+      else
+        column flex="1 1 0px" min-width=0 gap=3
+          row align-items="center" gap=8 min-width=0
+            text l.title font-size=14 line-height=1.3 font-weight=500 color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-title`
+            if l.agents.length > 0
+              Agents(faces=l.agents, more=l.agentsMore, said=l.agentsSaid)
+            view flex=1 min-width=0
+            text l.since class=Fact font-size=11 flex="none" white-space="nowrap"
+          row align-items="baseline" gap=8 min-width=0
+            if l.tool != ""
+              text l.tool class=Stamp color="ink.soft" flex="none" max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-tool`
+              text l.note class=Fact font-size=11 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+            if l.tool == ""
+              text (l.note == "" ? l.workspace : l.note) font-size=12.5 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+
+component LiveLane
+  props
+    lane: Running
+    // The server has answered, and has not since gone out of reach.
+    known: bool
+    lost: bool
+    wide: bool
+    // The lines it has room for, and whether they were asked for: then the ones past them scroll inside it.
+    lines: number
+    room: number
+    scored: bool
+    // How wide a row is, and the page's margin past it, which the box they scroll in takes in: a scroll bar lies there.
+    w: number
+    edge: number
+    still: bool
+    query: string
+    hand: action
+    grip: action
+    slip: action
+    over: action
+    toggle: action
+  derive more = lines < laneMost() ? max(0, lane.lines.length - lines) : 0
+  view
+    column id="lane" tabindex=-1 outline="none" height="100%" role="region" aria-label=`Running now: ${tallied(lane)}` hover=hand testId="lane"
+      row height=26 flex="none" align-items="center" gap=7
+        text "running now" class=Stamp color="moss" flex="none"
+        text "·" class=Fact font-size=11 color="ink.mute" flex="none" aria-hidden=true
+        text (lost ? "no answer: as last seen" : known ? tallied(lane) : "") class=Stamp color="ink.soft" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="lane-tally"
+        if more > 0 or lines > laneLines(wide)
+          KeySwitch(label=(more > 0 ? `${more} more` : "fewer"), said=(more > 0 ? `Show ${more} more running conversations` : `Show ${laneLines(wide)} running conversations`), tip="", tid="lane-more", on=(more == 0), still=still, press=toggle)
+      if lines > 0
+        scroll flex=1 min-height=0 margin=`0 ${0 - edge}px 10px 0` overscroll-behavior="contain" opacity=(lost ? 0.5 : 1) testId="running-rows"
+          for l in (lines < laneMost() ? lane.lines.slice(0, lines) : lane.lines) key=l.id
+            if l.state == ""
+              view width=w height=laneLine(wide) flex="none" box-sizing="border-box" border-top="1px solid var(--line.soft)" aria-hidden=true testId=`lane-${l.id}`
+            else
+              LaneRow(l=l, wide=wide, room=room, scored=scored, still=still, w=w, href=(path("conv", l.id) + query), grip=grip, slip=slip, over=over(l.id))
+
+// ---- The bar's key, on every page: how many sessions wait for you and were not opened since. Its room is
+// kept while there is none, for two figures, so nothing beside it ever moves; `short` is for a bar with no
+// room for the words, and leaves the count.
+fn waitRoom(short: bool): number = short ? 53 : 123
+
+component WaitKey
+  props
+    count: number
+    title: string
+    short: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  view
+    row flex="none" width=waitRoom(short) height=24 align-items="center" justify-content="flex-end" padding="0 2px 0 0" box-sizing="border-box" testId="wait-room"
+      if count > 0
+        button press=press class=Key flex="none" padding=(short ? "0 6px" : "0 8px") pointerdown=sink pointerup=rise hover=leave testId="wait"
+          aria-label=`${plural(count, "conversation waits", "conversations wait")} for you. Open ${count == 1 ? "it" : "the one that has waited least"}: ${title}` title=`${title} (g)`
+          border-color="kept" background-color="kept.wash" color="kept.ink" data-lit="on"
+          translate=(down ? "2px 2px" : "0px 0px")
+          box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+          transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+          :active
+            background-color="sunk"
+            color="kept.ink"
+          LiveFace(state="turn", still=true)
+          text (short ? `${min(count, 99)}` : `${min(count, 99)} your turn`)
+
+// ---- The reader's foot, while the session it shows is still being written. The bar stands at the bottom
+// of the window whatever is above it, and says what the session is in; the page follows new turns only
+// while the foot itself is in sight (`foot`), and otherwise counts what has come since.
+component LiveFoot
+  props
+    live: LiveOpen
+    foot: bool
+    fresh: number
+    under: number
+    // The last turn is laid: only then is this the foot, and not the end of a window on an earlier part.
+    last: bool
+    still: bool
+    query: string
+    seen: action
+    go: action
+  view
+    column gap=12
+      if last and live.agents.length > 0
+        row gap=8 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" role="group" aria-label="Its sub-agents" testId="live-kin"
+          for a in live.agents key=a.id
+            KeyLink(label=`${a.name}: ${a.word}`, href=(path("conv", a.id) + query), tid=`live-agent-${a.id}`, current=false, still=still)
+      if last
+        view id="reader-foot" intersect=seen height=1 scroll-margin-bottom=100 aria-hidden=true testId="reader-foot"
+    // Stuck to the window's bottom: a sticky box is kept inside its scroller's padding, `under` px of it.
+    row position="sticky" bottom=(0 - under) margin-bottom=(0 - under) align-items="center" gap=10 height=40 box-sizing="border-box" background-color="raised" border-top="1px solid var(--line.strong)" z-index=1 testId="live-bar"
+      LiveFace(state=live.state, still=still)
+      text live.word class=Stamp color=faceInk(live.state) flex="none" white-space="nowrap" role="status" testId="live-word"
+      if live.since != ""
+        text live.since class=Stamp color="ink.soft" flex="none" white-space="nowrap"
+      if live.tool != ""
+        text live.tool class=Stamp color="ink.soft" flex="none" max-width="11rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="live-tool"
+        text live.note class=Fact min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      else
+        view flex=1 min-width=0
+      if not foot
+        KeyButton(label=(fresh > 0 ? `${fresh} new below` : "to the latest"), said=(fresh > 0 ? `${fresh} new below. Go to the latest.` : "Go to the latest"), tip="", tid=(fresh > 0 ? "live-new" : "live-foot"), still=still, press=go)

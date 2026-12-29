@@ -1,5 +1,6 @@
 
-export interface AtlasConv { id: string; workspace: string; harness: string; title: string; parent?: string | null }
+/** `project`: what its place is called by, where that is not its folder's name. */
+export interface AtlasConv { id: string; workspace: string; harness: string; title: string; parent?: string | null; project?: string }
 
 export function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -46,6 +47,8 @@ export interface Atlas {
   index_of: Map<string, number>;
   grid: { cells: Int32Array; start: Int32Array; size: number };
   json: string;
+  /** With the dial laid out. */
+  turned: string;
   built_ms: number;
 }
 
@@ -72,7 +75,7 @@ function grainAt(s: Island, t: number, g: number) {
   return [p.x + p.nx * off, p.y + p.ny * off] as const;
 }
 
-/** Conversations the index does not place: `empty` have no exchange to embed, `pending` wait for `siftd embed`. */
+/** Conversations the index does not place: `empty` have no exchange to embed, `pending` wait for `siftd rebuild`. */
 export interface Held { empty: number; pending: number }
 
 export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty: 0, pending: 0 }): Atlas {
@@ -239,9 +242,9 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     const [wsPath, wsK] = topOf(wsN), [hName, hK] = topOf(hN);
     const ranked = [...tf[id]!].map(([w, f]) => [w, f * Math.log(Math.max(1, live.length) / (df.get(w) ?? 1)) + f * 1e-6] as const)
       .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([w]) => w);
-    const share = wsK / size, dominant = share >= 0.6;
-    let terms = ranked.slice(0, 2), name = dominant ? (terms[0] ? `${leafOf(wsPath)} / ${terms[0]}` : leafOf(wsPath)) : terms.join(' / ') || leafOf(wsPath);
-    if (used.has(name) && ranked[2]) { terms = [terms[0]!, ranked[2]]; name = dominant ? `${leafOf(wsPath)} / ${terms[1]}` : terms.join(' / '); }
+    const share = wsK / size, dominant = share >= 0.6, called = p.members.map((i) => convs[i]!).find((c) => c.workspace === wsPath)!.project ?? leafOf(wsPath);
+    let terms = ranked.slice(0, 2), name = dominant ? (terms[0] ? `${called} / ${terms[0]}` : called) : terms.join(' / ') || called;
+    if (used.has(name) && ranked[2]) { terms = [terms[0]!, ranked[2]]; name = dominant ? `${called} / ${terms[1]}` : terms.join(' / '); }
     while (used.has(name)) name += ' II';
     used.add(name);
     mxx /= size; myy /= size;
@@ -250,7 +253,7 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     const byCentre = p.members.map((i) => [i, (x[i]! - x[c0]!) ** 2 + (y[i]! - y[c0]!) ** 2] as const).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     return {
       id, size, name, terms,
-      workspace: { name: leafOf(wsPath), path: wsPath, share: Math.round(share * 100) / 100 },
+      workspace: { name: called, path: wsPath, share: Math.round(share * 100) / 100 },
       harness: { name: hName, share: Math.round((hK / size) * 100) / 100 },
       centre: [x[c0]!, y[c0]!], exemplars: byCentre.slice(0, 3).map(([i]) => ids[i]!),
     };
@@ -287,9 +290,17 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     conversations_indexed: n, conversations_empty: nEmpty, conversations_total: all.length, chunks: n * 22,
   };
   const out: Atlas = {
-    n, ids, x, y, cluster, nn, clusters, layout, index, parent, index_of, grid: { cells, start, size: G }, built_ms, json: '',
+    n, ids, x, y, cluster, nn, clusters, layout, index, parent, index_of, grid: { cells, start, size: G }, built_ms, json: '', turned: '',
   };
-  out.json = JSON.stringify({ status: 'ready', index, layout, points: { ids, x, y, cluster, nn }, clusters, unplaced: { count: unplaced.length, ids: unplaced } });
+  // The dial's other stops: each place drawn wider or tighter about where its name stands, the whole of it in the same box.
+  const stops = ([[0.4, 2.6, 0.31], [1, 1.7, 0.44], [8, 0.35, 0.47]] as const).map(([pull, wide, kept]) => {
+    const at = (v: number[], k: 0 | 1) => v.map((q, i) => { const c = clusters[cluster[i]!]!.centre[k]!; return c + (q - c) * wide; });
+    const X = at(x, 0), Y = at(y, 1), most = X.reduce((m, v, i) => Math.max(m, Math.abs(v), Math.abs(Y[i]!)), 1e-9), four = (v: number) => Math.round((v / most) * 1e4) / 1e4;
+    return { pull, neighbours_kept: kept, x: X.map(four), y: Y.map(four), centres: clusters.map((c) => c.centre.map(four)) };
+  });
+  const said = { status: 'ready', index, layout, points: { ids, x, y, cluster, nn }, clusters, unplaced: { count: unplaced.length, ids: unplaced } };
+  out.json = JSON.stringify({ ...said, dial: { at: 2.2, stops: stops.map(({ pull, neighbours_kept }) => ({ pull, neighbours_kept })) } });
+  out.turned = JSON.stringify({ ...said, dial: { at: 2.2, stops } });
   return out;
 }
 
@@ -334,20 +345,20 @@ export function atlasHandlers(host: AtlasHost) {
   let kept: { sig: string; atlas: Atlas } | null = null;
   const get = () => {
     const cs = host.convs(), held = host.held ?? { empty: 0, pending: 0 };
-    const sig = `${cs.length}:${cs[0]?.id}:${cs[cs.length - 1]?.id}:${held.empty}:${held.pending}`;
+    const sig = `${cs.length}:${cs[0]?.id}:${cs[cs.length - 1]?.id}:${held.empty}:${held.pending}:${cs.map((c) => c.project ?? '').join()}`;
     if (!kept || kept.sig !== sig) kept = { sig, atlas: buildAtlas(cs, host.seed, held) };
     return kept.atlas;
   };
-  const hint = 'siftd embed';
+  const hint = 'siftd rebuild';
   const notReady = (status: string) => ({
     status, hint, index: null, layout: null, points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [], unplaced: { count: 0, ids: [] },
   });
   return {
-    atlas(): Response {
+    atlas(dial = false): Response {
       const cs = host.convs();
       if (host.noIndex) return host.json(notReady('no_index'));
       if (cs.length === 0) return host.json(notReady('empty'));
-      return new Response(get().json, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } });
+      return new Response(dial ? get().turned : get().json, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } });
     },
     related(id: string, q: URLSearchParams): Response {
       const cs = host.convs();

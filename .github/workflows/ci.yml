@@ -6,9 +6,109 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      release:
+        description: Build everything anew, and take nothing from a cache
+        type: boolean
+        default: false
+      skip_homebrew:
+        description: Skip macOS Homebrew formula verification (e.g. for rc tags that do not update the tap)
+        type: boolean
+        default: false
 
 jobs:
-  # Local near-equivalent: ./dev check (includes docs; local lint auto-fixes while CI only checks)
+  # Local equivalent: ./dev exact DIR && EXACT=DIR ./dev ui
+  # The web page that goes into the wheel. Every run has one, so that a release is no first try. It takes some minutes
+  # when ui/ has changed, and else it is the one that was built last. A release builds its own: what any job may write
+  # into the cache does not get into what is published.
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The page of the same sources
+        id: held
+        if: ${{ !inputs.release }}
+        uses: actions/cache@v4
+        with:
+          path: src/siftd/serve/page
+          key: page-${{ hashFiles('ui/**', '!ui/tests/**', '!ui/tools/**', '!ui/**/*.md', 'scripts/ui.sh', 'scripts/exact.sh') }}
+
+      - name: Fetch Exact, at the revision in ui/exact.rev
+        if: steps.held.outputs.cache-hit != 'true'
+        run: ./dev exact "$RUNNER_TEMP/exact"
+
+      - name: Build the page
+        if: steps.held.outputs.cache-hit != 'true'
+        run: EXACT="$RUNNER_TEMP/exact" ./dev ui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+          if-no-files-found: error
+
+  # Local equivalent: ./dev package
+  # The sdist and the wheel, with the page. publish.yml publishes these, and builds none of its own.
+  package:
+    needs: page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: The web page
+        uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+
+      - name: Build the sdist and the wheel
+        run: ./dev package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  # The formula that publish.yml puts into the tap, tried on a Mac before there is a release it could fail for.
+  homebrew:
+    if: ${{ !inputs.skip_homebrew }}
+    needs: package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Install siftd with its formula
+        run: |
+          sdist="$(ls "$PWD"/dist/siftd-*.tar.gz)"
+          brew tap-new --no-git siftd/try
+          ./dev formula "$sdist" "file://$sdist" > "$(brew --repository siftd/try)/Formula/siftd.rb"
+          brew install --build-from-source siftd/try/siftd
+          brew test siftd/try/siftd
+
+      - name: Ask it for the page, as the service that it can be
+        run: |
+          brew services start siftd/try/siftd
+          curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:8484/ | grep -q '<title>siftd</title>' \
+            || { cat "$(brew --prefix)/var/log/siftd.log"; exit 1; }
+
+  # Local near-equivalent: ./dev check
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -27,7 +127,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra mcp
+        run: uv sync --extra dev
 
       - name: Configure git for tests
         run: |
@@ -40,8 +140,43 @@ jobs:
       - name: Run lint
         run: uv run ruff check src/
 
-      - name: Run tests
-        run: uv run pytest tests/ -v --tb=short -m "not embeddings and not serve and not slow"
+      - name: Run architecture pins
+        run: uv run pytest tests/architecture/ -v --tb=short
+
+      - name: Run base tests
+        run: uv run pytest tests/ -v --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/
+
+  # Local equivalent: ./dev test-serve
+  test-with-serve:
+    needs: page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The web page
+        uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Run serve tests
+        run: uv run pytest tests/ -v --tb=short -m "serve and not embeddings"
 
   # Local equivalent: ./dev test-embed
   test-with-embeddings:
@@ -58,78 +193,34 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies with embeddings
-        run: uv sync --extra dev --extra embed-local --extra serve
+        run: uv sync --extra dev --extra embed-local
 
       - name: Cache fastembed models
-        id: fastembed-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/siftd/fastembed
           key: fastembed-bge-small-en-v1.5-${{ runner.os }}
 
-      - name: Warm fastembed model cache
-        env:
-          CACHE_HIT: ${{ steps.fastembed-cache.outputs.cache-hit }}
-        run: |
-          if [ "$CACHE_HIT" != "true" ]; then
-            uv run python -c "from siftd.embeddings.fastembed_backend import warm_fastembed_model; warm_fastembed_model()"
-          fi
-
       - name: Run embedding tests
         run: uv run pytest tests/ -v --tb=short -m embeddings
 
-  # Local equivalent: ./dev test-serve
-  test-with-serve:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install dependencies with serve
-        run: uv sync --extra dev --extra serve
-
-      - name: Run serve tests
-        run: uv run pytest tests/ -v --tb=short -m "serve and not embeddings"
-
-  # Local equivalent: ./dev docs --check
-  # Full extras so api.md generates (optional deps missing = a skipped target,
-  # which --strict treats as a hard failure rather than a false green).
-  docs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install dependencies with all extras
-        run: uv sync --extra dev --extra embed-local --extra serve
-
-      - name: Check docs are current
-        run: ./dev docs --check
-
   # Local equivalent: ./dev test-slow
-  # Unconditional, like every other lane: it runs on PRs, on main pushes, and
-  # when publish calls this workflow. It used to be gated on
-  # `github.event_name == 'workflow_call'`, which is never true: a called
-  # workflow sees the *caller's* event (`push` for a tag, or
-  # `workflow_dispatch`), so the job was skipped on every run, publish included.
   test-slow:
+    needs: page
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: The web page
+        uses: actions/download-artifact@v4
+        with:
+          name: page
+          path: src/siftd/serve/page
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7

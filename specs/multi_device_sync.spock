@@ -1,0 +1,407 @@
+// Sync between a person's machines and a server that several people share: the captured sessions (rawcask), the
+// tag logs (annotations/<device>.jsonl) and what was erased, and what the server's index makes of them.
+//
+// Two accounts hold a copy of ONE session each. Ann has two machines, Bob has one, and Bob's has the same device
+// name as Ann's first ("macbook"). A machine appends only to its own log and pushes that; the server appends to a
+// log under a name of its own, for a tag set or a copy erased there. A pull brings a machine everything the server
+// holds of its account.
+//
+// Models:
+//   - safe_accounts:              one folder an account, a log a device, every erasure of the account honored -> SAFE
+//   - bug_one_folder_for_all:     all accounts in one folder -> FAILS only_its_account_erases_a_copy
+//   - bug_same_device_name:       the same, seen from the tags: one "macbook" replaces the other's log
+//                                 -> FAILS no_lost_tag
+//   - bug_tag_kept_with_tagger:   a tag set on the server is logged in the folder of whoever set it
+//                                 -> FAILS no_lost_tag
+//   - bug_shared_tag_file:        one tag file an account, which every push replaces -> FAILS no_lost_tag
+//   - bug_ignore_remote_erasure:  an index honors only what its own device erased -> FAILS erased_copy_never_shown
+//   - bug_server_put_back:        a server that was put back from an older backup is not told what it erased since
+//                                 -> FAILS erased_copy_never_shown
+//   - bug_dated_by_the_clock:     a line is dated by the clock alone, whatever this machine has heard with a later date
+//                                 -> FAILS who_speaks_last_is_heard
+//
+// Any clock may be ahead of the others (AHEAD). The index is a function of the folders (`shown`, `tag_on`), so it has
+// no state here: that a stale or crashed one catches up is specs/index_inplace.spock and specs/index_swap.spock.
+
+type Account; // {ann, bob}
+type Machine; // {ann_laptop, ann_bench, bob_laptop}
+type Name;    // the device name a log is kept under: {macbook, bench, server}
+
+const SERVER: Name;
+const ANYONE: Account; // whose folder holds everything when there is only one
+const OWNER: Map<Machine, Account>;
+const NAME: Map<Machine, Name>;
+const MAX_EVENTS: Int;
+
+const ACCOUNT_FOLDERS: Bool;    // true: the server keeps one folder an account
+const PER_DEVICE_LOGS: Bool;    // true: a tag log a device; false: one tag file, replaced by every push
+const FOLD_ALL_ERASURES: Bool;  // true: an index honors the erasures of every device of the account
+const TAG_WITH_ITS_COPY: Bool;  // true: a tag set on the server is logged with the account that holds the copy
+const AHEAD: Map<Machine, Int>;
+const AFTER_WHAT_IS_HEARD: Bool; // true: a line is dated later than whatever is here about the same thing
+const SAID_AGAIN: Bool;         // true: a push says what the server erased itself and has no record of any more
+
+// Tag states: 0 = never tagged, 1 = absent (untagged), 2 = present (tagged)
+type TagState = 0..=2;
+
+struct Tag {
+    ts: Int,
+    state: TagState, // 1=absent, 2=present (add-wins on ts tie: 2 > 1)
+    by: Name,        // the log it was written to
+}
+
+// What one folder holds of the session: a machine's own, or an account's on the server.
+struct Folder {
+    tags: Map<Name, Set<Tag>>,
+    erased: Map<Name, Bool>,
+}
+
+struct State {
+    clock: Int,
+    events: Int,
+    written: Map<Account, Set<Tag>>,  // every tag event ever written about an account's copy
+    wiped: Map<Account, Bool>,        // whether anybody who may erased that copy
+    machine: Map<Machine, Folder>,
+    server: Map<Account, Folder>,
+    pushed: Map<Machine, Bool>,       // nothing written here since the last push
+    pulled: Map<Machine, Bool>,       // nothing new on the server for this account since the last pull
+    heard: Bool,                      // the last change of a tag stood where it was made
+}
+
+fn beats(a: Tag, b: Tag) -> Bool {
+    a.ts > b.ts || (a.ts == b.ts && a.state > b.state)
+}
+
+// LWW-element-set fold: the state of a record nothing beats (records alike in time and state say the same).
+fn fold_tag(recs: Set<Tag>) -> TagState {
+    if recs == {} {
+        0
+    } else if any r in recs { r.state == 2 && all o in recs { !beats(o, r) } } {
+        2
+    } else {
+        1
+    }
+}
+
+fn empty_folder() -> Folder {
+    let none: Set<Tag> = {};
+    Folder { tags: { n -> none for n: Name }, erased: { n -> false for n: Name } }
+}
+
+fn folder_of(a: Account) -> Account {
+    if ACCOUNT_FOLDERS { a } else { ANYONE }
+}
+
+// Where a device's tags go in a folder.
+fn log_of(n: Name) -> Name {
+    if PER_DEVICE_LOGS { n } else { SERVER }
+}
+
+// What an index makes of a folder, for the copy in it.
+fn shown(f: Folder, reader: Name) -> Bool {
+    if FOLD_ALL_ERASURES { all n: Name { !f.erased[n] } } else { !f.erased[reader] }
+}
+
+fn tag_on(f: Folder) -> TagState {
+    fold_tag({ r for n: Name, r in f.tags[n] })
+}
+
+// How a line is dated that is written into `f` when the clock there says `now`.
+fn dated(f: Folder, now: Int) -> Int {
+    let there = { r.ts for n: Name, r in f.tags[n] };
+    if AFTER_WHAT_IS_HEARD && any ts in there { ts >= now } { there.max() + 1 } else { now }
+}
+
+impl State {
+    action init() -> State {
+        let none: Set<Tag> = {};
+        State {
+            clock: 1,
+            events: 0,
+            written: { a -> none for a: Account },
+            wiped: { a -> false for a: Account },
+            machine: { m -> empty_folder() for m: Machine },
+            server: { a -> empty_folder() for a: Account },
+            pushed: { m -> true for m: Machine },
+            pulled: { m -> true for m: Machine },
+            heard: true,
+        }
+    }
+
+    fn stale(self, a: Account) -> Map<Machine, Bool> {
+        { m -> self.pulled[m] && OWNER[m] != a for m: Machine }
+    }
+
+    // A machine tags or untags its account's copy.
+    action tag(self, m: Machine, st: TagState, later: Bool) -> State {
+        require st == 1 || st == 2;
+        require self.events < MAX_EVENTS;
+        let now = if later { self.clock + 1 } else { self.clock };
+        let to = log_of(NAME[m]);
+        let f = self.machine[m];
+        let rec = Tag { ts: dated(f, now + AHEAD[m]), state: st, by: NAME[m] };
+        let next = Folder { ..f, tags: f.tags.update(to, f.tags[to] | {rec}) };
+        Self {
+            ..self,
+            clock: now,
+            events: self.events + 1,
+            written: self.written.update(OWNER[m], self.written[OWNER[m]] | {rec}),
+            machine: self.machine.update(m, next),
+            pushed: self.pushed.update(m, false),
+            heard: tag_on(next) == st,
+        }
+    }
+
+    // On the server, somebody (`who`) tags the copy that `whose` holds: anyone who may tag, tags anything.
+    action tag_on_server(self, who: Account, whose: Account, st: TagState) -> State {
+        require st == 1 || st == 2;
+        require self.events < MAX_EVENTS;
+        let into = folder_of(if TAG_WITH_ITS_COPY { whose } else { who });
+        let f = self.server[into];
+        let rec = Tag { ts: dated(f, self.clock + 1), state: st, by: SERVER };
+        let next = Folder { ..f, tags: f.tags.update(SERVER, f.tags[SERVER] | {rec}) };
+        Self {
+            ..self,
+            clock: self.clock + 1,
+            events: self.events + 1,
+            written: self.written.update(whose, self.written[whose] | {rec}),
+            server: self.server.update(into, next),
+            pulled: self.stale(whose),
+            heard: tag_on(next) == st,
+        }
+    }
+
+    // A machine erases its account's copy.
+    action erase(self, m: Machine) -> State {
+        let f = self.machine[m];
+        require !f.erased[NAME[m]];
+        Self {
+            ..self,
+            wiped: self.wiped.update(OWNER[m], true),
+            machine: self.machine.update(m, Folder { ..f, erased: f.erased.update(NAME[m], true) }),
+            pushed: self.pushed.update(m, false),
+        }
+    }
+
+    // On the server, the copy `whose` holds is erased, by them or by an admin.
+    action erase_on_server(self, whose: Account) -> State {
+        let into = folder_of(whose);
+        let f = self.server[into];
+        require !f.erased[SERVER];
+        Self {
+            ..self,
+            wiped: self.wiped.update(whose, true),
+            server: self.server.update(into, Folder { ..f, erased: f.erased.update(SERVER, true) }),
+            pulled: self.stale(whose),
+        }
+    }
+
+    // An account's folder on the server is put back from a backup with nothing in it, or lost. Tags that were set there
+    // are lost with it, so there are none here; an erasure is too, unless a machine had heard of it.
+    action put_back(self, a: Account) -> State {
+        let into = folder_of(a);
+        let f = self.server[into];
+        require self.events < MAX_EVENTS;
+        require f.tags[SERVER] == {};
+        require f.erased[SERVER] ==> any m: Machine { OWNER[m] == a && self.machine[m].erased[SERVER] };
+        Self {
+            ..self,
+            events: self.events + 1,
+            server: self.server.update(into, empty_folder()),
+            pushed: { m -> self.pushed[m] && OWNER[m] != a for m: Machine },
+            pulled: self.stale(a),
+        }
+    }
+
+    // A machine's own tags go up, into its account's folder: they replace what was there under their name. And so does
+    // every erasure it knows of, whoever's it is; one of the server's own that the server has no record of goes under
+    // the machine's name.
+    action push(self, m: Machine) -> State {
+        require !self.pushed[m];
+        let n = NAME[m];
+        let into = folder_of(OWNER[m]);
+        let mine = self.machine[m];
+        let f = self.server[into];
+        let again = SAID_AGAIN && mine.erased[SERVER] && !f.erased[SERVER];
+        let next = Folder {
+            tags: f.tags.update(log_of(n), mine.tags[log_of(n)]),
+            erased: { o -> f.erased[o] || (o != SERVER && mine.erased[o]) || (o == n && again) for o: Name },
+        };
+        Self {
+            ..self,
+            server: self.server.update(into, next),
+            pushed: self.pushed.update(m, true),
+            pulled: { o -> o == m || (self.pulled[o] && OWNER[o] != OWNER[m]) for o: Machine }
+                .update(m, self.pulled[m]),
+        }
+    }
+
+    // Everything the server holds of the account comes down, but for the machine's own logs, which only it writes. No
+    // erasure that is here already goes.
+    action pull(self, m: Machine) -> State {
+        require !self.pulled[m];
+        let mine = self.machine[m];
+        let f = self.server[folder_of(OWNER[m])];
+        let next = Folder {
+            tags: { n -> if n == log_of(NAME[m]) { mine.tags[n] } else { f.tags[n] } for n: Name },
+            erased: { n -> mine.erased[n] || f.erased[n] for n: Name },
+        };
+        Self {
+            ..self,
+            machine: self.machine.update(m, next),
+            pulled: self.pulled.update(m, true),
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any m: Machine {
+                any {
+                    self.tag(m, 1, true),
+                    self.tag(m, 2, true),
+                    self.tag(m, 1, false),
+                    self.tag(m, 2, false),
+                    self.erase(m),
+                    self.push(m),
+                    self.pull(m),
+                }
+            },
+            any whose: Account {
+                any {
+                    any who: Account { self.tag_on_server(who, whose, 1) },
+                    any who: Account { self.tag_on_server(who, whose, 2) },
+                    self.erase_on_server(whose),
+                    self.put_back(whose),
+                }
+            },
+        }
+    }
+
+    // --- Safety Invariants ---
+
+    fn all_pushed(self, a: Account) -> Bool {
+        all m: Machine { OWNER[m] == a ==> self.pushed[m] }
+    }
+
+    // 1. Once an account's machines have pushed, a copy that any of them erased, or that was erased on the server, is
+    //    not in the server's index.
+    fn erased_copy_never_shown(self) -> Bool {
+        all a: Account {
+            (self.all_pushed(a) && self.wiped[a]) ==> !shown(self.server[folder_of(a)], SERVER)
+        }
+    }
+
+    // 2. A copy is hidden by its own account's erasures and the server's, never by somebody else's: at any time.
+    fn only_its_account_erases_a_copy(self) -> Bool {
+        all a: Account { !self.wiped[a] ==> shown(self.server[folder_of(a)], SERVER) }
+    }
+
+    // 3. Once an account's machines have pushed, the tag on its copy is the fold of everything ever written about that
+    //    copy, wherever it was written, and of nothing that was written about somebody else's.
+    fn no_lost_tag(self) -> Bool {
+        all a: Account {
+            self.all_pushed(a) ==> tag_on(self.server[folder_of(a)]) == fold_tag(self.written[a])
+        }
+    }
+
+    // 4. A machine that has pushed and pulled says of its account's copy what the server says: an erasure on the server
+    //    has reached it.
+    fn machine_agrees_after_exchange(self) -> Bool {
+        all m: Machine {
+            (self.pushed[m] && self.pulled[m]) ==> {
+                let there = self.server[folder_of(OWNER[m])];
+                shown(self.machine[m], NAME[m]) == shown(there, SERVER) && tag_on(self.machine[m]) == tag_on(there)
+            }
+        }
+    }
+
+    // 5. Who changes a tag last, of all that a machine or the server has heard, is heard: whatever clock dated the rest.
+    fn who_speaks_last_is_heard(self) -> Bool {
+        self.heard
+    }
+
+    // 6. Nothing of another account ever comes down to a machine.
+    fn nothing_of_others_comes_down(self) -> Bool {
+        all m: Machine {
+            all n: Name { all r in self.machine[m].tags[n] { r in self.written[OWNER[m]] } }
+        }
+    }
+}
+
+model safe_accounts {
+    type Account = {ann, bob};
+    type Machine = {ann_laptop, ann_bench, bob_laptop};
+    type Name = {macbook, bench, server};
+    const SERVER = server;
+    const ANYONE = ann;
+    const OWNER = { ann_laptop -> ann, ann_bench -> ann, bob_laptop -> bob };
+    const NAME = { ann_laptop -> macbook, ann_bench -> bench, bob_laptop -> macbook };
+    const AHEAD = { ann_laptop -> 0, ann_bench -> 5, bob_laptop -> 0 };
+    const MAX_EVENTS = 2;
+    const ACCOUNT_FOLDERS = true;
+    const PER_DEVICE_LOGS = true;
+    const FOLD_ALL_ERASURES = true;
+    const TAG_WITH_ITS_COPY = true;
+    const SAID_AGAIN = true;
+    const AFTER_WHAT_IS_HEARD = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::erased_copy_never_shown,
+        State::only_its_account_erases_a_copy,
+        State::no_lost_tag,
+        State::machine_agrees_after_exchange,
+        State::who_speaks_last_is_heard,
+        State::nothing_of_others_comes_down,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model bug_one_folder_for_all {
+    ..safe_accounts;
+    const ACCOUNT_FOLDERS = false;
+    invariants = [State::only_its_account_erases_a_copy];
+    expect = invariant(State::only_its_account_erases_a_copy);
+}
+
+model bug_same_device_name {
+    ..safe_accounts;
+    const ACCOUNT_FOLDERS = false;
+    invariants = [State::no_lost_tag];
+    expect = invariant(State::no_lost_tag);
+}
+
+model bug_tag_kept_with_tagger {
+    ..safe_accounts;
+    const TAG_WITH_ITS_COPY = false;
+    expect = invariant(State::no_lost_tag);
+}
+
+model bug_shared_tag_file {
+    ..safe_accounts;
+    const PER_DEVICE_LOGS = false;
+    invariants = [State::no_lost_tag];
+    expect = invariant(State::no_lost_tag);
+}
+
+model bug_ignore_remote_erasure {
+    ..safe_accounts;
+    const FOLD_ALL_ERASURES = false;
+    invariants = [State::erased_copy_never_shown];
+    expect = invariant(State::erased_copy_never_shown);
+}
+
+model bug_server_put_back {
+    ..safe_accounts;
+    const SAID_AGAIN = false;
+    invariants = [State::erased_copy_never_shown];
+    expect = invariant(State::erased_copy_never_shown);
+}
+
+model bug_dated_by_the_clock {
+    ..safe_accounts;
+    const AFTER_WHAT_IS_HEARD = false;
+    invariants = [State::who_speaks_last_is_heard];
+    expect = invariant(State::who_speaks_last_is_heard);
+}

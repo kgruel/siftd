@@ -1,15 +1,16 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, longWhen } from '../format';
-import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
+import { agentsSent, calledOf, corpusNow, loadCorpus, takeEdition, type Conversation } from '../corpus';
+import { dateSaid, dollars, group } from '../format';
+import { ATLAS_FACT_PX, CARD, factsOf, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
-import { harnessKey, harnessName } from '../table';
-import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
-import { placeToken, readAtlasToken } from './mesh';
+import { harnessKey } from '../table';
+import { atlasAt, atlasFor, dialIsLaid, latestAtlas, layDial, loadAtlas, pointsOf, renewAtlas, showAtlas, squareOf, tallyOf, type AtlasData } from './data';
+import { keptAt, nameOf, pullAt, settingSaid, turnOf } from './dial';
+import { placeToken, readAtlasToken } from './filter';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, titled, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
@@ -27,19 +28,19 @@ export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, k
 /**
  * The line the sheet says when it has nothing to draw, and what to do about it:
  * the server's hint as it sent it (a command or a sentence, such as "configure
- * embed.backend and run 'siftd embed'"), or, when it sent none, `run` and the
+ * embed.backend and run 'siftd rebuild'"), or, when it sent none, `run` and the
  * command.
  */
 export function sayOf(status: string, hint: string): { said: string; run: string } {
   let why: string;
   switch (status) {
     case 'ready': case '': return { said: '', run: '' };
-    case 'building': return { said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' };
+    case 'building': return { said: 'The map is being drawn; this page asks again every few seconds.', run: '' };
     case 'needs_rebuild': why = 'The index is out of date:'; break;
-    case 'empty': why = 'The index holds nothing yet:'; break;
-    default: why = 'Nothing is surveyed:';
+    case 'empty': why = 'The index is empty:'; break;
+    default: why = 'There is no map yet:';
   }
-  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd embed' };
+  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd rebuild' };
 }
 
 function placesOn(stack: string, draft: string, survey: string): Set<number> {
@@ -60,7 +61,7 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
     const at = pointsOf(a, t.ids);
     for (let i = 0; i < t.n; i++) {
       const p = at[i]!;
-      if (p < 0 || t.bay[i]! >= 0) continue;
+      if (p < 0 || t.f[i]! & HELD) continue;
       const c = a.cluster[p]!;
       kept.set(c, (kept.get(c) ?? 0) + 1);
       const dollarsOf = t.cost[i]!;
@@ -98,13 +99,41 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
-/** The kept grains the sheet can show: kept by the sift and surveyed (every grain on it before the sift answers). */
-export function shownOf(a: AtlasData, t: Targets | undefined): number {
-  if (!t) return a.n;
+const NO_DIAL: AtlasView['dial'] = { on: false, opens: 0, at: 0, marks: [] };
+/** The dial of an atlas, turned to `turn` (-1: as it opens). */
+function dialView(a: AtlasData, turn: number): AtlasView['dial'] {
+  const d = a.dial;
+  if (!d) return NO_DIAL;
+  const opens = turnOf(d, d.stops[d.opens]!.pull);
+  return { on: true, opens, at: turn >= 0 && pullAt(d, turn) === a.pull ? turn : opens, marks: d.stops.map((s) => ({ at: turnOf(d, s.pull), name: nameOf(s.pull) })) };
+}
+
+/** What a turn of the dial says: its setting, how true the map is there (between two stops, about), and all of it aloud. */
+export const atlasDial: Sources['atlasDial'] = ([seq, turn]) => {
+  const a = atlasFor(seq), d = a?.dial;
+  if (!a || !d) return { said: '', kept: '', aloud: '' };
+  const pull = turn < 0 ? a.pull : pullAt(d, turn), { kept, exact } = keptAt(d, pull), said = settingSaid(d, pull), share = `${exact ? '' : 'about '}${pct(kept)}`;
+  return { said, kept: `of the 10 nearest, ${share} stay near`, aloud: `${said}: of the 10 conversations nearest one by meaning, ${share} are near it on the map` };
+};
+
+/** Lay out the dial, once somebody wants to turn it. `asked`: the server has answered, and what it said may be another map. */
+export const atlasLaid: Sources['atlasLaid'] = () => (dialIsLaid() ? { asked: true, laid: true } : layDial().then((laid) => ({ asked: true, laid })));
+
+/**
+ * How many of the kept are not on the map, and why ('' when all are, or before the sift answers). A place is given by
+ * meaning, so by what was said: a conversation with no prompt or reply in words (tool calls alone, or a harness's
+ * note) has none, ever. The rest `siftd rebuild` will set down. The wire counts both and names neither, so with some
+ * of each it says no more than that.
+ */
+export function offOf(a: AtlasData, t: Targets | undefined): string {
+  if (!t) return '';
   const at = pointsOf(a, t.ids);
   let n = 0;
-  for (let i = 0; i < t.n; i++) if (at[i]! >= 0 && !(t.f[i]! & HELD)) n++;
-  return n;
+  for (let i = 0; i < t.n; i++) if (at[i]! < 0 && !(t.f[i]! & HELD)) n++;
+  if (n === 0) return '';
+  const { pending, empty } = tallyOf(a), are = `${group(n)} of the kept ${n === 1 ? 'is' : 'are'} not on the map`;
+  if (pending === 0) return `${are}: nothing was said in ${n === 1 ? 'it' : 'them'}.`;
+  return empty === 0 ? `${are} yet: run siftd rebuild.` : `${are}: nothing was said in them, or they wait for siftd rebuild.`;
 }
 
 function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; most: number; mostN: number; walk: string[] } {
@@ -137,7 +166,7 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const i = of![p]!, c = corpus?.[i];
     if (!c || c.id !== a.ids[p]) continue;
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
-    grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
+    grains.push({ id: c.id, title: calledOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
   }
   const walk = [...cand.map((c) => c.p), ...unpriced].slice(0, 200).map((p) => a.ids[p]!);
   return { grains, inView, most, mostN, walk };
@@ -195,9 +224,6 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   if (namedKept.length > NAMED_KEPT) namedKept.shift();
   return named.names;
 }
-
-const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : titleOf(c));
-const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice(0, 160) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
@@ -324,7 +350,7 @@ export function keptHiddenIn(labels: readonly Label[], kept: ReturnType<typeof k
   return under;
 }
 
-export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend): AtlasView {
+export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend, zone = 'UTC', turn = -1): AtlasView {
   const say = sayOf(a.status, a.hint);
   const ready = a.status === 'ready' && a.n > 0;
   const s = ready ? surveyOf(a) : null;
@@ -360,7 +386,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
       const p = keptIn.get(l.place), kept = p ? p.kept : 0, size = p ? p.size : 0;
       return {
         key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone,
-        height: l.height, figure: l.kind === 'place' ? figureOf(kept, size, sifted) : '', fw: l.fw, space: l.kind === 'place' ? wordSpace(l.termPx) : 0, none: l.kind === 'place' && sifted && kept === 0,
+        height: l.height, figure: l.kind === 'place' ? figureOf(kept, size, sifted || kept !== size) : '', fw: l.fw, space: l.kind === 'place' ? wordSpace(l.termPx) : 0, none: l.kind === 'place' && kept === 0,
         on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing,
       };
     });
@@ -380,18 +406,15 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     dims: a.dims,
     neighboursKept: a.neighboursKept,
     points: a.n,
-    indexed: a.indexed,
     total: a.total,
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
-    shown: ready ? shownOf(a, t) : 0,
-    surveyed: ready ? tallyOf(a).surveyed : '',
-    unsurveyed: ready ? tallyOf(a).pending : 0,
-    empty: ready ? tallyOf(a).empty : 0,
+    drawn: dateSaid(Date.parse(a.surveyedAt) || 0, zone),
+    off: ready ? offOf(a, t) : '',
     labs: ready ? labsOf(a, t, corpus) : [],
     inViewKept,
     inViewRoom: ready ? inViewRoom(a) : 0,
-    cards: ready ? underNames(cardsOf(a, corpus, places, stack !== '' || draft !== ''), attend, heedUnder) : [],
+    cards: ready ? underNames(cardsOf(a, corpus, places, stack !== '' || draft !== '', zone), attend, heedUnder) : [],
     inView,
     places,
     homeX: a.extent.cx,
@@ -401,9 +424,8 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     zoomMax: ready && w > 0 && h > 0 ? zMaxOf(a, w, h) : 64,
     cell: s ? s.relief.cell : 0,
     levels: s ? s.relief.levels.join(' ') : '',
-    index: s && s.relief.levels.length >= 5 ? s.relief.levels[4]! : 0,
-    datum: a.method !== '' ? `${a.method.toUpperCase()} OF ${a.dims} DIMS` : '',
-    kept10: a.neighboursKept >= 0 ? `${pct(a.neighboursKept)} OF 10 NEAREST KEPT` : '',
+    flat: a.neighboursKept >= 0 ? `OF THE 10 NEAREST, ${pct(a.neighboursKept)} STAY NEAR` : '',
+    dial: ready ? dialView(a, turn) : NO_DIAL,
     walk,
     labels,
     hidden,
@@ -414,31 +436,28 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   };
 }
 
-let known: readonly Conversation[] | null = null;
-
 export const atlasView: Sources['atlasView'] = (args) => {
-  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
-  if (!known) void loadCorpus().then((all) => { known = all; });
+  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone, turn] = args;
+  const known = corpusNow();
+  if (!known) void loadCorpus().catch(() => {});
+  // Until the list has come the sift keeps nothing because it has nothing: a place then says its size, not `0/821`.
+  const view = (corpus: readonly Conversation[] | null) => {
+    const opens = atlasAt(0) ?? latestAtlas(), turnedTo = turn >= 0 && opens.dial ? atlasAt(pullAt(opens.dial, turn)) : null;
+    return sheetView(showAtlas(turnedTo ?? opens), corpus ? targetsFor(fieldSeq) : undefined, corpus, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone, turn);
+  };
   const a = latestAtlas();
-  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
-  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
+  if (a.seq > 0 && a.status !== 'building') return view(known);
+  return loadAtlas().then(() => view(corpusNow()));
 };
 
 
-const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
+/** Another map, where siftd has drawn one since: the list of `edition` is of a later index, so the one on show may be old. How many have come so. */
+export const atlasNews: Sources['atlasNews'] = async ([edition]) => {
+  takeEdition(edition);
+  return { came: await renewAtlas() };
+};
 
-/** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d" (as the pan's card says it). */
-export function took(ms: number): string {
-  if (!(ms > 0)) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
-  return `${Math.round(h / 24)} d`;
-}
-const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cache` : '');
+const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 
 let card = { seq: -1, p: -1, fresh: 0, lens: NO_LENS };
 
@@ -454,7 +473,7 @@ export function placeLineOf(a: AtlasData, p: number, room: number): { text: stri
   const id = a.cluster[p] ?? -1, c = id >= 0 ? a.clusters.find((q) => q.id === id) : undefined;
   if (!c) return { text: '', lines: 0 };
   const top = surveyOf(a).relief.summits.get(c.id);
-  const words = `${c.name.replace(/\s+/g, ' ').trim()} · ${squareOf(top ? top.x : c.cx, top ? top.y : c.cy, a.extent)} · ${c.size}`.split(' ');
+  const words = `${c.name.replace(/\s+/g, ' ').trim()} · ${squareOf(top ? top.x : c.cx, top ? top.y : c.cy, a.extent)} · ${group(c.size)}`.split(' ');
   const out: string[] = [];
   for (const wd of words) {
     const last = out.length - 1;
@@ -465,7 +484,7 @@ export function placeLineOf(a: AtlasData, p: number, room: number): { text: stri
 }
 
 function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
-  const [px, py, ax, ay, az, seq, fieldSeq, offset, w, h] = args as number[];
+  const [px, py, ax, ay, az, seq, fieldSeq, zone, w, h] = args as [number, number, number, number, number, number, number, string, number, number];
   const key = String(args[10] ?? '');
   const a = atlasFor(seq!);
   if (!a || a.status !== 'ready' || (px! < 0 && key === '') || !(w! > 0)) { seen.hot = ''; return NO_LENS; }
@@ -482,22 +501,7 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const z = v.k / fitScale(a.extent, w, h);
   const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
-    const kids = kinOf(all).get(c.id)?.length ?? 0;
-    const said = titleOf(c);
-    const fitted = fitCard({
-      title: (titled(said) ? said : c.name).slice(0, 120),
-      via: c.harness === 'unknown' ? '' : harnessName(c.harness),
-      model: c.model === 'unknown' ? '' : c.model,
-      workspace: c.name,
-      when: longWhen(c.at, offset!),
-      took: took(c.ended - c.at),
-      tokens: `${compact(c.tokens)} tokens`,
-      cost: c.cost === null ? '–' : dollars(c.cost),
-      cache: cacheShare(c.usage),
-      agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
-      branch: c.branch,
-    }, ATLAS_FACT_PX);
+    const fitted = fitCard(factsOf(c, agentsSent(all).get(c.id)?.length ?? 0, zone), ATLAS_FACT_PX);
     const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);
     const ch = fitted.h + (pl.lines > 0 ? PLACE_GAP + pl.lines * CARD.row : 0);
     const th = threadsOf(a, t, p);
@@ -519,7 +523,8 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
 
 export const atlasLens: Sources['atlasLens'] = (args) => {
   const list = args as unknown as unknown[];
-  return known ? lensOf(list, known) : loadCorpus().then((all) => { known = all; return lensOf(list, all); });
+  const all = corpusNow();
+  return all ? lensOf(list, all) : loadCorpus().then((all) => lensOf(list, all));
 };
 
 export const atlasProbe: Sources['atlasProbe'] = () => {

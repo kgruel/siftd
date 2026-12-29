@@ -1,7 +1,10 @@
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
 import { atlasHandlers } from './standin-atlas.ts';
-import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, type DConv, type DCtx } from './standin-detail.ts';
+import { EVERY_VISIBLE, answerColumns, projectOf } from './columns.ts';
+import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, touchesOf, type DConv, type DCtx, type FileTouch } from './standin-detail.ts';
+import { filesFilter, namesLike } from './standin-files.ts';
+import { lookInside, passageOf, placesOf, resumeOf } from './standin-search.ts';
 
 const args = process.argv.slice(2);
 const flag = (name: string, fallback: string) => {
@@ -13,6 +16,10 @@ const PORT = Number(flag('port', '8794'));
 const SEED = Number(flag('seed', '7'));
 const DIST = resolve(flag('dist', 'ui/dist'));
 const NO_INDEX = args.includes('--no-index');
+/** Whose the archive is: this many people's, each named as another sort of sign-in names them. 0: nobody is recorded. */
+const PEOPLE = ['ada', 'bob@example.com', 'f3a9c1'.padEnd(64, '7'), 'Evelyn Marchetti-Oduya'].slice(0, Number(flag('people', '0')));
+/** A conversation's sub-agents are whose it is. */
+const ownerOf = (c: { seed: number; parent?: { seed: number } | null }): object => (PEOPLE.length === 0 ? {} : { owner: PEOPLE[(c.parent ?? c).seed % PEOPLE.length] });
 const HELD = { empty: Math.max(0, Math.floor(Number(flag('empty', '0')))), pending: Math.max(0, Math.floor(Number(flag('pending', '0')))) };
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 
@@ -78,7 +85,7 @@ const RATE: Record<string, number> = { 'claude-opus-5-5': 6, 'claude-sonnet-5-5'
 
 interface Conv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number;
-  tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; hay: string;
+  tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; hay: string; said: string[];
   parent?: Conv; agent_type: string; agent_description: string;
   dur: number; branch: string;
 }
@@ -186,7 +193,7 @@ function buildCorpus(n: number, seed: number): Conv[] {
     const reply = replyFor(c, opening);
     out.push({
       seed: cs, id: '', workspace: `/home/ada/code/${weighted(c, wsWeights)}`, harness, model, started_at: new Date(times[i]!).toISOString().replace('.000Z', 'Z'),
-      prompts, tokens, cost, tags, opening, reply, hay: normalizeText(`${opening} ${reply}`),
+      prompts, tokens, cost, tags, opening, reply, hay: normalizeText(`${opening} ${reply}`), said: [normalizeText(opening), normalizeText(reply)],
       agent_type: '', agent_description: '', dur: 0, branch: '',
     });
   }
@@ -235,6 +242,11 @@ const dctx: DCtx = {
   find: (id) => BY_ID.get(id),
 };
 const asD = (c: Conv) => c as DConv;
+const EVERYTHING = new URLSearchParams('include_thinking=true&include_tool_content=true');
+let touches: Map<string, FileTouch[]> | null = null;
+/** Every conversation's file touches: read once, the first time a file is asked about. */
+const everyTouch = () => (touches ??= new Map(CORPUS.map((c) => [c.id, c.harness === 'codex_cli' ? [] : touchesOf(asD(c), dctx)])));
+const placesIn = (c: Conv) => placesOf((detailBody(asD(c), EVERYTHING, dctx).body as { conversation: { turns: unknown[] } }).conversation.turns);
 const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
 const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, held: HELD, json: (b, st) => json(b, st) });
 
@@ -282,11 +294,11 @@ function economyOf(c: Conv) {
 
 function summary(c: Conv, visible: Set<string>) {
   const s: Record<string, unknown> = {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
+    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), ...ownerOf(c), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
     tokens: c.tokens, cost: c.cost, tags: c.tags,
   };
   if (visible.has('harness')) s.harness = c.harness;
-  if (visible.has('opening')) { if (c.opening) s.opening = c.opening; else s.preamble = true; }
+  if (visible.has('opening')) { if (c.opening) s.opening = c.opening; else s.preamble = true; s.title = c.opening || c.agent_description || ''; }
   if (visible.has('lineage') && c.parent) {
     s.parent_id = c.parent.id;
     s.links = [{ kind: 'subagent', parent_id: c.parent.id }];
@@ -316,7 +328,7 @@ function parseTerms(search: string): Term[] {
   }
   return terms;
 }
-const mentions = (c: Conv, terms: Term[]) => terms.every((t) => c.hay.includes(t.prefix ? ` ${t.text}` : ` ${t.text} `));
+const mentions = (c: Conv, terms: Term[]) => c.said.some((said) => terms.every((t) => said.includes(t.prefix ? ` ${t.text}` : ` ${t.text} `)));
 const cache = new Map<string, Conv[]>();
 function matching(search: string): Conv[] {
   const terms = parseTerms(search);
@@ -340,86 +352,27 @@ function paragraph(r: Rng): string {
   return t;
 }
 
-let economyKept: unknown = null;
-function archiveEconomy() {
-  if (economyKept) return economyKept;
-  const t = { input: 0, read: 0, written: 0, output: 0, w5: 0, w1: 0, reasoning: 0 };
-  const d = { uncached: 0, read: 0, write: 0, output: 0, dividend: 0, total: 0 };
-  let pricedIn = 0, pricedOut = 0, priced = 0;
-  for (const c of CORPUS) {
-    const e = economyOf(c);
-    t.input += e.input_tokens; t.read += e.cache_read_tokens; t.written += e.cache_creation_tokens; t.output += e.output_tokens;
-    t.w5 += e.cache_creation_5m_tokens ?? 0; t.w1 += e.cache_creation_1h_tokens ?? 0; t.reasoning += e.reasoning_tokens ?? 0;
-    if (c.cost !== null) {
-      priced++; pricedIn += e.input_tokens; pricedOut += e.output_tokens; d.total += c.cost;
-      d.uncached += e.cost_uncached_input ?? 0; d.read += e.cost_cache_read ?? 0; d.write += e.cost_cache_write ?? 0; d.output += e.cost_output ?? 0; d.dividend += e.cache_dividend ?? 0;
-    }
-  }
-  const r6 = (x: number) => Math.round(x * 1e6) / 1e6, pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 10000) / 100 : 0);
-  economyKept = {
-    scope: { model: null, workspace_id: null }, conversations: CORPUS.length,
-    tokens: { input: t.input, uncached_input: t.input - t.read - t.written, cache_read: t.read, cache_creation: t.written, output: t.output },
-    cache: { hit_pct: pct(t.read, t.input), has_cache: t.read + t.written > 0 },
-    detail_tokens: { reasoning: { tokens: t.reasoning, conversations: CORPUS.filter((c) => c.harness === 'codex_cli').length }, cache_creation_5m: { tokens: t.w5, conversations: CORPUS.filter((c) => c.harness === 'claude_code').length }, cache_creation_1h: { tokens: t.w1, conversations: CORPUS.filter((c) => c.harness === 'claude_code').length } },
-    cost: priced > 0 ? { total: Math.round(d.total * 1e4) / 1e4, uncached_input: r6(d.uncached), cache_read: r6(d.read), cache_write: r6(d.write), output: r6(d.output), cache_dividend: r6(d.dividend), priced_input_tokens: pricedIn, priced_output_tokens: pricedOut, priced_token_pct: pct(pricedIn + pricedOut, t.input + t.output) } : { total: null, cache_dividend: null, priced_token_pct: 0 },
-    cost_coverage: { total_with_tokens: CORPUS.length, with_positive_cost: priced, with_null_cost: CORPUS.length - priced, pct_covered: pct(priced, CORPUS.length) },
-    by_model: [], tool_calls: { calls: 0, errors: 0, error_pct: 0, by_tool: [] }, tool_tags: [], distributions: { by_day: [], by_hour: [], by_dow: [] },
-  };
-  return economyKept;
-}
-const WORKSPACE_IDS = new Map([...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => [path, `01WS${String(i).padStart(22, '0')}`]));
-function workspaceDetail(id: string): Response {
-  const path = [...WORKSPACE_IDS].find(([, x]) => x === id)?.[0];
-  if (!path) return json({ error: 'workspace not found' }, 404);
-  const here = CORPUS.filter((c) => c.workspace === path);
-  const mix = new Map<string, { name: string; conversations: number; input_tokens: number; output_tokens: number; cost: number | null }>();
-  for (const c of here) {
-    const e = economyOf(c), name = c.model ?? 'unknown';
-    const m = mix.get(name) ?? { name, conversations: 0, input_tokens: 0, output_tokens: 0, cost: null };
-    m.conversations++; m.input_tokens += e.input_tokens; m.output_tokens += e.output_tokens;
-    if (c.cost !== null) m.cost = Math.round(((m.cost ?? 0) + c.cost) * 1e4) / 1e4;
-    mix.set(name, m);
-  }
-  const models = [...mix.values()].sort((a, b) => b.input_tokens + b.output_tokens - a.input_tokens - a.output_tokens);
-  const tagCount = new Map<string, number>();
-  for (const c of here) for (const t of c.tags) tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
-  const priced = here.filter((c) => c.cost !== null);
-  return json({
-    id, path, git_remote: `git@example.org:ada/${path.split('/').pop()}.git`, sessions: here.length,
-    input_tokens: models.reduce((n, m) => n + m.input_tokens, 0), output_tokens: models.reduce((n, m) => n + m.output_tokens, 0),
-    cost: priced.length ? Math.round(priced.reduce((n, c) => n + c.cost!, 0) * 1e4) / 1e4 : null,
-    model_mix: models, recent: [...here].reverse().slice(0, 10).map((c) => summary(c, new Set())), cadence: [],
-    tags: [...tagCount].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 12).map(([name, count]) => ({ name, count })),
-  });
-}
-function tagsWithActivity(visible: boolean): Response {
-  const newest = Date.parse(NEWEST_FIRST[0]?.started_at ?? '2026-11-28T00:00:00Z');
-  const names = [...new Set(CORPUS.flatMap((c) => c.tags))].sort();
-  return json({ tags: names.map((name) => {
-    const with_ = CORPUS.filter((c) => c.tags.includes(name));
-    const weeks = Array.from({ length: 12 }, () => 0);
-    for (const c of with_) { const back = Math.floor((newest - Date.parse(c.started_at)) / (7 * 86_400_000)); if (back < 12) weeks[11 - back]!++; }
-    return {
-      name, description: null, created_at: '2026-11-08T00:10:08.962793+00:00', conversation_count: with_.length,
-      workspace_count: new Set(with_.map((c) => c.workspace)).size, tool_call_count: 0, exchange_count: 0, prompt_count: 0, response_count: 0, block_count: 0,
-      pinned: false, auto: false, activity: visible ? (weeks.some((w) => w > 0) ? weeks : null) : null,
-    };
-  }) });
-}
+/** Counts the tag writes: the corpus changes no other way. */
+let writes = 0;
 
-function api(url: URL): Response {
+function api(url: URL, req: Request): Response {
   const p = url.pathname, q = url.searchParams;
   if (p === '/api/v1/health') return json({ status: 'ok' });
   if (p === '/api/v1/conversations') {
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '20')) || 0);
     const visible = new Set((q.get('visible') ?? '').split(',').map((s) => s.trim()).filter(Boolean));
-    return json({ conversations: matching(q.get('search') ?? '').slice(0, n === 0 ? undefined : n).map((c) => summary(c, visible)) });
+    const files = filesFilter(q, (id) => everyTouch().get(id)!, (id) => BY_ID.get(id)!.harness !== 'codex_cli');
+    if (files) return json({ conversations: NEWEST_FIRST.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
+    const found = matching(q.get('search') ?? '').slice(0, n === 0 ? undefined : n);
+    if (q.get('shape') === 'columns') return answerColumns(req, `${N}-${SEED}-${writes}-${Bun.hash(url.search).toString(36)}`, () => found.map((c) => summary(c, new Set(EVERY_VISIBLE))));
+    return json({ conversations: found.map((c) => summary(c, visible)) });
   }
   const one = /^\/api\/v1\/conversations\/([^/]+)$/.exec(p);
   if (one) {
     const c = BY_ID.get(decodeURIComponent(one[1]!));
     if (!c) return json({ error: 'conversation not found' }, 404);
     const d = detailBody(asD(c), q, dctx);
+    if (d.status === 200) Object.assign((d.body as { conversation: object }).conversation, resumeOf(c, c.parent != null));
     return json(d.body, d.status);
   }
   const rel = /^\/api\/v1\/conversations\/([^/]+)\/(related|files)$/.exec(p);
@@ -427,14 +380,18 @@ function api(url: URL): Response {
     const id = decodeURIComponent(rel[1]!);
     if (rel[2] === 'related') return wave2.related(id, q);
     const c = BY_ID.get(id);
-    return c ? json(filesBodyOf(asD(c), dctx)) : json({ error: 'conversation not found' }, 404);
+    return c ? json(filesBodyOf(asD(c), dctx, q)) : json({ error: 'conversation not found' }, 404);
   }
-  if (p === '/api/v1/atlas') return wave2.atlas();
+  if (p === '/api/v1/atlas') return wave2.atlas(q.get('dial') === '1');
   const ev = /^\/api\/v1\/events\/([^/]+)$/.exec(p);
   if (ev) { const d = eventBody(decodeURIComponent(ev[1]!), dctx); return json(d.body, d.status); }
   if (p === '/api/v1/search') {
-    const text = q.get('q') ?? '';
+    const text = q.get('q') ?? '', named = q.get('ids');
+    const view = q.get('view') ?? 'conversations';
+    if ((named !== null) !== (view === 'passages' || view === 'hits')) return json({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
+    if (named !== null) return json(lookInside(view, named.split(',').filter((id) => BY_ID.has(id)), text, (id) => placesIn(BY_ID.get(id)!)));
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '10')) || 0);
+    if (view === 'files' || view === 'wrote') return json(namesLike(view, text, n, [...everyTouch()].map(([id, t]) => ({ id, touches: t }))));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
     const terms = parseTerms(text).map((t) => ({ ...t, prefix: true }));
     const first = terms[0]?.text.split(' ')[0] ?? '';
@@ -446,23 +403,19 @@ function api(url: URL): Response {
       .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.k + (h.c.seed % 7) / 100) * 100) / 100 }))
       .sort((a, b) => b.score - a.score || (a.c.id < b.c.id ? -1 : 1))
       .slice(0, n);
-    const excerpt = (c: Conv) => (first ? c.reply.replace(new RegExp(`\\b(${first.replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<') : c.reply);
+    const passage = (c: Conv) => (first ? passageOf(placesIn(c), [{ words: [first.replace(/[^a-z0-9]/g, '')], prefix: true }]) : null) ?? { best_excerpt: c.reply, event_id: null, turn: null };
     if (q.get('view') === 'conversations') {
       return json({ mode, view: 'conversations', result_count: scored.length, results: scored.map(({ c, score }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace), ...passage(c),
       })) });
     }
     return json({ mode, view: 'chunks', result_count: scored.length, results: scored.map(({ c, score }) => ({
-      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
-      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage(c).best_excerpt,
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace) },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   }
-  if (p === '/api/v1/stats/economy') return json(archiveEconomy());
-  if (p === '/api/v1/workspaces') return json({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
-  const ws = /^\/api\/v1\/workspaces\/([^/]+)$/.exec(p);
-  if (ws) return workspaceDetail(decodeURIComponent(ws[1]!));
-  if (p === '/api/v1/tags') return tagsWithActivity((q.get('visible') ?? '').split(',').includes('activity'));
+  if (p === '/api/v1/workspaces') return json({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, projects: [projectOf(path)].filter((name) => name !== null), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
   return json({ error: 'not found' }, 404);
 }
 
@@ -517,10 +470,11 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === '/api/v1/tag') {
       if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      writes++;
       const d = applyTagTo(await req.json().catch(() => undefined), (id) => BY_ID.get(id));
       return json(d.body, d.status);
     }
-    if (url.pathname.startsWith('/api/')) return api(url);
+    if (url.pathname.startsWith('/api/')) return api(url, req);
     return serveStatic(url.pathname);
   },
 });

@@ -7,75 +7,45 @@
 //   fieldLandings  when and where the heaviest grains of a flight will land, for the sound
 //   fieldProbe     what the draw knows, as numbers a journey can `expect state`
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, longWhen } from '../format';
-import { parseRange } from '../mesh';
-import { harnessKey, harnessName } from '../table';
+import { agentsSent, corpusNow, loadCorpus, type Conversation } from '../corpus';
+import { parseRange } from '../filter';
+import { toLocal } from '../zone';
+import { harnessKey } from '../table';
 import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
 import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
 import { inBand, pick, shownAt } from './lens';
 import { snapSpan, spanToken } from './clock';
 import { fitsLoupe, seen } from './draw';
-import { fitCard, placeCard, showCard, CARD, type FittedCard, type Placed } from './card';
+import { factsOf, fitCard, placeCard, showCard, CARD, type FittedCard, type Placed } from './card';
 
 type Lens = Result<'fieldLens'>;
 const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 /** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
 export const ON_GRAIN = 6;
 
-/** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d". */
-export function took(ms: number): string {
-  if (!(ms > 0)) return '';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
-  return `${Math.round(h / 24)} d`;
-}
-
-export { CARD, EYEBROW_DROP, FACTS_DROP, META_DROP, fitCard, placeCard, type CardFacts } from './card';
-
-/** The share of a conversation's input read from the cache, as the card says it (`96% cache`), or '' when unknown. */
-export const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cache` : '');
-
-// The corpus once loaded (it is loaded once and kept). The card is asked on every pointer
-// move: answered at once rather than awaited, it lands in the move's own commit instead of a
-// second one a microtask later, and Exact runs its whole-tree hooks after every commit
-// (README, "Exact"). Only the first ask, before the corpus is known here, waits for it.
-let known: readonly Conversation[] | null = null;
+// The card is asked on every pointer move: answered at once from the corpus the page shows
+// rather than awaited, it lands in the move's own commit instead of a second one a microtask
+// later, and Exact runs its whole-tree hooks after every commit (README, "Exact"). Only an ask
+// before there is a corpus waits for it.
 let shown = { seq: -1, i: -1, x: 0, y: 0, fresh: 0 };
 let card: FittedCard & { place: Placed } = { facts: { title: '', via: '', model: '', workspace: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '' }, w: CARD.min, h: 0, lines: 1, lineage: false, place: { x: 0, y: 0, w: 0, h: 0, cornerX: 0, cornerY: 0 } };
 
-export const fieldLens: Sources['fieldLens'] = (args) =>
-  known ? lensOf(args, known) : loadCorpus().then((all) => { known = all; return lensOf(args, all); });
+export const fieldLens: Sources['fieldLens'] = (args) => {
+  const all = corpusNow();
+  return all ? lensOf(args, all) : loadCorpus().then((all) => lensOf(args, all));
+};
 
-function lensOf([px, py, seq, offset, lx]: [number, number, number, number, number], all: readonly Conversation[]): Lens {
+function lensOf([px, py, seq, zone, lx, still]: [number, number, number, string, number, boolean], all: readonly Conversation[]): Lens {
   const t = targetsFor(seq);
   if (!t || px < 0 || S.awakeN > 0) return NONE;
-  const i = pick(t, px, py);
+  const i = pick(t, px, py, still);
   if (i < 0) return NONE;
   const c = all[i];
   if (!c || c.id !== t.ids[i]) return NONE;
-  const kids = kinOf(all).get(c.id)?.length ?? 0;
-  const [x, y, r] = shownAt(t, i, px, py);
+  const [x, y, r] = shownAt(t, i, px, py, still);
   if (shown.seq !== t.seq || shown.i !== i) {
     shown = { seq: t.seq, i, x: Math.round(x), y: Math.round(y), fresh: shown.fresh + 1 };
-    const fitted = fitCard({
-      title: c.opening !== '' ? c.opening.slice(0, 120) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name,
-      via: c.harness === 'unknown' ? '' : harnessName(c.harness),
-      model: c.model === 'unknown' ? '' : c.model,
-      workspace: c.name,
-      when: longWhen(c.at, offset),
-      took: took(c.ended - c.at),
-      tokens: `${compact(c.tokens)} tokens`,
-      cost: c.cost === null ? '–' : dollars(c.cost),
-      cache: cacheShare(c.usage),
-      agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
-      branch: c.branch,
-    });
+    const fitted = fitCard(factsOf(c, agentsSent(all).get(c.id)?.length ?? 0, zone));
     const x0 = t.clock ? t.clock.x0 : 8, x1 = t.clock ? t.clock.x1 : t.width - 8;
     card = { ...fitted, place: placeCard(shown.x, shown.y, fitted.w, fitted.h, lx ?? 0, x0, x1) };
     showCard(t.seq, i, card.place);
@@ -117,19 +87,22 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
   };
 }
 
+const NO_BRUSH = { token: '', x0: 0, x1: 0, label: '', count: 0 };
 export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
   const t = targetsFor(seq);
-  if (!t || !t.clock || bx < 0 || px < 0) return { token: '', x0: 0, x1: 0, label: '', count: 0 };
+  if (!t || !t.clock || bx < 0 || px < 0) return NO_BRUSH;
   const span = snapSpan(t.clock, bx, px);
-  const token = spanToken(t.clock, span);
-  let count = 0;
+  const token = spanToken(t.clock, span), range = parseRange(token.slice(3))!;
+  let count = 0, any = false;
   for (let i = 0; i < t.n; i++) {
-    if (t.f[i]! & HELD && !(t.f[i]! & DRAFT)) continue;
-    const at = t.at[i]!;
-    if (at >= span.a && at < span.b) count++;
+    if ((t.f[i]! & HELD && !(t.f[i]! & DRAFT)) || t.at[i] === 0) continue;
+    any = true;
+    const at = toLocal(t.clock.zone, t.at[i]!);
+    if (at >= range.start && at < range.end) count++;
   }
-  const range = parseRange(token.slice(3));
-  return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range?.name ?? token.slice(3), count };
+  // With nothing on it the clock is of no day.
+  if (!any) return NO_BRUSH;
+  return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range.name, count };
 };
 
 

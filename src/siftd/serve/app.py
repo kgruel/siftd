@@ -1,159 +1,136 @@
-"""Litestar application factory for siftd serve."""
+"""Litestar application factory for rebuilt ``siftd serve`` (JSON API + Sieve ``ui/`` + OIDC)."""
 
 from __future__ import annotations
 
-import json
-import sqlite3
-from collections.abc import Collection
+import logging
+import re
+from collections.abc import Callable, Collection
+from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+from ftsvec import EmbedderUnavailable
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
+from litestar.connection import ASGIConnection
 from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
-from litestar.exceptions.responses import create_exception_response
-from litestar.middleware import ASGIMiddleware
+from litestar.exceptions import HTTPException, NotFoundException, PermissionDeniedException
+from litestar.handlers import BaseRouteHandler, HTTPRouteHandler
+from litestar.middleware import ASGIMiddleware, DefineMiddleware
+from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
-from litestar.response.base import ASGIResponse
 from litestar.static_files import create_static_files_router
 
-from siftd.api.conversations import AmbiguousPrefix
-from siftd.errors import UserInputError
-from siftd.serve.html_routes import (
-    ui_auth_config,
-    ui_dashboard,
-    ui_export,
-    ui_find,
-    ui_find_context,
-    ui_folio,
-    ui_follow,
-    ui_meta,
-    ui_query,
-    ui_raw_text,
-    ui_sessions,
-    ui_shell,
-    ui_tag,
-    ui_tag_pin,
-    ui_tags,
-    ui_tags_suggest,
-    ui_view_stub,
-    ui_workspace_detail,
-    ui_workspace_pin,
-    ui_workspaces,
-)
+from siftd.config import device_name, harnesses
+from siftd.index import IndexBusyError, IndexUnavailableError, NewerIndexError, SearchEmbedder
+from siftd.index.query import AmbiguousPrefixError
+from siftd.paths import accounts_dir as default_accounts_dir
+from siftd.paths import annotations_dir as default_annotations_dir
+from siftd.paths import vault_dir as default_vault_dir
+from siftd.paths import vectors_dir as default_vectors_dir
+from siftd.serve.auth import create_auth_middleware, validate_auth_config
+from siftd.serve.erase_routes import erase_route, erasure_route, me_route
 from siftd.serve.origin import refusal
+from siftd.serve.project_routes import PROJECT_ROUTES
+from siftd.serve.refresh import Refresher, Replaced
 from siftd.serve.routes import (
-    _database_busy,
-    _database_busy_response,
+    KeptColumns,
     atlas_route,
-    conversation_detail,
+    auth_config_route,
+    conversation_detail_route,
     conversation_files_route,
-    conversation_list,
-    conversation_related,
+    conversation_related_route,
+    conversations_route,
     event_detail_route,
-    export_route,
-    health,
-    index,
-    pull,
-    push,
+    health_route,
+    live_detail_route,
+    live_route,
     search_route,
-    session_queue_tag_route,
     stats_economy_route,
     stats_route,
-    sync_status_route,
     tag_write_route,
     tags_route,
     workspace_detail_route,
     workspaces_route,
 )
+from siftd.serve.sync_routes import SYNC_ROUTES, Incoming, Turns, refused
+from siftd.serve.ui_static import create_ui_handlers, no_page
+from siftd.surface.live import Archive, LiveDesk
+from siftd.surface.sync_desk import ExchangeError, SyncDesk
+
+log = logging.getLogger("siftd.serve")
+
+_MAX_BODY = 1 << 16  # of a request that says a tag or an erasure; those of push and pull say how much they need
+_OURS = (b"/api/", b"/auth/", b"/static/", b"/schema/")  # what is not a page of the UI
+_NEEDS_NO_ESCAPE = re.compile(rb"%(?:2F|2D|2E|3[0-9]|4[1-9A-F]|5[0-9A]|5F|6[1-9A-F]|7[0-9A])", re.IGNORECASE)
+
+_ROUTES = (
+    auth_config_route,
+    health_route,
+    conversations_route,
+    conversation_detail_route,
+    conversation_related_route,
+    conversation_files_route,
+    event_detail_route,
+    search_route,
+    stats_route,
+    stats_economy_route,
+    atlas_route,
+    tags_route,
+    workspaces_route,
+    workspace_detail_route,
+    tag_write_route,
+    live_route,
+    live_detail_route,
+    *PROJECT_ROUTES,
+    *SYNC_ROUTES,
+    me_route,
+    erasure_route,
+    erase_route,
+)
 
 
-def _origin(url: str) -> str | None:
-    """Return ``scheme://host[:port]`` for a URL, or None if it has no origin."""
-    from urllib.parse import urlparse
-
-    try:
-        p = urlparse(url)
-    except ValueError:
-        return None
-    if not p.scheme or not p.netloc:
-        return None
-    return f"{p.scheme}://{p.netloc}"
+def _safe_wire_message(exc: Exception, fallback: str) -> str:
+    if getattr(exc, "filename", None):
+        return fallback
+    msg = str(exc).strip()
+    return fallback if (not msg or "/" in msg or "\\" in msg) else msg
 
 
-def _build_csp(auth_config: dict | None, *, allow_wasm: bool = False) -> str:
-    """Build the Content-Security-Policy header value (finding F3).
+def _const(value: Any) -> Callable[[], Any]:
+    async def _provide() -> Any:
+        return value
 
-    All JS (htmx, prism) is vendored under ``/static`` so there is no external
-    script origin to compromise. ``script-src`` keeps ``'unsafe-inline'`` for
-    the shell's inline blocks + ``onclick`` handlers; removing it (nonces) is a
-    tracked follow-up. We deliberately omit ``'unsafe-eval'`` — htmx's
-    ``hx-on`` compiles via ``new Function`` which the policy blocks, so those
-    were rewritten as listeners (see the shell + the browser CSP smoke).
+    return _provide
 
-    ``connect-src`` is the key control: even after a hypothetical script
-    injection, a bearer token in sessionStorage could not be exfiltrated to an
-    off-origin endpoint. But the browser SSO flow (``oidc.js``) discovers the
-    IdP via ``fetch(issuer/.well-known/openid-configuration)`` and exchanges the
-    auth code via ``fetch(token_endpoint)`` — both governed by ``connect-src``.
-    So when an OIDC issuer is configured we widen ``connect-src`` to that
-    origin; otherwise client-side login would silently fail. The authorize
-    *redirect* is navigation, not connect-src, so it needs no allowance.
-    HSTS is left to the TLS-terminating reverse proxy (Caddy).
 
-    ``allow_wasm`` adds ``'wasm-unsafe-eval'`` to ``script-src``: the prebuilt
-    web UI (``ui_dir``) renders Markdown with a same-origin WebAssembly module,
-    which the browser refuses to compile without it. The keyword admits
-    WebAssembly compilation only; JavaScript ``eval``/``new Function`` stay
-    blocked, and the module itself must still come from ``'self'``. It is off
-    unless that UI is served, so the built-in UI's policy is unchanged.
-    """
+async def _not_updated() -> bool:
+    """Of a server that leaves its index to somebody else."""
+    return False
+
+
+def _build_csp(auth_config: dict[str, Any] | None, *, allow_wasm: bool = False) -> str:
     connect = "'self'"
-    issuer = (auth_config or {}).get("issuer") if auth_config else None
-    if issuer:
-        origin = _origin(str(issuer))
-        if origin:
-            connect = f"'self' {origin}"
+    if issuer := (auth_config or {}).get("issuer"):
+        try:
+            p = urlparse(str(issuer))
+            if p.scheme and p.netloc:
+                connect = f"'self' {p.scheme}://{p.netloc}"
+        except ValueError:
+            pass
     wasm = " 'wasm-unsafe-eval'" if allow_wasm else ""
     return (
-        "default-src 'self'; "
-        f"script-src 'self' 'unsafe-inline'{wasm}; "
+        f"default-src 'self'; script-src 'self' 'unsafe-inline'{wasm}; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; "
-        "img-src 'self' data:; "
-        f"connect-src {connect}; "
-        "frame-ancestors 'none'; "
-        "base-uri 'self'; "
-        "object-src 'none'"
+        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
+        f"connect-src {connect}; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
     )
 
 
 class _SecurityHeadersMiddleware(ASGIMiddleware):
-    """Attach defense-in-depth security headers to every HTTP response (F3).
-
-    This is per-app ASGI middleware rather than an ``after_request`` hook
-    because Litestar memoizes route-handler resolution (including the resolved
-    ``after_request``) process-wide the first time any app serves a path —
-    with a hook, once one app has served ``GET /``, every later
-    ``create_app()`` instance's HTTP responses inherit the *first* app's CSP.
-    Middleware instances are per-app, so each app's headers stay its own.
-
-    Known parity gap (same as the hook it replaced): responses synthesized
-    from middleware-raised exceptions (auth 401s, rate-limit 429s) carry no
-    security headers — Litestar converts those to responses outside the user
-    middleware stack, so no list position can intercept them. Verified
-    empirically; acceptable because those are bare JSON error bodies with no
-    scriptable content.
-
-    ``Referrer-Policy`` is ``same-origin``, not ``no-referrer``: under the
-    latter Firefox sends ``Origin: null`` with a ``fetch`` whose mode is
-    ``same-origin``, which is how the web UI in ``ui/`` tags. Over plain http
-    nothing else tells that from a stranger's page (:mod:`siftd.serve.origin`).
-    Other sites get no referrer under either.
-    """
-
     scopes = (ScopeType.HTTP,)
 
     def __init__(self, csp: str) -> None:
@@ -166,185 +143,235 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
                 headers.setdefault("Content-Security-Policy", self.csp)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
+                # Not "no-referrer": under that Firefox sends "Origin: null" from siftd's own page, as from a stranger's
                 headers.setdefault("Referrer-Policy", "same-origin")
             await send(message)
 
         await next_app(scope, receive, send_with_headers)
 
 
-class _OwnPagesOnlyMiddleware(ASGIMiddleware):
-    """In front of every route of a server without sign-in: the rule in :mod:`siftd.serve.origin`.
-
-    It answers a refusal itself, under ``error`` as the routes do, because that
-    is the key a released client reads: ``siftd db push`` prints it, where of an
-    exception's ``detail`` it would print only the status.
-    """
+class _OnePathOnly(ASGIMiddleware):
+    """In front of every route: each is reached by one spelling of its path. The router drops empty parts, also the one
+    after a last slash, and undoes every escape, so that ``//api/v1/tag``, ``/api/v1/tag/`` and ``/api/v1/%74ag`` would
+    be ``/api/v1/tag`` here, and something else to a proxy that lets people through by the path. A page of the UI may
+    have its slash: nothing but the page is behind it."""
 
     scopes = (ScopeType.HTTP,)
 
-    def __init__(self, hosts: Collection[str] | None) -> None:
-        self.hosts = hosts
+    async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+        path = scope["raw_path"].partition(b"?")[0]
+        if b"//" in path or _NEEDS_NO_ESCAPE.search(path) or (path.endswith(b"/") and path.startswith(_OURS)):
+            raise HTTPException("no address of siftd is spelled like this", status_code=404)
+        await next_app(scope, receive, send)
+
+
+class _OwnPagesOnly(ASGIMiddleware):
+    """In front of every route of a server without sign-in (:mod:`siftd.serve.origin`)."""
+
+    scopes = (ScopeType.HTTP,)
+
+    def __init__(self, names: Collection[str] | None) -> None:
+        self.names = names
 
     async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
-        if why := refusal(scope["method"], Headers.from_scope(scope), self.hosts):
-            await ASGIResponse(body=json.dumps({"error": why}), status_code=403)(scope, receive, send)
-        else:
-            await next_app(scope, receive, send)
+        if why := refusal(scope["method"], Headers.from_scope(scope), self.names):
+            raise PermissionDeniedException(why)
+        await next_app(scope, receive, send)
+
+
+class _KnownParametersOnly:
+    """Of every route of siftd's own: a parameter that it does not know, or a second one where it takes one, is refused
+    by name. Passed over, a filter that is spelled wrong, or that some version of siftd does not have, would answer
+    with everything it was to leave out. What a route knows is what its function takes. A page of the UI reads its own
+    address, so those take any."""
+
+    def __init__(self) -> None:
+        self._known: dict[BaseRouteHandler, tuple[frozenset[str], frozenset[str]]] = {}
+
+    def __call__(self, connection: ASGIConnection, handler: BaseRouteHandler) -> None:
+        asked = connection.query_params
+        if not asked or connection.scope["type"] != ScopeType.HTTP or not isinstance(handler, HTTPRouteHandler):
+            return
+        if not connection.scope["path"].startswith("/api/") or "OPTIONS" in handler.http_methods:
+            return
+        if handler not in self._known:
+            takes = handler.create_kwargs_model(connection.path_params)
+            names = frozenset(parameter.field_alias for parameter in takes.expected_query_params)
+            self._known[handler] = names, frozenset(takes.sequence_query_parameter_names)
+        known, several = self._known[handler]
+        if unknown := sorted(set(asked) - known):
+            takes = f"it takes {', '.join(sorted(known))}" if known else "it takes none"
+            raise ValueError(f"no parameter {' or '.join(map(repr, unknown))} here: {takes}")
+        if twice := sorted(name for name in set(asked) - several if len(asked.getall(name)) > 1):
+            raise ValueError(f"one {' and one '.join(map(repr, twice))} at a time")
+
+
+class _CompressOnce(CompressionMiddleware):
+    """Gzip what goes out plain. An answer that comes with a coding of its own (``KeptColumns``) passes as it is.
+
+    Installed as middleware of the app's own: ``Litestar(compression_config=...)`` ignores ``middleware_class``.
+    """
+
+    def create_compression_send_wrapper(self, send: Any, compression_encoding: Any, scope: Any) -> Any:
+        compress = super().create_compression_send_wrapper(send, compression_encoding, scope)
+        coded = False
+
+        async def send_wrapper(message: Any) -> None:
+            nonlocal coded
+            if message["type"] == "http.response.start":
+                coded = "content-encoding" in MutableScopeHeaders.from_message(message)
+            await (send if coded else compress)(message)
+
+        return send_wrapper
 
 
 def create_app(
     *,
-    db_path: Path,
-    auth_config: dict | None = None,
-    request_max_body_size: int = 500_000_000,  # 500 MB in SI bytes (matches Caddy default)
-    rate_limit_per_minute: int | None = 600,
-    allow_live_endpoints: bool = True,
+    index_path: Path,
+    vault_dir: Path | None = None,
+    annotations_dir: Path | None = None,
+    accounts_dir: Path | None = None,
+    vectors_dir: Path | None = None,
+    legacy_db: Path | None = None,
+    device: str | None = None,
+    auth_config: dict[str, Any] | None = None,
     ui_dir: Path | None = None,
-    hosts: Collection[str] | None = None,
+    config_path: Path | None = None,
+    live: LiveDesk | None = None,
+    refresher: Refresher | None = None,
+    replaced: Replaced | None = None,
+    names: Collection[str] | None = None,
 ) -> Litestar:
-    """Create the Litestar application.
+    """Create the Litestar ASGI application serving the Sieve JSON routes, push and pull, OIDC, and optional Sieve UI.
 
-    Args:
-        db_path: Path to the team SQLite database.
-        auth_config: Auth config dict (None = no auth).
-        request_max_body_size: Max request body in bytes; applies to streaming push.
-        rate_limit_per_minute: Per-client request cap (finding F4). ``None``/``0``
-            disables it. The limiter keys by the real client IP — honoring
-            ``X-Forwarded-For`` from configured trusted proxies — so it is
-            effective behind a reverse proxy that would otherwise collapse every
-            client to one address. ``/static`` and the health check are exempt.
-            The generous default (600/min) does not impede the htmx UI's polling
-            but throttles credential brute force.
-        allow_live_endpoints: When False, the ``/follow`` live session endpoint
-            is not registered and the Sessions view renders its ingested zone
-            only (finding F7). Live session data is read from the *server
-            host's* filesystem, bypassing DB owner scoping, so it must be off
-            on a shared/public deployment.
-        ui_dir: A prebuilt web UI (the Exact app under ``ui/``) to serve at
-            ``/`` in place of the htmx shell. The htmx fragment routes stay
-            registered; only the shell at ``/`` gives way. ``None`` (the
-            default) leaves the built-in UI exactly as it was.
-        hosts: The names this server is reached by, besides loopback and IP
-            addresses. Without auth it answers to no other. Whoever puts the
-            app on a socket knows them and gives them; ``None`` (an app that is
-            on no socket, as in tests) does not look at the name. With auth
-            they are not used.
+    Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
+    ``live`` reads this machine's session logs; without one the live routes say there is nothing live. A tag is
+    written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
+    ``legacy_db`` is the ``siftd.db`` whose conversations are in the index too, to say whose text is still in there.
+    ``refresher`` brings the index up to date after a push; without one, that is somebody else's to do.
+    ``replaced`` ends the server when another siftd is installed, for whoever then starts it again.
+    ``names`` are those a server without sign-in is reached by, besides loopback and addresses: whoever puts the
+    application on a socket gives them, and it answers to no other.
     """
-
-    async def provide_db_path() -> Path:
-        return db_path
-
-    async def provide_request_max_body_size() -> int:
-        return request_max_body_size
-
-    async def provide_auth_config() -> dict | None:
-        return auth_config
-
-    async def provide_live_enabled() -> bool:
-        return allow_live_endpoints
+    resolved_vault = vault_dir if vault_dir is not None else default_vault_dir(config_path)
+    resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir(config_path)
+    resolved_accounts = accounts_dir if accounts_dir is not None else default_accounts_dir(config_path)
+    resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir(config_path)
+    resolved_device = device if device is not None else device_name(path=config_path)
+    search_embedder = SearchEmbedder(config_path)
 
     middleware: list[Any] = [
-        _SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None))
+        _SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None)),
+        _OnePathOnly(),
+        DefineMiddleware(_CompressOnce, config=CompressionConfig(backend="gzip", gzip_compress_level=1)),
     ]
     if auth_config:
-        from siftd.serve.auth import create_auth_middleware, validate_auth_config
-
-        validate_auth_config(auth_config)  # fail loudly at boot, not per-request
+        validate_auth_config(auth_config)
         middleware.append(create_auth_middleware(auth_config))
     else:
-        middleware.append(_OwnPagesOnlyMiddleware(hosts))
+        middleware.append(_OwnPagesOnly(names))
 
-    if rate_limit_per_minute:
-        from litestar.middleware.rate_limit import RateLimitConfig
-
-        from siftd.serve.routes import _client_ip
-
-        def _rate_id(request: Any) -> str:
-            # Key by the real client IP (trusted-proxy XFF aware) so the limit
-            # isn't collapsed to the reverse proxy's single address.
-            return _client_ip(request) or "unknown"
-
-        rate_config = RateLimitConfig(
-            rate_limit=("minute", rate_limit_per_minute),
-            exclude=["^/static", "^/api/v1/health$"],
-            identifier_for_request=_rate_id,
-        )
-        middleware.append(rate_config.middleware)
-
-    static_dir = Path(__file__).parent / "static"
-    static_router = create_static_files_router(path="/static", directories=[static_dir])
-
+    static_router = create_static_files_router(path="/static", directories=[Path(__file__).parent / "static"])
     route_handlers: list[Any] = [
-        index, health, stats_route, stats_economy_route, workspaces_route, workspace_detail_route,
-        tag_write_route, session_queue_tag_route, tags_route,
-        export_route,
-        push, pull, sync_status_route, conversation_detail, conversation_list,
-        conversation_related, conversation_files_route, atlas_route,
-        event_detail_route, search_route,
-        ui_shell, ui_auth_config, ui_folio, ui_dashboard, ui_sessions,
-        ui_tags, ui_workspaces, ui_workspace_detail, ui_workspace_pin, ui_view_stub,
-        ui_find, ui_meta, ui_query, ui_find_context,
-        ui_tag, ui_tag_pin, ui_tags_suggest, ui_export, ui_raw_text,
+        *_ROUTES,
         static_router,
+        *(create_ui_handlers(ui_dir) if ui_dir is not None else (no_page,)),
     ]
-    if allow_live_endpoints:
-        route_handlers.append(ui_follow)
-    if ui_dir is not None:
-        from siftd.serve.ui_static import create_ui_handlers
 
-        route_handlers = [h for h in route_handlers if h is not ui_shell]
-        route_handlers.extend(create_ui_handlers(ui_dir))
+    def _err_handler(
+        status: int, fallback: str, *, scrub: bool = True, headers: dict[str, str] | None = None
+    ) -> Callable[[Any, Any], Response]:
+        def _handle(_request: Any, exc: Any) -> Response:
+            if status in (404, 503):
+                log.warning("%s: %s", fallback, exc)
+            msg = _safe_wire_message(exc, fallback) if scrub else (str(exc) or fallback)
+            return Response(content={"error": msg}, status_code=status, headers=headers)
 
-    def _database_error(request, exc) -> Response:
-        if _database_busy(exc):
-            return _database_busy_response()
-        return create_exception_response(request, exc)
+        return _handle
 
-    def _user_input_error(_request, exc) -> Response:
-        """Honor `UserInputError.http_status` for errors raised outside `_dispatch`.
+    incoming = Incoming(index_path)
+    told: set[str] = set()
 
-        Query params are parsed while *building* the arguments to `_dispatch`,
-        so a rejected `since`/`before` is raised before that helper's own
-        `except SiftdError` can see it, and `/api/v1/pull` never goes through
-        Registered for `UserInputError` alone, which is a **scoping decision,
-        not a principle**: `errors.py` declares `http_status` across the whole
-        taxonomy as a serve contract, so widening this to `SiftdError` and
-        dissolving `_dispatch`'s inline `except` into it is the coherent end
-        state. That would also re-status errors that currently reach the client
-        as 500s — correct per the taxonomy, but a wire change no part of #32
-        needs. Tracked separately.
-        """
-        return Response(content={"error": str(exc)}, status_code=exc.http_status)
+    def _of_a_newer_siftd(_request: Any, exc: Any) -> Response:
+        """Every request meets it until somebody does something about it, so the log has it once."""
+        again = "if that does not help, upgrade the siftd that runs it"
+        why = f"the index was made with {exc.made_with}: restart siftd serve; {again}"
+        if why not in told:
+            log.error(why)
+        told.add(why)
+        return Response(content={"error": why, "kind": "newer_index"}, status_code=503)
 
-    def _ambiguous_prefix_error(_request, exc) -> Response:
-        """Give routes that resolve outside `_dispatch` the same structured
-        ambiguous-prefix body `_dispatch` returns.
+    def _no_index(request: Any, exc: Any) -> Response:
+        """There is no index to read, and what this server does about it: whoever asks may wait for one."""
+        if refresher is not None and refresher.begins:
+            why = "siftd is making the index, which takes minutes where there is much to read: ask again then"
+            if why not in told:
+                log.warning(why)
+            told.add(why)
+            return Response(content={"error": why, "kind": "making_index"}, status_code=503)
+        answer = _err_handler(503, "index unavailable")(request, exc)
+        if refresher is not None and refresher.failed:
+            answer.content["kind"] = "index_not_made"
+        return answer
 
-        `event_detail_route` resolves through `api.events.get_event`, which
-        raises `AmbiguousPrefix` (#33) without passing through `_dispatch`'s
-        inline catch. Without this, it would fall to `_user_input_error` — right
-        status, but a bare `{"error": ...}` that an HTTP agent can't use to pick
-        a longer prefix.
-        """
-        return Response(content=exc.to_dict(), status_code=exc.http_status)
-
-    # `exc` stays unannotated in both handlers: Litestar types the mapping's
-    # values invariantly, so narrowing the parameter to the class it is keyed
-    # by is a type error, not documentation.
     return Litestar(
         route_handlers=route_handlers,
+        guards=[_KnownParametersOnly()],
+        lifespan=[runs.running for runs in (refresher, replaced, incoming) if runs is not None],
         exception_handlers={
-            sqlite3.OperationalError: _database_error,
-            UserInputError: _user_input_error,
-            AmbiguousPrefix: _ambiguous_prefix_error,
+            IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
+            NewerIndexError: _of_a_newer_siftd,
+            IndexUnavailableError: _no_index,
+            EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
+            AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
+            ExchangeError: refused,
+            NotFoundException: lambda _request, _exc: Response({"error": "there is no such address"}, status_code=404),
+            ValueError: _err_handler(400, "invalid request", scrub=False),
+            FileNotFoundError: _err_handler(404, "resource not found"),
+            LookupError: _err_handler(404, "resource not found"),
+            PermissionError: _err_handler(403, "permission denied"),
         },
         dependencies={
-            "db_path": Provide(provide_db_path),
-            "request_max_body_size": Provide(provide_request_max_body_size),
-            "auth_config": Provide(provide_auth_config),
-            "live_enabled": Provide(provide_live_enabled),
+            "index_path": Provide(_const(index_path)),
+            "vault_dir": Provide(_const(resolved_vault)),
+            "annotations_dir": Provide(_const(resolved_annotations)),
+            "accounts_dir": Provide(_const(resolved_accounts)),
+            "vectors_dir": Provide(_const(resolved_vectors)),
+            "legacy_db": Provide(_const(legacy_db)),
+            "device": Provide(_const(resolved_device)),
+            "stores": Provide(  # what a route needs that says something: the index, and where that is written
+                _const(
+                    {
+                        "index_path": index_path,
+                        "annotations_dir": resolved_annotations,
+                        "accounts_dir": resolved_accounts,
+                        "device": resolved_device,
+                    }
+                )
+            ),
+            "auth_config": Provide(_const(auth_config)),
+            "search_embedder": Provide(_const(search_embedder)),
+            "live": Provide(_const(live)),
+            "archive": Provide(_const(Archive(index_path, resolved_annotations, resolved_device))),
+            "kept_columns": Provide(_const(KeptColumns())),
+            "sync_desk": Provide(
+                _const(
+                    SyncDesk(
+                        vault_dir=resolved_vault,
+                        annotations_dir=resolved_annotations,
+                        accounts_dir=resolved_accounts,
+                        device=resolved_device,
+                        index_path=index_path,
+                    )
+                )
+            ),
+            "turns": Provide(_const(Turns())),
+            "incoming": Provide(_const(incoming)),
+            "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
+            "own_harnesses": Provide(_const(partial(harnesses, config_path))),
+            "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
+            "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),
         },
         middleware=middleware,
-        request_max_body_size=request_max_body_size,
-        compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),
+        request_max_body_size=_MAX_BODY,
     )

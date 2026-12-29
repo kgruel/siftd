@@ -1,4 +1,4 @@
-import { HARNESS_MARKS, VENDOR_MARKS, type Mark } from '../marks';
+import { VENDOR_MARKS } from '../marks';
 
 type Op = ['M', number, number] | ['L', number, number] | ['C', number, number, number, number, number, number] | ['Z'];
 
@@ -118,19 +118,16 @@ export function parsePath(d: string): Op[] {
 
 const glyphs = new Map<string, Glyph>();
 
-function glyphOf(table: Record<string, Mark>, key: string): Glyph {
-  const id = `${table === HARNESS_MARKS ? 'h' : 'v'}:${key}`;
-  let g = glyphs.get(id);
+/** A lab's mark, read once; one nobody drew is the unknown's. */
+export function vendorGlyph(key: string): Glyph {
+  let g = glyphs.get(key);
   if (!g) {
-    const mark = Object.hasOwn(table, key) ? table[key]! : table.unknown!;
+    const mark = Object.hasOwn(VENDOR_MARKS, key) ? VENDOR_MARKS[key]! : VENDOR_MARKS.unknown!;
     g = { ops: parsePath(mark.d), evenodd: mark.evenodd };
-    glyphs.set(id, g);
+    glyphs.set(key, g);
   }
   return g;
 }
-
-export const harnessGlyph = (key: string) => glyphOf(HARNESS_MARKS, key);
-export const vendorGlyph = (key: string) => glyphOf(VENDOR_MARKS, key);
 
 /** The part of a 2D context a glyph needs. */
 export interface PathCtx {

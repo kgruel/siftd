@@ -1,0 +1,124 @@
+# Scaling budgets for `./dev perf`: how fast a cost may grow with the corpus, never how long it takes.
+#
+# Each row bounds the growth exponent k = log(m2 / m1) / log(N2 / N1) of one scenario's metric between the
+# two corpus sizes: 0 is flat, 1 linear, 2 quadratic. Metrics: statements (SQL statements siftd issues; the ones
+# SQLite nests inside them, such as FTS5 ranking reads, are reported apart as nested_statements),
+# file_opens (files the action opens under the scratch corpus, counted by an audit hook; SQLite's own opens and
+# os.stat raise no audit event and are not counted; directory listings are reported apart as dir_scans),
+# peak_alloc (tracemalloc peak), index_bytes, vault_growth. Wall time and RSS are reported, never budgeted.
+# Statements, opens and allocations are those of the run itself: what the process that reads the logs does for it
+# (siftd.index.reading) is not in them, only in the wall time.
+#
+# max_per_session = <amount> also meets a budget when each added session costs at most that much (bytes for
+# peak_alloc): bookkeeping of a few hundred bytes a session is linear and fine; the sessions themselves are not.
+#
+# known_failure = "<reason>" records a gap the code has today. Missing a marked budget is reported as a known
+# failure and passes; meeting it asks the owner to remove the mark (and fails under SIFTD_GATE_REVIEW=1).
+# Only the owner edits this file: a budget that fails is a finding, never a threshold to loosen.
+
+[[budget]]
+scenario = "rebuild"
+metric = "peak_alloc"
+max_k = 0.3
+max_per_session = 2048  # bookkeeping only (under 1 KB a session); a folded session is inserted, then dropped
+
+[[budget]]
+scenario = "ingest_one_new"
+metric = "statements"
+max_k = 0.1
+
+# Ingesting one new session, or recapturing an unchanged corpus, opens no file per existing session.
+[[budget]]
+scenario = "ingest_one_new"
+metric = "file_opens"
+max_k = 0.1
+known_failure = "every ingest re-reads every harness log to capture it and every vault source to index it"
+
+[[budget]]
+scenario = "recapture_unchanged"
+metric = "file_opens"
+max_k = 0.1
+known_failure = "an unchanged recapture re-reads every harness log and its vault source to find nothing new"
+
+# What `siftd db import` puts beside the logs is taken in without them: a few hundred bytes a session, and not the
+# session, which is several hundred times that.
+[[budget]]
+scenario = "ingest_old_names"
+metric = "peak_alloc"
+max_k = 0.3
+max_per_session = 8192
+
+[[budget]]
+scenario = "ingest_old_names"
+metric = "statements"
+max_k = 1.1
+
+# A rebuild's work and its index grow linearly with the corpus, never faster.
+[[budget]]
+scenario = "rebuild"
+metric = "statements"
+max_k = 1.1
+
+[[budget]]
+scenario = "rebuild"
+metric = "index_bytes"
+max_k = 1.1
+
+# An unchanged recapture appends nothing to the vault, at any corpus size.
+[[budget]]
+scenario = "recapture_unchanged"
+metric = "vault_growth"
+max_k = 0.05
+
+# A read issues a fixed number of statements: no query per row.
+[[budget]]
+scenario = "list"
+metric = "statements"
+max_k = 0.05
+
+[[budget]]
+scenario = "detail"
+metric = "statements"
+max_k = 0.05
+
+[[budget]]
+scenario = "search"
+metric = "statements"
+max_k = 0.05
+
+[[budget]]
+scenario = "stats"
+metric = "statements"
+max_k = 0.05
+
+# A read opens no corpus file per session (SQLite's own opens are not counted).
+[[budget]]
+scenario = "list"
+metric = "file_opens"
+max_k = 0.05
+
+[[budget]]
+scenario = "detail"
+metric = "file_opens"
+max_k = 0.05
+
+[[budget]]
+scenario = "search"
+metric = "file_opens"
+max_k = 0.05
+
+[[budget]]
+scenario = "stats"
+metric = "file_opens"
+max_k = 0.05
+
+# A page does not load the corpus.
+[[budget]]
+scenario = "list"
+metric = "peak_alloc"
+max_k = 0.3
+
+[[budget]]
+scenario = "detail"
+metric = "peak_alloc"
+max_k = 0.3

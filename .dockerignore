@@ -1,6 +1,5 @@
 # Build context hygiene for the production Dockerfile.
-# The builder needs pyproject.toml, README.md, src/, plugin/, and ui/ sources.
-# Everything else is noise (and some of it is large or sensitive).
+# The builder needs pyproject.toml, README.md and src/ (with the web page in it, once `./dev ui` has run).
 
 .git
 .github
@@ -14,41 +13,38 @@
 *.pyc
 .pytest_cache
 .ruff_cache
+.hypothesis
+.ty_cache
 
 # Build outputs
 dist
 build
 *.egg-info
 
-# Web UI build outputs, caches, and test/tool scaffolding (ui/ sources stay in context)
-ui/dist
-ui/dist.*
-ui/target
-ui/.exact
-ui/node_modules
-ui/tests
-ui/tools
-ui/HANDOFF.md
-ui/app.contract.d.ts
-ui/.env.local
+# The web page's sources, caches and tests: what is built of them is in src/
+ui
 
-# Tests + dev scaffolding (not needed in the image)
+# Tests, specs, and dev scaffolding (not needed in the image)
 tests
-bench
-smoke
+specs
 debug
-docs
-plugin/**/node_modules
 
-# Editor / OS cruft
+# Editor / agent / OS cruft
 .DS_Store
 .obsidian
 .agents
 .claude
 .claude-plugin
+.loops
+.subtask
+.serena
 
-# Secrets / local config that must never enter an image layer
+# Secrets / local data that must never enter an image layer
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
 config.toml
 .env
 .mcp.json

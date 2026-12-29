@@ -1,7 +1,8 @@
-import { getJson } from '../corpus';
+import { getJson } from '../http';
 import { group } from '../format';
-import { extentOf, type Extent } from './view';
+import { extentOf, toSheet, type Extent } from './view';
 import { sigmaOf } from './relief';
+import { dialOf, laidOf, turned, type Dial } from './dial';
 
 /** One named place (a cluster on the wire). */
 export interface AtlasCluster {
@@ -23,7 +24,7 @@ export interface AtlasData {
   seq: number;
   /** ready, no_index, empty, needs_rebuild, building (the wire's), or missing (no route, or it failed). */
   status: string;
-  /** What the server says to run when it is not ready ("siftd embed"), or ''. */
+  /** What the server says to run when it is not ready ("siftd rebuild"), or ''. */
   hint: string;
   survey: string;
   surveyedAt: string;
@@ -51,10 +52,11 @@ export interface AtlasData {
   index: Map<string, number>;
   /** Where the survey lies on the sheet: its home centre and padded half extents (lib/atlas/view.ts). */
   extent: Extent;
+  /** The other settings the survey is laid out at (lib/atlas/dial.ts), or null; and the one the points are at now (0 without a dial). */
+  dial: Dial | null;
+  pull: number;
 }
 
-/** A coordinate on the wire (-1 to 1) in sheet units (0 to 1000), to a thousandth. */
-export const toSheet = (v: number): number => Math.round((v + 1) * 500 * 1000) / 1000;
 export const SHEET = 1000;
 
 const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
@@ -66,6 +68,7 @@ export function emptyAtlas(status: string, hint = ''): AtlasData {
     seq: 0, status, hint, survey: '', surveyedAt: '', method: '', model: '', dims: 0, neighboursKept: -1,
     indexed: 0, total: 0, empty: 0, placedLater: 0, unplaced: [], n: 0, ids: [], x: new Float32Array(0), y: new Float32Array(0),
     cluster: new Int32Array(0), nn: new Int32Array(0), clusters: [], index: new Map(), extent: { cx: 500, cy: 500, hx: 500, hy: 500 },
+    dial: null, pull: 0,
   };
 }
 
@@ -92,9 +95,8 @@ export function toAtlas(body: any, seq: number): AtlasData {
     return {
       id: Math.trunc(num(c?.id, -1)),
       size: Math.trunc(num(c?.size, 0)),
-      name: str(c?.name),
+      name: str(c?.name), workspace: c?.workspace && typeof c.workspace === 'object' ? { name: str(c.workspace.name), path: str(c.workspace.path), share: num(c.workspace.share, 0) } : null,
       terms: list(c?.terms).map(String),
-      workspace: c?.workspace && typeof c.workspace === 'object' ? { name: str(c.workspace.name), path: str(c.workspace.path), share: num(c.workspace.share, 0) } : null,
       harness: c?.harness && typeof c.harness === 'object' ? { name: str(c.harness.name), share: num(c.harness.share, 0) } : null,
       cx: toSheet(num(centre[0], 0)),
       cy: toSheet(num(centre[1], 0)),
@@ -102,6 +104,7 @@ export function toAtlas(body: any, seq: number): AtlasData {
     };
   }).filter((c) => c.id >= 0);
   const layout = body?.layout ?? {}, idx = body?.index ?? {}, unplaced = body?.unplaced ?? {};
+  const dial = dialOf(body?.dial, num(layout.neighbours_kept, -1));
   return {
     seq, status, hint, n, ids, x, y, cluster, nn, clusters, index, extent: extentOf(x, y, n, 3 * sigmaOf(n)),
     survey: str(layout.survey),
@@ -115,55 +118,148 @@ export function toAtlas(body: any, seq: number): AtlasData {
     empty: Math.max(0, Math.trunc(num(idx.conversations_empty, 0))),
     placedLater: Math.trunc(num(layout.placed_later, 0)),
     unplaced: list(unplaced.ids).map(String),
+    dial, pull: dial ? dial.stops[dial.opens]!.pull : 0,
   };
 }
 
 
 let atlas: Promise<AtlasData> | null = null;
 let loaded: AtlasData = emptyAtlas('');
+/** The one on show: `loaded`, or that at another setting of its dial. */
+let shown: AtlasData = loaded;
 let seqs = 0;
+/** The last few settings it was turned to. A canvas may still draw the one before. */
+const settings: AtlasData[] = [];
+let laying: Promise<boolean> | null = null;
+/** Whether siftd may have drawn the map anew since it was asked for; and how many such have come and taken its place. */
+let old = false, came = 0;
+let renewing: Promise<number> | null = null;
+
+/** A sheet as the survey's one: it is on show, and what was made of another is let go. */
+function take(a: AtlasData): AtlasData {
+  settings.length = 0;
+  laying = null;
+  return (loaded = shown = a);
+}
 
 export function loadAtlas(): Promise<AtlasData> {
-  atlas ??= getJson<any>('/api/v1/atlas').then(
+  if (atlas) return atlas;
+  old = false;
+  return atlas = getJson<any>('/api/v1/atlas').then(
     (body) => {
-      loaded = toAtlas(body, ++seqs);
-      if (loaded.status === 'building') atlas = null;
-      return loaded;
+      const a = take(toAtlas(body, ++seqs));
+      if (a.status === 'building') atlas = null;
+      return a;
     },
     (error) => {
       const gone = error instanceof Error && / 404 /.test(error.message);
       if (!gone) atlas = null;
-      return (loaded = { ...emptyAtlas('missing'), seq: ++seqs });
+      return take({ ...emptyAtlas('missing'), seq: ++seqs });
     },
   );
-  return atlas;
 }
 
-/** The atlas last loaded, if it is the one `seq` names (the draw's and the lens's way to it). */
-export const atlasFor = (seq: number): AtlasData | undefined => (seq > 0 && loaded.seq === seq ? loaded : undefined);
-/** The atlas last loaded, whatever it is (an empty one before the first load). */
-export const latestAtlas = (): AtlasData => loaded;
+/** The index is another one than the sheet was asked for of, and siftd draws the map from it in its own time. */
+export const atlasMayBeOld = (): void => { old = true; };
+
+/** Whether two say the same of everything, the dial's other settings aside: those are of the survey. */
+function alike(a: AtlasData, b: AtlasData): boolean {
+  const said = ({ seq, index, extent, dial, pull, x, y, cluster, nn, ...rest }: AtlasData) => JSON.stringify(rest);
+  return said(a) === said(b) && (['x', 'y', 'cluster', 'nn'] as const).every((k) => a[k].every((v, i) => v === b[k][i]));
+}
+
+/**
+ * Ask again for a sheet that may be old. The one on show stays until another has come, and where that is the same or
+ * does not come; it comes with its dial laid out if that was. Answers how many have taken another's place so far.
+ */
+export function renewAtlas(): Promise<number> {
+  if (!old || atlas === null) return Promise.resolve(came);
+  return (renewing ??= anew().finally(() => { renewing = null; }));
+}
+async function anew(): Promise<number> {
+  const known = await atlas!;
+  old = false;
+  const body = await getJson<any>(known.dial?.laid ? '/api/v1/atlas?dial=1' : '/api/v1/atlas').catch(() => null);
+  const a = toAtlas(body, seqs + 1);
+  if (a.status === 'missing') { old = true; return came; }
+  // Turning the dial brought another meanwhile, or this is the one there is.
+  if (loaded !== known || alike(a, known)) return came;
+  seqs++;
+  if (a.dial && known.dial?.laid) a.dial.laid = laidOf(a, body);
+  atlas = a.status === 'building' ? null : Promise.resolve(a);
+  take(a);
+  return ++came;
+}
+
+/**
+ * Lay out the dial: where everything is at each of its stops, asked for when somebody first turns it. Whether it is.
+ * The map may have been drawn again since the page asked for it, or have somebody new on it: the answer is all of that
+ * one, and takes the place of the old.
+ */
+export function layDial(): Promise<boolean> {
+  const a = loaded;
+  if (!a.dial) return Promise.resolve(false);
+  if (a.dial.laid) return Promise.resolve(true);
+  return (laying ??= getJson<any>('/api/v1/atlas?dial=1').then(
+    (body) => {
+      if (loaded !== a) return dialIsLaid();
+      let on = a, laid = laidOf(a, body);
+      if (!laid) {
+        const b = toAtlas(body, ++seqs);
+        if (b.status !== 'ready') return false;
+        atlas = Promise.resolve(on = take(b));
+        laid = laidOf(b, body);
+      }
+      if (on.dial) on.dial.laid = laid;
+      return laid !== null;
+    },
+    () => { laying = null; return false; },
+  ));
+}
+export const dialIsLaid = (): boolean => loaded.dial?.laid != null;
+
+/** The atlas at a pull (0: as it opens), or null when it is not here: nothing is loaded, or the dial is not laid out. */
+export function atlasAt(pull: number): AtlasData | null {
+  const d = loaded.dial;
+  if (loaded.status !== 'ready') return null;
+  if (pull === 0 || pull === d?.stops[d.opens]!.pull) return loaded;
+  const again = settings.find((s) => s.pull === pull);
+  if (again) return again;
+  const a = turned(loaded, pull, seqs + 1);
+  if (!a) return null;
+  seqs++;
+  settings.unshift(a);
+  if (settings.length > 4) settings.pop();
+  return a;
+}
+/** Put a setting on show. */
+export const showAtlas = (a: AtlasData): AtlasData => (shown = a);
+
+/** The atlas `seq` names, if it is here (the draw's and the lens's way to it). */
+export const atlasFor = (seq: number): AtlasData | undefined => (seq <= 0 ? undefined : shown.seq === seq ? shown : loaded.seq === seq ? loaded : settings.find((s) => s.seq === seq));
+/** The atlas on show, whatever it is (an empty one before the first load). */
+export const latestAtlas = (): AtlasData => shown;
 
 /** For tests: answer from this body instead of the network (null forgets it). */
 export function seedAtlas(body: unknown | null): void {
-  if (body === null) { atlas = null; loaded = emptyAtlas(''); return; }
-  loaded = toAtlas(body, ++seqs);
-  atlas = Promise.resolve(loaded);
+  old = false;
+  if (body === null) { atlas = null; take(emptyAtlas('')); return; }
+  atlas = Promise.resolve(take(toAtlas(body, ++seqs)));
 }
 
 
-const pointMaps = new WeakMap<readonly string[], { seq: number; at: Int32Array }>();
+const pointMaps = new WeakMap<readonly string[], { index: AtlasData['index']; at: Int32Array }>();
 
 /**
  * For each conversation of the corpus (by its index there: `Targets.ids`), its point on the sheet, or -1.
- * Built once per corpus and atlas.
+ * Built once per corpus and survey: the points are the same at every setting of the dial.
  */
 export function pointsOf(a: AtlasData, ids: readonly string[]): Int32Array {
   const kept = pointMaps.get(ids);
-  if (kept && kept.seq === a.seq) return kept.at;
+  if (kept && kept.index === a.index) return kept.at;
   const at = new Int32Array(ids.length).fill(-1);
   for (let i = 0; i < ids.length; i++) at[i] = a.index.get(ids[i]!) ?? -1;
-  pointMaps.set(ids, { seq: a.seq, at });
+  pointMaps.set(ids, { index: a.index, at });
   return at;
 }
 
@@ -177,20 +273,16 @@ export function placeOf(a: AtlasData, id: string): AtlasCluster | undefined {
 
 
 export interface Tally {
-  /** Not yet surveyed: what `siftd embed` would still place. */
+  /** Not yet surveyed: what `siftd rebuild` would still place. */
   pending: number;
   /** Nothing to survey. */
   empty: number;
-  /** The datum note's stamped line: `X OF Y SURVEYED` (Y the total less the empty) while some are pending, else
-   *  `X SURVEYED` when some are empty (the view adds `· N EMPTY`), else ''. */
-  surveyed: string;
 }
 
 export function tallyOf(a: AtlasData): Tally {
   const empty = Math.min(a.empty, Math.max(0, a.total - a.indexed));
   const pending = Math.max(0, a.total - a.indexed - empty);
-  const surveyed = pending > 0 ? `${group(a.indexed)} OF ${group(a.total - empty)} SURVEYED` : empty > 0 ? `${group(a.indexed)} SURVEYED` : '';
-  return { pending, empty, surveyed };
+  return { pending, empty };
 }
 
 

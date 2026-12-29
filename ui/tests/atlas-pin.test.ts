@@ -8,7 +8,7 @@ import { zMaxOf } from '../lib/atlas/sheet';
 import { fitScale, viewOf } from '../lib/atlas/view';
 import { toConversation, type Conversation } from '../lib/corpus';
 import { blankTargets, HELD, type Targets } from '../lib/field/store';
-import { parseMesh, passes } from '../lib/mesh';
+import { parseFilter, passes } from '../lib/filter';
 
 const UI = join(import.meta.dir, '..');
 const PIN = join(import.meta.dir, 'atlas-pin.json');
@@ -54,7 +54,7 @@ beforeAll(async () => {
   const corpus = convs.map(toConversation).sort((p, q) => q.at - p.at);
   const a = toAtlas(wire, 9001);
   const all = targetsOf(corpus, () => true);
-  const week = parseMesh('7d'), narrow = targetsOf(corpus, (c) => passes(week, c, NOW, 0, null));
+  const week = parseFilter('7d'), narrow = targetsOf(corpus, (c) => passes(week, c, NOW, 'UTC', null));
   const zMax = zMaxOf(a, W, H);
   const out: Record<string, unknown> = {};
   const look = (name: string, t: Targets | undefined, withCorpus: boolean, vx: number, vy: number, z: number, stack: string, attend = -1) => {

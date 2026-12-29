@@ -1,431 +1,657 @@
-"""CLI for siftd - conversation log aggregator."""
+"""CLI entrypoint (``siftd = "siftd.cli:main"``)."""
+
+from __future__ import annotations
 
 import argparse
-import logging
+import contextlib
 import os
+import re
+import signal
+import socket
 import sys
+import tomllib
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, TextIO
 
-from siftd.cli._common import _get_version
-from siftd.cli.auth import build_auth_parser
-from siftd.cli.data import build_data_parser
-from siftd.cli.db import build_db_parser
-from siftd.cli.embed import build_embed_parser
-from siftd.cli.export import build_export_parser
-from siftd.cli.id_cmd import build_id_parser
-from siftd.cli.install import build_install_parser
-from siftd.cli.mcp_cmd import build_mcp_parser
-from siftd.cli.meta import build_meta_parser
-from siftd.cli.peek import build_peek_parser
-from siftd.cli.query import build_query_parser
-from siftd.cli.report import build_report_parser
-from siftd.cli.search import build_search_parser
-from siftd.cli.serve import build_serve_parser
-from siftd.cli.sessions import build_sessions_parser
-from siftd.cli.show import build_show_parser
-from siftd.cli.tags import build_tags_parser
-from siftd.cli.upgrade import build_upgrade_parser
-from siftd.errors import SiftdError, UserInputError
-from siftd.paths import db_path
+import harnesslog
+from faceplate import Caller, Faces, Failure, Op
+from faceplate import call as faceplate_call
+from faceplate import cli as faceplate_cli
+from harnesslog import Harness
 
-
-class _StderrHandler(logging.StreamHandler):
-    """A StreamHandler bound to *the current* ``sys.stderr``, not the one at creation.
-
-    Plain ``StreamHandler()`` captures ``sys.stderr`` once, so a later stream
-    swap (pytest's capture, a redirect) leaves it writing to a stale object.
-    """
-
-    @property
-    def stream(self):
-        return sys.stderr
-
-    @stream.setter
-    def stream(self, _value) -> None:  # StreamHandler.__init__ assigns; ignore it
-        pass
-
-
-def _configure_cli_logging() -> None:
-    """Route siftd.* INFO logs to stderr so users see auto-upgrade / migration progress.
-
-    Idempotent: if a handler is already attached (e.g. main() called twice in
-    the same process by tests), don't add another. Uses %(message)s so the
-    output blends with siftd's plain print() lines.
-    """
-    logger = logging.getLogger("siftd")
-    if not any(getattr(h, "_siftd_cli", False) for h in logger.handlers):
-        handler = _StderrHandler()
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        handler._siftd_cli = True  # type: ignore[attr-defined]
-        logger.addHandler(handler)
-    if logger.level == logging.NOTSET or logger.level > logging.INFO:
-        logger.setLevel(logging.INFO)
-
-
-def _relax_output_encoding() -> None:
-    """Let stdout/stderr tolerate content the terminal's codec can't encode.
-
-    Conversation bodies carry arbitrary Unicode — em-dashes, emoji, CJK. On a
-    strict-ASCII stream (LANG=C, or PYTHONIOENCODING=ascii) Python's default
-    ``errors='strict'`` raises ``UnicodeEncodeError`` mid-render, crashing query,
-    peek, search and every other content surface. Switching the *stream's* error
-    handler to ``backslashreplace`` degrades the offending character to a visible,
-    reversible escape (``\\u2014``) instead of crashing.
-
-    This is application I/O policy and belongs here, at the entry point, beside
-    ``use_theme`` — a stream's error handler is owned by whoever owns the stream
-    (us), so painted (correctly) never reconfigures one it's handed. It's also the
-    *only* correct lever for arbitrary user content: ``prefers_ascii`` glyph
-    routing governs only the decorative characters siftd's own renderer emits,
-    not data passing through. ``encoding`` is left untouched (only the error
-    handler changes), and machine output is unaffected — ``--format json``
-    serializes ASCII-safe via ``json.dumps``' ``ensure_ascii`` default.
-
-    Best-effort: pytest capture and some redirects replace the streams with
-    objects that lack ``reconfigure`` (skipped) or that reject it (caught); either
-    way the stream keeps its existing policy rather than the hardening step itself
-    becoming a crash source.
-    """
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        try:
-            reconfigure(errors="backslashreplace")
-        except (ValueError, OSError):
-            pass
-
-
-# Top-level command lanes — the story `siftd --help` tells. The lane legend
-# rides the epilog; the per-command descriptions remain in the listing above it.
-_LANES: tuple[tuple[str, str], ...] = (
-    ("EXPLORE", "query search show report peek"),
-    ("CURATE", "tag export"),
-    ("INGEST", "ingest adapters"),
-    ("MAINTAIN", "doctor db embed"),
-    ("SHARE", "serve mcp auth"),
-    ("SETUP", "install config"),
+from siftd import __version__
+from siftd.cli import auth as cli_auth
+from siftd.cli import config as cli_config
+from siftd.cli import db as cli_db
+from siftd.cli import install as cli_install
+from siftd.cli import project as cli_project
+from siftd.cli import tag as cli_tag
+from siftd.cli.progress import Line, looks_on
+from siftd.config import auth_config as load_auth_config
+from siftd.config import embeds_new, harnesses, lacks_a_name
+from siftd.config import serve_config as load_serve_config
+from siftd.index import (
+    IndexBusyError,
+    NotAnIndexError,
+    StoresGoneError,
+    refuse_early,
+    require_stores,
+    resolve_embedder,
 )
-# Plumbing: hook machinery + power-user tools. Hidden from the lane view but
-# fully runnable — they stay registered; only the help listing drops them.
-_PLUMBING: frozenset[str] = frozenset(
-    {"register", "session-id", "id", "backfill", "migrate", "copy", "upgrade"}
+from siftd.index.embedder import sent_to
+from siftd.keys import as_minutes, as_port, as_switch
+from siftd.paths import config_file
+from siftd.peek import (
+    LAST_TURNS,
+    RECENT,
+    AmbiguousSessionError,
+    FollowTurn,
+    find_live_session,
+    follow_live_session,
+    list_live_sessions,
+    read_live_session,
+)
+from siftd.progress import nobody
+from siftd.surface import journal
+from siftd.surface.backup import in_backup
+from siftd.surface.doctor import no_such_keys
+from siftd.surface.mcp_server import run_mcp_stdio
+from siftd.surface.ops import CallContext, begin_accounts, build_faces, changes_the_archive, default_call_context
+from siftd.surface.outline import render_show
+from siftd.surface.render import (
+    emit,
+    print_rendered,
+    render_follow_turn,
+    render_json,
+    resolve_ansi,
 )
 
-
-# The one-line summary the masthead carries. The root parser sets no
-# ``description``, so the summary appears exactly once (in the masthead) —
-# single-sourced here for both the ``--help`` masthead and the ``--version``
-# sentence.
-_SUMMARY = "Aggregate and query LLM conversation logs"
-
-
-def _hide_plumbing(subparsers) -> None:
-    """Drop plumbing commands from the parent --help listing without
-    unregistering them: they stay in ``choices``, so ``siftd <plumbing>`` and the
-    SessionStart hook's ``siftd register ...`` still parse and run. Filters
-    argparse's ``_choices_actions`` (the help-display list); guarded so a future
-    argparse internal change degrades to listing them rather than crashing.
-    """
-    actions = getattr(subparsers, "_choices_actions", None)
-    if actions is None:
-        return
-    subparsers._choices_actions = [
-        a for a in actions if getattr(a, "dest", None) not in _PLUMBING
-    ]
+# The flags by which the command line names another archive than this machine's own. A config says where one lies too.
+_STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db", "config_path")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_UNKNOWN = "the command line is not one that this siftd knows"
+_OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
 
-class _BrandSubParsersAction(argparse._SubParsersAction):
-    """Sub-parsers action that seeds each sub-command's ``description`` from its
-    one-line ``help``.
+def _add_common_flags(parser: argparse.ArgumentParser, *, of_a_command: bool) -> None:
+    """The options that stand before a command or after it. The help of a command names two of them, and `siftd --help`
+    them all: an agent that asks for help reads it whole."""
+    d: Any = argparse.SUPPRESS if of_a_command else None
+    bd: Any = argparse.SUPPRESS if of_a_command else False
+    g = parser.add_argument_group(
+        "options of every command; siftd --help has more" if of_a_command else "global options"
+    )
 
-    argparse keeps the ``help=`` one-liner on the *parent* (in ``_choices_actions``),
-    so a sub-parser can't see its own summary when it renders its ``--help``. Copying
-    it to ``description`` at registration gives every command a breadcrumb summary
-    with zero per-builder edits. ``_HelpfulParser`` registers this action, and since
-    every parser in the tree is a ``_HelpfulParser`` (the inherited ``parser_class``),
-    the copy applies tree-wide, nested branches included.
-    """
+    def said(text: str) -> str:
+        return argparse.SUPPRESS if of_a_command else text
 
-    def add_parser(self, name, **kwargs):
-        if "help" in kwargs and "description" not in kwargs:
-            kwargs["description"] = kwargs["help"]
-        return super().add_parser(name, **kwargs)
-
-
-class _HelpfulParser(argparse.ArgumentParser):
-    """Every parser in the tree — its ``--help`` renders through the one help grammar.
-
-    ``format_help`` derives a ``HelpPage`` from the live parser and renders it
-    (``output.help``): the mark/breadcrumb, usage, weighted groups, and footer. The
-    root (a single-word ``prog``) carries the version + lane grouping + hidden line;
-    a branch lists its sub-commands; a leaf lists its argument groups + epilog. All
-    three help entry points (``siftd [-h|--help]``) route through here. ``__init__``
-    registers ``_BrandSubParsersAction`` so ``add_subparsers`` populates descriptions.
-    """
-
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.register("action", "parsers", _BrandSubParsersAction)
-
-    def add_subparsers(self, **kwargs):
-        # Default the command placeholder to <command> so a branch's usage line
-        # reads `siftd db [-h] <command> ...` instead of argparse dumping the full
-        # {info,stats,…17 choices…} brace. The root sets this explicitly; nested
-        # branches (db, auth, db remote) inherit it here rather than each repeating
-        # it. Display-only — dest/parsing are unaffected.
-        kwargs.setdefault("metavar", "<command>")
-        return super().add_subparsers(**kwargs)
-
-    def format_help(self) -> str:
-        from siftd.output.help import HelpPage, render_help
-
-        if len(self.prog.split()) == 1:  # the root
-            page = HelpPage.from_argparse(
-                self,
-                version=_get_version(),
-                summary=_SUMMARY,
-                lanes=_LANES,
-                hidden=tuple(sorted(_PLUMBING)),
-            )
-        else:
-            page = HelpPage.from_argparse(self)
-        return render_help(page, stream=sys.stdout)
-
-
-class _VersionAction(argparse.Action):
-    """``--version`` → the branded lockup + capability line, then exit."""
-
-    def __init__(
-        self,
-        option_strings,
-        dest=argparse.SUPPRESS,
-        default=argparse.SUPPRESS,
-        help=None,  # noqa: A002 — argparse Action contract uses `help`
+    for flag, dest, meta, help_txt in (
+        ("--index", "index_path", "PATH", "Override index.db path"),
+        ("--vault", "vault_dir", "PATH", "Override vault directory"),
+        ("--annotations", "annotations_dir", "PATH", "Override annotations dir"),
+        ("--accounts", "accounts_dir", "PATH", "Override the folder of accounts on a server"),
+        ("--vectors", "vectors_dir", "PATH", "Override vectors directory"),
+        ("--legacy-db", "legacy_db", "PATH", "Override legacy siftd.db path"),
+        ("--config", "config_path", "PATH", "Go by this config file, and by no other"),
+        ("--device", "device", "NAME", "Override local device name"),
     ):
-        super().__init__(
-            option_strings=option_strings, dest=dest, default=default, nargs=0, help=help
+        g.add_argument(flag, dest=dest, metavar=meta, default=d, help=said(help_txt))
+    g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
+    g.add_argument("--md", "--markdown", dest="out_md", action="store_true", default=bd, help="Emit Markdown output")
+    g.add_argument("-q", "--quiet", action="store_true", default=bd, help=said("Print nothing when a command succeeds"))
+    when = said("Print in colour: auto, where a terminal reads it and NO_COLOR is not set; always; or never")
+    g.add_argument("--color", choices=("auto", "always", "never"), default=d or "auto", help=when)
+
+
+def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op]]:
+    parser = argparse.ArgumentParser(
+        prog="siftd",
+        description="Personal LLM session capture, live inspection, search, and analytics.",
+        epilog="For an agent: `siftd skill` says in a page how to find, read and tag.",
+    )
+    # harnesslog is what reads the logs, so its version says which kinds of record siftd knows.
+    versions = f"siftd {__version__} (harnesslog {harnesslog.__version__})"
+    parser.add_argument("--version", action="version", version=versions)
+    _add_common_flags(parser, of_a_command=False)
+    shared = argparse.ArgumentParser(add_help=False)
+    _add_common_flags(shared, of_a_command=True)
+
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+    ops_by_cmd: dict[str, Op] = {}
+    for op in catalog.ops:
+        aliases = _OP_ALIASES.get(op.name, ())
+        sub = subparsers.add_parser(
+            op.name,
+            aliases=aliases,
+            help=(op.doc.splitlines()[0] if op.doc else op.name),
+            description=op.doc,
+            parents=[shared],
         )
+        if op.name == "tag":
+            cli_tag.add_args(sub)
+        elif op.name == "project":  # which also says things, as no other face of siftd does
+            cli_project.add_arguments(sub)
+        else:
+            faceplate_cli.add_args(op, sub)
+        if op.name != "tag" and any(p.name == "tag" for p in op.params):
+            sub.add_argument("-l", dest="tag", action="append", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        if op.name == "show":
+            sub.add_argument("--full", action="store_true", help="Print all of it, however long it is")
+        ops_by_cmd[op.name] = op
+        for alias in aliases:
+            ops_by_cmd[alias] = op
 
-    def __call__(self, parser, namespace, values, option_string=None):
-        _render_version()
-        parser.exit()
-
-
-def _render_version() -> None:
-    """Print the ``--version`` surface to stdout.
-
-    The ``sift▪d`` lockup (interactive only — piped/ASCII output goes straight to
-    the facts, where the collapsed mark would just double the sentence's "siftd"),
-    the version sentence, and a capability line (python · sqlite · embeddings).
-    """
-    import sqlite3
-
-    from painted import current_palette, join_vertical, print_block
-
-    from siftd.api import embeddings_available
-    from siftd.output.mark import wordmark
-    from siftd.output.row import row_line
-    from siftd.output.terminal import prefers_ascii, should_use_ansi
-    from siftd.output.theme import domain_styles
-
-    as_ascii = prefers_ascii()
-    p = current_palette()
-    ds = domain_styles()
-    dash = " - " if as_ascii else " — "
-    bullet = " - " if as_ascii else " · "
-
-    sentence = row_line([
-        ("siftd ", ds.summary),
-        (_get_version(), p.muted),
-        (dash, p.muted),
-        (_SUMMARY, ds.summary),
-    ])
-    ready = embeddings_available()
-    py = f"{sys.version_info.major}.{sys.version_info.minor}"
-    capability = row_line([
-        ("python ", p.muted), (py, p.muted), (bullet, p.muted),
-        ("sqlite ", p.muted), (sqlite3.sqlite_version, p.muted), (bullet, p.muted),
-        ("embeddings ", p.muted),
-        ("ready" if ready else "not installed", p.success if ready else p.muted),
-    ])
-
-    blocks = []
-    if not as_ascii:
-        wm = wordmark()
-        blocks.append(wm.to_block(wm.width))
-    blocks.extend([
-        sentence.to_block(sentence.width),
-        capability.to_block(capability.width),
-    ])
-    print_block(join_vertical(*blocks), use_ansi=should_use_ansi())
-
-
-def _build_parser() -> argparse.ArgumentParser:
-    """Construct the root parser: every command registered, plumbing de-listed.
-
-    Extracted from ``main`` so tests can introspect the command tree (e.g. assert
-    every registered sub-command is assigned to a lane or to ``_PLUMBING``, so none
-    silently vanishes from ``--help``). No description/epilog: the whole help
-    surface — masthead, usage, lanes, footer — is composed by
-    ``_HelpfulParser.format_help`` via ``output.help``, which derives a HelpPage
-    from this parser; ``_SUMMARY`` is single-sourced (passed to the page) so it
-    appears exactly once, in the masthead.
-    """
-    parser = _HelpfulParser(prog="siftd")
-    parser.add_argument(
-        "--version",
-        action=_VersionAction,
-        help="show program's version number and exit",
+    p_peek = subparsers.add_parser(
+        "peek", help="Show the sessions that run now, from their logs, or follow one", parents=[shared]
     )
-    parser.add_argument(
-        "--db",
-        metavar="PATH",
-        help=f"Database path (default: {db_path()})",
+    p_peek.add_argument("session_id", nargs="?", help="Session ID, canonical ref, or prefix for detail/follow")
+    p_peek.add_argument("-w", "--workspace", metavar="SUBSTR", help="Filter live sessions by workspace substring")
+    p_peek.add_argument("--branch", metavar="SUBSTR", help="Filter live sessions by branch substring")
+    p_peek.add_argument("--harness", metavar="NAME", help="Restrict live discovery to one harness")
+    p_peek.add_argument("-n", "--limit", type=int, default=20, metavar="N", help="Maximum live sessions to list")
+    p_peek.add_argument(
+        "--all", dest="include_all", action="store_true", help="Include inactive sessions (no time window)"
     )
-    parser.add_argument(
-        "--color",
-        choices=["auto", "always", "never"],
-        default="auto",
-        help="Colour output: auto (default), always, never (also: NO_COLOR env)",
+    p_peek.add_argument(
+        "--exchanges", type=int, default=LAST_TURNS, metavar="N", help="Number of recent turns to display"
+    )
+    p_peek.add_argument("-f", "--follow", action="store_true", help="Follow a live session in real time")
+    p_peek.add_argument("--from-end", action="store_true", help="Attach --follow at current end of file")
+    p_peek.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop --follow after SECONDS")
+    p_peek.add_argument(
+        "--poll-interval", type=float, default=0.5, metavar="SECONDS", help="Poll interval for --follow"
+    )
+    p_peek.add_argument("--last-response", action="store_true", help="Print only the last assistant response text")
+    p_peek.add_argument("--last-prompt", action="store_true", help="Print only the last user prompt text")
+
+    p_serve = subparsers.add_parser("serve", help="Run the web page and the HTTP JSON API", parents=[shared])
+    p_serve.add_argument("--host", metavar="ADDR", help="Bind address (default: serve.host or 127.0.0.1)")
+    p_serve.add_argument("--port", type=int, metavar="PORT", help="Listen port (default: serve.port or 8484)")
+    p_serve.add_argument("--ui", metavar="DIR", help="Serve the web page in DIR and not the one in this siftd")
+    p_serve.add_argument(
+        "--ingest-every",
+        type=float,
+        metavar="MINUTES",
+        help="Take in this machine's logs so often, 0 for never (default: serve.ingest_every, else 5, but never with "
+        "sign-in, for a backup, or with --config or a store named here, such as --vault)",
+    )
+    p_serve.add_argument("--no-auth", action="store_true", help="Disable authentication middleware")
+    p_serve.add_argument(
+        "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
     )
 
-    # parser_class propagates the help grammar to the whole tree: add_subparsers
-    # defaults a nested parser_class to the parent's class, so pinning it here once
-    # makes every leaf and branch a _HelpfulParser whose --help renders through the
-    # one renderer (and registers _BrandSubParsersAction, populating descriptions).
-    subparsers = parser.add_subparsers(
-        dest="command", metavar="<command>", parser_class=_HelpfulParser
+    cli_config.add_parser(subparsers, shared)
+    cli_auth.add_parser(subparsers, shared)
+    cli_db.add_parser(subparsers, shared)
+    cli_install.add_parsers(subparsers)
+
+    p_mcp = subparsers.add_parser("mcp", help="Run the MCP stdio server", parents=[shared])
+    p_mcp.add_argument("--read-only", action="store_true", help="Expose only read-only query tools")
+    return parser, ops_by_cmd
+
+
+def _opt_path(ns: argparse.Namespace, name: str) -> Path | None:
+    val = getattr(ns, name, None)
+    return Path(val).expanduser() if val else None
+
+
+def _context_from_args(ns: argparse.Namespace) -> CallContext:
+    return default_call_context(
+        index_path=_opt_path(ns, "index_path"),
+        vault_dir=_opt_path(ns, "vault_dir"),
+        annotations_dir=_opt_path(ns, "annotations_dir"),
+        accounts_dir=_opt_path(ns, "accounts_dir"),
+        vectors_dir=_opt_path(ns, "vectors_dir"),
+        legacy_db=_opt_path(ns, "legacy_db"),
+        actor="cli",
+        device=getattr(ns, "device", None),
+        config_path=_opt_path(ns, "config_path"),
     )
 
-    # Registered in lane order so the help listing reads top-to-bottom as the
-    # lanes do. Multi-command builders (data, meta, sessions) span lanes; the
-    # lane legend is the authoritative lane view. Plumbing verbs are hidden
-    # from the listing by _hide_plumbing() below but remain fully runnable.
-    build_query_parser(subparsers)
-    build_show_parser(subparsers)
-    build_report_parser(subparsers)
-    build_search_parser(subparsers)
-    build_embed_parser(subparsers)
-    build_peek_parser(subparsers)
-    build_tags_parser(subparsers)
-    build_export_parser(subparsers)
-    build_data_parser(subparsers)  # ingest (+ backfill/migrate/copy hidden) + doctor
-    build_meta_parser(subparsers)  # config + adapters
-    build_db_parser(subparsers)
-    build_serve_parser(subparsers)
-    build_mcp_parser(subparsers)
-    build_auth_parser(subparsers)
-    build_install_parser(subparsers)
-    build_sessions_parser(subparsers)  # register, session-id (hidden)
-    build_id_parser(subparsers)  # hidden
-    build_upgrade_parser(subparsers)  # hidden
 
-    _hide_plumbing(subparsers)
-    return parser
+def _environs() -> Iterator[Mapping[str, str]]:
+    """The environment of this command, then of each process that started it, as far up as Linux shows them;
+    on another system the first alone."""
+    yield os.environ
+    with contextlib.suppress(OSError):
+        if os.readlink("/proc/self") != str(os.getpid()):
+            return  # /proc of another PID namespace: the same numbers are other processes there
+        pid = os.getppid()
+        while pid:
+            entries = (entry.partition(b"=") for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"))
+            yield {os.fsdecode(name): os.fsdecode(value) for name, _, value in entries}
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+            pid = int(status.partition("\nPPid:")[2].split()[0])
 
 
-def _prescan_color_flag(argv: list[str]) -> str | None:
-    """Pull ``--color``'s value out of ``argv`` without a full parse.
-
-    Needed because argparse's ``-h``/``--help`` exits inside ``parse_known_args``,
-    before ``main`` sees the parsed namespace.
-    """
-    mode = None
-    for i, tok in enumerate(argv):
-        if tok == "--":
-            break
-        if tok == "--color" and i + 1 < len(argv):
-            mode = argv[i + 1]
-        elif tok.startswith("--color="):
-            mode = tok.split("=", 1)[1]
-    return mode
+def _output_format(ns: argparse.Namespace) -> str:
+    return "json" if getattr(ns, "out_json", False) else ("md" if getattr(ns, "out_md", False) else "terminal")
 
 
-def _resolve_ascii_override() -> bool | None:
-    import os
-
-    env = os.environ.get("SIFTD_ASCII")
-    if env is not None:
-        return env.strip().lower() not in ("", "0", "false", "no")
-
-    from siftd.config import get_config
-
-    configured = get_config("ui.ascii")
-    if configured is not None:
-        return configured.strip().lower() not in ("", "0", "false", "no")
-    return None
+def _err(message: str, *, stderr: TextIO) -> None:
+    stderr.write(f"error: {message}\n")
+    stderr.flush()
 
 
-def _run_cli(argv) -> int:
-    _configure_cli_logging()
-    _relax_output_encoding()
-    from siftd.output.terminal import set_ascii_override, set_color_override
+def _run_peek(
+    ns: argparse.Namespace, there: tuple[Harness, ...], *, stdout: TextIO, stderr: TextIO, use_ansi: bool
+) -> int:
+    if ns.last_response and ns.last_prompt:
+        _err("--last-response and --last-prompt are mutually exclusive", stderr=stderr)
+        return 2
+    if ns.follow and (ns.last_response or ns.last_prompt):
+        _err("--follow is mutually exclusive with --last-response and --last-prompt", stderr=stderr)
+        return 2
+    if ns.limit < 1 or ns.exchanges < 1:
+        _err("--limit and --exchanges must be >= 1", stderr=stderr)
+        return 2
 
-    set_color_override(_prescan_color_flag(argv if argv is not None else sys.argv[1:]))
-    set_ascii_override(_resolve_ascii_override())
-
-    from painted import use_theme
-
-    from siftd.config import get_config
-    from siftd.output.theme import resolve_theme
-
-    use_theme(resolve_theme(get_config("ui.theme")))
-    from siftd.output.terminal import prefers_ascii
-
-    if prefers_ascii():
-        from painted import ASCII_ICONS, use_icons
-
-        use_icons(ASCII_ICONS)
-    parser = _build_parser()
-
-    args, unknowns = parser.parse_known_args(argv)
-    if unknowns:
-        hint_fn = getattr(args, "_unknown_hint", None)
-        suffix = hint_fn(unknowns) if hint_fn is not None else None
-        msg = f"unrecognized arguments: {' '.join(unknowns)}"
-        if suffix:
-            msg = f"{msg}\n{suffix}"
-        parser.error(msg)
-    if not hasattr(args, "func") or args.func is None:
-        parser.print_help()
+    fmt, since_s = _output_format(ns), (None if ns.include_all else RECENT)
+    if not ns.session_id and not ns.follow and not ns.last_response and not ns.last_prompt:
+        sessions = list_live_sessions(
+            there, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
+        )
+        emit(sessions, fmt=fmt, stream=stdout, use_ansi=use_ansi)
         return 0
-    from siftd.cli._deprecations import notices, show
 
-    for notice in notices(args):
-        show(notice)
-    exit_code = args.func(args)
-    from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
+    if ns.session_id:
+        try:
+            found = find_live_session(ns.session_id, there)
+        except AmbiguousSessionError as exc:
+            _err(str(exc), stderr=stderr)
+            return 1
+        if found is None:
+            _err(f"live session not found: {ns.session_id}", stderr=stderr)
+            return 1
+        harness, session = found
+    else:
+        sessions = list_live_sessions(there, limit=1, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s)
+        if not sessions:
+            _err("no live sessions found", stderr=stderr)
+            return 1
+        session = sessions[0]
+        harness = next(h for h in there if h.name == session.harness)
 
-    maybe_print_notice()
-    maybe_start_check()
-    return exit_code
+    if ns.last_response or ns.last_prompt:
+        _sess, turns = read_live_session(harness, session.path, target_session_id=session.session_id)
+        role = "assistant" if ns.last_response else "user"
+        matched = [t.text for t in turns if t.role == role and t.text]
+        if not matched:
+            _err(f"no {role} text found in session {session.session_id}", stderr=stderr)
+            return 1
+        stdout.write(matched[-1] + "\n")
+        stdout.flush()
+        return 0
+
+    if ns.follow:
+
+        def on_turn(turn: FollowTurn) -> None:
+            if fmt == "json":
+                stdout.write(render_json(turn, indent=None) + "\n")
+            elif fmt == "md":
+                stdout.write(f"### {turn.role}\n\n{turn.text or ''}\n\n")
+            else:
+                print_rendered(render_follow_turn(turn), stream=stdout, use_ansi=use_ansi)
+            stdout.flush()
+
+        try:
+            follow_live_session(
+                harness,
+                session.path,
+                on_turn=on_turn,
+                from_end=ns.from_end,
+                poll_interval=ns.poll_interval,
+                timeout=ns.timeout,
+            )
+        except ValueError as exc:
+            _err(str(exc), stderr=stderr)
+            return 2
+        return 0
+
+    sess, turns = read_live_session(harness, session.path, last_n=ns.exchanges, target_session_id=session.session_id)
+    emit({"session": sess, "turns": turns}, fmt=fmt, stream=stdout, use_ansi=use_ansi)
+    return 0
 
 
-def main(argv=None) -> int:
-    from siftd.output import status
+def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bool) -> bool:
+    """Whether the server reads this machine's running sessions: ``serve.live`` decides, else only a server without
+    sign-in that nobody else can reach, or that is told to trust everybody who can.
+
+    With sign-in (``[serve.auth]``) it takes ``serve.live = true``, on loopback too, where such a server stands behind
+    a reverse proxy. It shows every session this machine runs, as it runs, to whoever may read: also projects nobody
+    pushed, and a log does not say whose it is. Until siftd 1.0 it reads none either where the config of a 0.17 says no
+    under the name the setting had there, ``serve.allow_live_endpoints``.
+    """
+    if (said := cfg.get("live")) is not None:
+        return as_switch(said)
+    if str(cfg.get("allow_live_endpoints", True)).strip().lower() not in ("true", "1", "yes", "on"):  # yes, to 0.17
+        return False
+    return not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
+
+
+def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: bool) -> float:
+    """After how many minutes the server takes in this machine's logs again, 0 for never: as ``--ingest-every`` says,
+    or ``serve.ingest_every``. Unsaid it is 5 for this machine's ``own_archive``, and 0 for any other: a server that
+    people sign in to holds what they push to it, a backup takes in nothing of its own, and whoever names a store on
+    the command line, or a config, which says where the stores are, is looking at a copy, or trying something out. No
+    real log is to get into that unasked.
+    """
+    every = given if given is not None else cfg.get("ingest_every", 5 if own_archive else 0)
+    return as_minutes(every)
+
+
+def _siftd(ctx: CallContext, *command: str) -> list[str]:
+    """The siftd ``command`` that does its work in the stores of ``ctx``, as another process, and says nothing unless it
+    fails. Told to stop, it clears away what it was making first."""
+    paths = {
+        "--index": ctx.index_path,
+        "--vault": ctx.vault_dir,
+        "--annotations": ctx.annotations_dir,
+        "--accounts": ctx.accounts_dir,
+        "--vectors": ctx.vectors_dir,
+        "--legacy-db": ctx.legacy_db,
+        "--config": ctx.config_path,
+        "--device": ctx.device,
+    }
+    given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
+    stop = "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))"
+    run = f"import signal, sys; {stop}; from siftd.cli import main; sys.exit(main())"
+    return [sys.executable, "-P", "-c", run, *given, "--quiet", *command]
+
+
+def _run_serve(
+    ns: argparse.Namespace, ctx: CallContext, *, command: Sequence[str] | None = None, stderr: TextIO
+) -> int:
+    import uvicorn
+
+    from siftd.peek.board import LiveBoard
+    from siftd.serve.app import create_app
+    from siftd.serve.auth import validate_auth_config
+    from siftd.serve.origin import configured_hosts
+    from siftd.serve.refresh import Refresher, Replaced
+    from siftd.serve.ui_static import NO_PAGE, packaged_page
+    from siftd.surface.live import LiveDesk
+
+    cfg = load_serve_config(ctx.config_path)
+    host = ns.host or str(cfg.get("host") or "127.0.0.1")
+    auth_cfg = None if ns.no_auth else load_auth_config(ctx.config_path)
+    if host not in _LOOPBACK_HOSTS and not auth_cfg and not ns.unsafe_public_no_auth:
+        _err(
+            (
+                f"refusing to bind public address {host!r} with authentication disabled; configure [serve.auth] or "
+                "pass --unsafe-public-no-auth"
+            ),
+            stderr=stderr,
+        )
+        return 2
+
+    problems, port = [], 0
+    try:
+        port = as_port(ns.port if ns.port is not None else (cfg.get("port") or 8484))
+    except ValueError as exc:
+        problems.append(str(exc))
+    if auth_cfg:
+        try:
+            validate_auth_config(auth_cfg)
+        except ValueError as exc:
+            problems.append(str(exc))
+        if unnamed := lacks_a_name(ns.device, path=ctx.config_path):
+            problems.append(unnamed)
+    hosts: tuple[str, ...] = ()
+    try:
+        hosts = configured_hosts(cfg.get("hosts"))
+    except ValueError as exc:
+        problems.append(str(exc))
+    every, live = 0.0, False
+    own_archive = not (auth_cfg or in_backup(ctx.vault_dir) or any(_opt_path(ns, store) for store in _STORES))
+    try:
+        every = ingests_every(cfg, given=ns.ingest_every, own_archive=own_archive)
+    except ValueError as exc:
+        problems.append(f"ingest_every: {exc}")
+    try:
+        live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
+    except ValueError as exc:
+        problems.append(f"live: {exc}")
+    if problems:
+        for problem in problems:
+            _err(f"invalid serve configuration: {problem}", stderr=stderr)
+        return 2
+    try:  # before anybody can push to a server whose disk is not there
+        refuse_early(ctx.index_path)
+        with contextlib.suppress(IndexBusyError):
+            require_stores(
+                ctx.index_path,
+                vault_dir=ctx.vault_dir,
+                annotations_dir=ctx.annotations_dir,
+                accounts_dir=ctx.accounts_dir,
+                legacy_db=ctx.legacy_db,
+            )
+    except (NotAnIndexError, StoresGoneError) as exc:
+        _err(f"siftd serve does not start: {exc}", stderr=stderr)
+        return 1
+
+    ui_raw = ns.ui or cfg.get("ui_dir")
+    ui_dir = Path(str(ui_raw)).expanduser() if ui_raw else packaged_page()
+    replaced = Replaced(command) if command else None
+    try:
+        app = create_app(
+            index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
+            annotations_dir=ctx.annotations_dir,
+            accounts_dir=ctx.accounts_dir,
+            vectors_dir=ctx.vectors_dir,
+            legacy_db=ctx.legacy_db,
+            device=ctx.device,
+            auth_config=auth_cfg,
+            ui_dir=ui_dir,
+            config_path=ctx.config_path,
+            live=LiveDesk(LiveBoard(harnesses(ctx.config_path))) if live else None,
+            refresher=Refresher(
+                _siftd(ctx, "ingest", "--skip-capture", "--no-survey"),  # who waits for it does not wait for the rest
+                rest=_siftd(ctx, "ingest", "--skip-capture"),
+                capture=_siftd(ctx, "capture"),
+                every=60 * every,
+                at_start=True,
+            ),
+            replaced=replaced,
+            names=(host, socket.gethostname(), *hosts),
+        )
+    except ValueError as exc:
+        _err(f"invalid serve configuration: {exc}", stderr=stderr)
+        return 2
+    if auth_cfg:  # Before anybody can tag: a tag set while there are no accounts stays behind when it is somebody's.
+        begin_accounts(ctx)
+
+    if ui_dir is None:
+        stderr.write(f"{NO_PAGE}\n")
+    for left in no_such_keys(ctx.config_path):  # its own ingests say nothing
+        stderr.write(f"{left.note}\n")
+    stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
+    try:
+        if sent := sent_to(resolve_embedder(ctx.config_path), texts=embeds_new(ctx.config_path)):
+            stderr.write(f"{sent}\n")
+    except ValueError as exc:  # its own ingests do not say that either
+        stderr.write(f"nothing is made ready for search by meaning: {exc}\n")
+    if every:
+        often = "every minute" if every == 1 else f"every {every:g} minutes"
+        stderr.write(f"taking in this machine's logs {often}; --ingest-every 0 turns that off\n")
+    stderr.flush()
+    uvicorn.run(app, host=host, port=port, log_level="info")
+    if replaced is not None and replaced.by_another:
+        # Not left to whoever minds the process: a service may be told to start it again only when it fails, and a
+        # person in a terminal starts nothing.
+        os.execv(replaced.command[0], replaced.command)
+    return 0
+
+
+def _as_it_was_typed() -> list[str]:
+    """The command that this process was started with. It goes by the name of siftd, where it has one: behind that may
+    be another one by now, with a Python of its own, and this one's gone."""
+    if os.path.isfile(sys.argv[0]) and os.access(sys.argv[0], os.X_OK):
+        return [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
+    return [sys.executable, *sys.orig_argv[1:]]
+
+
+def _run_mcp(ns: argparse.Namespace, ctx: CallContext) -> int:
+    run_mcp_stdio(
+        index_path=ctx.index_path,
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        vectors_dir=ctx.vectors_dir,
+        legacy_db=ctx.legacy_db,
+        device=ctx.device,
+        config_path=ctx.config_path,
+        read_only=bool(ns.read_only),
+    )
+    return 0
+
+
+def _joined(argv: Sequence[str]) -> list[str]:
+    """``argv`` with `--turns -1:+1` as one word: argparse takes a value that begins with a dash for an option."""
+    args = list(argv)
+    for at, arg in enumerate(args[:-1]):
+        if arg == "--turns" and re.match(r"-\d", args[at + 1]):
+            return [*args[:at], f"--turns={args[at + 1]}", *args[at + 2 :]]
+    return args
+
+
+def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
+    """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
+    ``query``, ``show``, ``project``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
+    ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
+
+    Once nobody reads the output any more, as after `| head`, it ends without a word, with the code a shell gives a
+    program that a closed pipe has ended; and so it does at Ctrl-C.
+    """
+    out, err = (stdout or sys.stdout), (stderr or sys.stderr)
+    try:
+        with journal.kept() if argv is None else contextlib.nullcontext():
+            code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
+        if not out.closed:  # as the MCP server leaves it
+            out.flush()  # here, and not when Python ends, which could only complain
+        return code
+    except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        for stream in (out, err):
+            os.dup2(nowhere, stream.fileno())  # for what is still to be flushed when Python ends
+        return 128 + signal.SIGPIPE
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
+
+
+def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: bool) -> int:
+    """Run the command. Only one that is its whole process may put another in its place, as a server does."""
+    catalog = build_faces()
+    parser, ops_by_cmd = _build_parser(catalog)
+    if not args_list:
+        parser.print_help(out)
+        return 0
+
+    def refused(why: str) -> int:
+        """The log says it too of what would have changed the archive: a timer's line may have no other reader."""
+        what = next((arg for arg in args_list if arg in ops_by_cmd or arg in cli_db.COMMANDS), None)
+        if what is not None and (what not in ops_by_cmd or changes_the_archive(ops_by_cmd[what])):
+            journal.not_begun(what, why)
+        return 2
 
     try:
+        ns, more = parser.parse_known_args(args_list)
+        if ns.command == "tag" and not any(word.startswith("-") for word in more):
+            ns.words += more  # argparse has done with the words at the first option: `siftd tag remove --current NAME`
+        elif more:
+            parser.error(f"unrecognized arguments: {' '.join(more)}")
+    except SystemExit as exc:
+        return refused(_UNKNOWN) if exc.code else 0
+    if not ns.command:
+        parser.print_help(out)
+        return 0
+
+    use_ansi = resolve_ansi(stream=out, force_color={"always": True, "never": False}.get(ns.color))
+    config, makes_it = _opt_path(ns, "config_path"), getattr(ns, "config_command", None) in ("set", "path")
+    if config is not None and not config.exists() and not makes_it:
+        _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
+        return refused(f"there is no config at {config}")
+    if ns.command == "config":
+        return cli_config.run(ns, config, stdout=out, stderr=err)
+    if ns.command in cli_install.COMMANDS:
+        return cli_install.run(ns, stdout=out, stderr=err)
+    try:
+        if ns.command == "peek":
+            there = harnesses(config, name=ns.harness)
+        else:
+            ctx = _context_from_args(ns)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
+        return refused(f"{config or config_file()} cannot be read")
+    except ValueError as exc:
+        _err(str(exc), stderr=err)
+        return refused("something in the config cannot be used")
+    if ns.command == "peek":
+        return _run_peek(ns, there, stdout=out, stderr=err, use_ansi=use_ansi)
+    if ns.command == "auth":
+        return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)
+    if ns.command == "serve":
+        return _run_serve(ns, ctx, command=_as_it_was_typed() if is_process else None, stderr=err)
+    if ns.command == "mcp":
+        return _run_mcp(ns, ctx)
+
+    line = Line(err)
+    if not (ns.quiet or ns.out_json):
+        ctx = replace(ctx, tell=line.tell, step=line.step if looks_on(err) else nobody)
+    if ns.command == "db":
+        return cli_db.run(ns, ctx, line, stdout=out, stderr=err)
+    op = ops_by_cmd[ns.command]
+    if getattr(ns, "current", False):
+        ctx = replace(ctx, run_from=_environs())
+    if (tagged := getattr(ns, "tagged_project", None)) is not None:
+        ctx = replace(ctx, tagged_project=tagged)
+    raw = {k: v for k, v in vars(ns).items() if k in op.names}
+    if op.name == "tag":
         try:
-            return _run_cli(argv)
-        except KeyboardInterrupt as exc:
-            status.interrupted(exc)
-            return 130
-        except SiftdError as e:
-            status.error(str(e), hint=e.hint)
-            return 2 if isinstance(e, UserInputError) else 1
-        finally:
-            # Argparse help and version exit by raising SystemExit. Flush on
-            # those paths too, so EPIPE doesn't reach interpreter shutdown.
-            if not getattr(sys.stdout, "closed", False):
-                sys.stdout.flush()
-    except BrokenPipeError:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(devnull, sys.stdout.fileno())
-        finally:
-            os.close(devnull)
-        return 141
+            raw = cli_tag.asked(ns.words, current=ns.current, project=ns.tagged_project, force=ns.force)
+        except ValueError as exc:
+            _err(str(exc), stderr=err)
+            return refused(_UNKNOWN)
+    try:
+        with line:
+            answer = (
+                cli_project.answer(ns, ctx)
+                if op.name == "project"
+                else faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+            )
+    except Exception as exc:
+        code = faceplate_cli.exit_code(catalog, exc)  # raises again what is no failure but a bug
+        failure = exc if isinstance(exc, Failure) else catalog.translate(exc)
+        _err(failure.message if failure is not None else str(exc), stderr=err)
+        return code
+
+    if ns.quiet and op.kind == "command":
+        return 0
+    fmt = _output_format(ns)
+    if (
+        op.name == "export"
+        and fmt == "terminal"
+        and isinstance(answer.data, dict)
+        and isinstance(answer.data.get("content"), str)
+    ):
+        out.write(answer.data["content"] + "\n")
+        out.flush()
+        return 0
+    if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
+        said = answer.data["conversation"]
+        asked = raw.keys() & {"at_turn", "around", "from_end", "turns"}
+        part = bool(asked) or len(said["turns"]) < said.get("turn_count", 0)  # of an event, its turn alone
+        print_rendered(
+            render_show(said, part=part, full=ns.full, tools=raw.get("tools", False), around=raw.get("around") or ""),
+            stream=out,
+            use_ansi=use_ansi,
+        )
+        return 0
+    emit(answer, fmt=fmt, op_name=op.name, stream=out, use_ansi=use_ansi)
+    return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+__all__ = ["main"]

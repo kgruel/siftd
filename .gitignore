@@ -1,32 +1,49 @@
+# Python & build artifacts
 __pycache__/
-*.pyc
-.subtask/
-.agents/
-bench/runs/
-debug/
-.pytest_cache/
-.ruff_cache/
-.obsidian/
-# docs/dev/ is ignored by default (scratch plans/designs); ratified plans are
-# force-added (`git add -f`) — see .claude/skills/dev-docs/SKILL.md
-docs/dev/
+*.py[cod]
+*$py.class
 .venv/
 dist/
-# .claude/ is machine-local (settings, plans, worktrees) EXCEPT skills and
-# commands, which are shared developer assets. `.claude/*` (not `.claude/`)
-# so the negations below can re-include — git won't descend into a fully
-# ignored directory.
-.claude/*
-!.claude/skills/
-!.claude/commands/
-.DS_Store
+build/
+*.egg-info/
+
+# Test, lint, and verification caches
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.mypy_cache/
+.ty_cache/
+.coverage
+htmlcov/
+
+# The web page inside the package, built by ./dev ui
+/src/siftd/serve/page/
+/src/siftd/serve/page.*/
+
+# Local SQLite / index / lock artifacts
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.lock
+
+# Local harness, agent, loops, and editor state
+.loops/
+.claude/
+.claude-plugin/
+.agents/
+.subtask/
+.serena/
+.obsidian/
 .worktrees/
+.mcp.json
+.DS_Store
+debug/
 HANDOFF.md
 ROADMAP.md
 BACKLOG.md
 PLAN.md
 PROGRESS.json
-.mcp.json
 
-# Serena MCP project metadata (local tool artifact)
-.serena/
+# mutmut working directory (./dev mutate)
+mutants/
