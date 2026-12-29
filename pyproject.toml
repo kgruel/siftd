@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "siftd"
-version = "0.18.0rc2"
+version = "0.18.0rc3"
 description = "Personal LLM usage analytics. Captures conversation logs from CLI coding tools into a durable vault and builds a disposable FTS5 + semantic search index."
 readme = "README.md"
 license = "MIT"
