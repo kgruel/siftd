@@ -73,9 +73,10 @@ jobs:
           if-no-files-found: error
 
   # The formula that publish.yml puts into the tap, tried on a Mac before there is a release it could fail for.
+  # Intel pool avoids GitHub's macOS arm64 runner capacity timeouts (macos-latest -> macos-26-arm64).
   homebrew:
     needs: package
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
