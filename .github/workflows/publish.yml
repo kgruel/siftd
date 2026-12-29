@@ -14,6 +14,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
+      skip_homebrew: ${{ contains(github.ref_name, 'rc') }}
 
   publish:
     needs: ci

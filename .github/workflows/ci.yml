@@ -11,6 +11,10 @@ on:
         description: Build everything anew, and take nothing from a cache
         type: boolean
         default: false
+      skip_homebrew:
+        description: Skip macOS Homebrew formula verification (e.g. for rc tags that do not update the tap)
+        type: boolean
+        default: false
 
 jobs:
   # Local equivalent: ./dev exact DIR && EXACT=DIR ./dev ui
@@ -73,10 +77,10 @@ jobs:
           if-no-files-found: error
 
   # The formula that publish.yml puts into the tap, tried on a Mac before there is a release it could fail for.
-  # Intel pool avoids GitHub's macOS arm64 runner capacity timeouts (macos-latest -> macos-26-arm64).
   homebrew:
+    if: ${{ !inputs.skip_homebrew }}
     needs: package
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
